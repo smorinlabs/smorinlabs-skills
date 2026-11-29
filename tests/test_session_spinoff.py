@@ -800,9 +800,10 @@ def test_parse_args_yolo_and_trust_flags():
         ("codex", ["codex", "-c", 'projects={"/code/shelf-shelf-tags"={trust_level="trusted"}}', BASE_PLAN["brief"]], True),
         ("muse", ["muse", "--trust-workspace", BASE_PLAN["brief"]], True),
         ("agy", ["agy", "--settings", '{"trustedWorkspaces":["/code/shelf-shelf-tags"]}', "-i", BASE_PLAN["brief"]], True),
+        ("borg1", ["borg1", "--trust", "-i", BASE_PLAN["brief"]], True),
     ],
 )
-def test_commands_trust_only_across_all_four_agents(agent, expected_argv, cli_trust_applied):
+def test_commands_trust_only_across_all_agents(agent, expected_argv, cli_trust_applied):
     plan = {**BASE_PLAN, "agent": agent, "placement": "new", "name": "n", "trust": True}
     cmds = sp.build_commands(plan)
     assert_shell_wrapped(cmds["launch"], expected_argv)
@@ -853,9 +854,10 @@ def test_commands_trust_only_across_all_four_agents(agent, expected_argv, cli_tr
             ],
             True,
         ),
+        ("borg1", ["borg1", "--dangerously-skip-permissions", "-i", BASE_PLAN["brief"]], True),
     ],
 )
-def test_commands_yolo_full_bypass_and_implied_trust_across_all_four_agents(
+def test_commands_yolo_full_bypass_and_implied_trust_across_all_agents(
     agent, expected_argv, cli_trust_applied
 ):
     # Even when plan omits "trust", yolo=True implies trust=True.
@@ -875,12 +877,25 @@ def test_commands_default_omits_yolo_and_trust_flags():
     for agent in sp.AGENTS:
         plan = {**BASE_PLAN, "agent": agent, "placement": "new", "name": "n"}
         cmds = sp.build_commands(plan)
-        expected = ["agy", "-i", BASE_PLAN["brief"]] if agent == "agy" else [agent, BASE_PLAN["brief"]]
+        expected = [agent, "-i", BASE_PLAN["brief"]] if agent in ("agy", "borg1") else [agent, BASE_PLAN["brief"]]
         assert_shell_wrapped(cmds["launch"], expected)
         assert cmds["yolo"] is False
         assert cmds["trust"] is False
         assert cmds["cli_trust_applied"] is False
         assert cmds["cli_trust_note"] is None
+
+
+def test_borg1_spinoff_args_and_detect_agent():
+    parsed = sp.parse_args(["--new", "--borg1", "--yolo", "port", "parser"])
+    assert parsed["agent"] == "borg1"
+    assert parsed["yolo"] is True and parsed["trust"] is True
+    assert parsed["idea"] == "port parser"
+
+    with pytest.raises(sp.SpinoffArgError):
+        sp.parse_args(["--borg1", "--claude"])
+
+    assert sp.detect_agent({"foreground": {"argv0": "/Users/alex/.cargo/bin/borg1"}}) == "borg1"
+    assert sp.detect_agent({"foreground": {"argv0": "borg1"}}) == "borg1"
 
 
 def test_commands_trust_covers_both_launch_dir_and_worktree_when_different():

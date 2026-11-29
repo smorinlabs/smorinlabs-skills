@@ -6,9 +6,9 @@ don't want it to derail what you're doing or fill your context window.
 `session-spinoff` writes a self-contained brief for that idea (using
 `session-handoff`'s content contract, scoped to the new idea), finds the target
 repo (`repo-finder`), creates a worktree from `origin/<default-branch>`, and
-launches a fresh Claude Code, Codex, Muse, or Antigravity (`agy -i`) agent in a
-Rex tab with the brief as its first prompt. Your current session is never
-modified.
+launches a fresh Claude Code, Codex, Muse, Antigravity (`agy -i`), or borg1
+(`borg1 -i`) agent in a Rex tab with the brief as its first prompt. Your current
+session is never modified.
 
 Placement is always your choice. A read-only snapshot sorts your Rex sessions
 into tiers from facts — tier 1 has a tab that started in the target repo or one
@@ -20,18 +20,20 @@ same question confirms the launch directory: the worktree root by default, a
 package directory for monorepo work, or a parent directory for ideas that span
 repos. After launch the skill verifies that the agent is running in that
 directory, prints the receipt, and monitors the new Rex pane for 5–10 minutes
-(at the agent's judgment) across all four agents (`claude`, `codex`, `muse`,
-and `agy`) to make sure kickoff takes hold. By default it inspects the terminal
+(at the agent's judgment) across all five agents (`claude`, `codex`, `muse`,
+`agy`, and `borg1`) to make sure kickoff takes hold. By default it inspects the terminal
 output and clears workspace trust prompts and early permission prompts that
 would otherwise stall startup, re-verifying after each approval while still
 surfacing hard failures (crashes, auth errors) or substantive task questions.
 Pass `--monitor-only` to watch and surface blockers without sending input to
 the pane. Pass `--yolo` to launch `claude`, `codex`, or `muse` in full
-permission+sandbox bypass mode — or `agy` in tool-permission auto-approval
-mode (`--dangerously-skip-permissions`, separate from `agy`'s
-`enableTerminalSandbox` and denylist) — which also enables `--trust`, or `--trust` on
+permission+sandbox bypass mode — `agy` in tool-permission auto-approval mode
+(`--dangerously-skip-permissions`, separate from `agy`'s
+`enableTerminalSandbox` and denylist), or `borg1` with tool-approval prompts
+bypassed (`--dangerously-skip-permissions`; explicit `deny` hooks still apply)
+— which also enables `--trust`, or `--trust` on
 its own to pre-trust the fresh worktree from the CLI where supported (`codex`,
-`muse`, `agy`; Claude Code has no interactive CLI trust flag, so the kickoff
+`muse`, `agy`, `borg1`; Claude Code has no interactive CLI trust flag, so the kickoff
 monitor handles its trust dialog unless `--monitor-only` is set). The agent runs inside your login shell, so quitting it leaves the
 tab open at a normal shell prompt instead of closing the tab. A
 new session gets a proposed `<type>-<topic>` name you confirm or edit. The
@@ -51,7 +53,7 @@ idea in its own session. NOT continuing the current work elsewhere
 moving a running conversation to another Rex session (`session-move`).
 
 **Arguments:** `[idea] [--new | --session <label|id>] [--name <session-name>]
-[--repo <name|path>] [--claude | --codex | --muse | --agy] [--yolo] [--trust]
+[--repo <name|path>] [--claude | --codex | --muse | --agy | --borg1] [--yolo] [--trust]
 [--monitor-only] [--dry-run]`
 
 | Argument | Skips |
@@ -61,9 +63,9 @@ moving a running conversation to another Rex session (`session-move`).
 | `--session <label\|id>` | The placement question; adds a tab to that session |
 | `--name <session-name>` | The name confirmation; implies `--new` |
 | `--repo <name\|path>` | Inferring the target repo |
-| `--claude` / `--codex` / `--muse` / `--agy` | The agent question |
-| `--yolo` | Runtime permission prompts (and sandbox where the CLI provides a bypass flag: `claude`, `codex`, `muse`; `agy` auto-approves tool permissions only); implies `--trust` |
-| `--trust` | Interactive workspace trust prompts where the CLI provides a session-scoped flag (`codex`, `muse`, `agy`) |
+| `--claude` / `--codex` / `--muse` / `--agy` / `--borg1` | The agent question |
+| `--yolo` | Runtime permission prompts (and sandbox where the CLI provides a bypass flag: `claude`, `codex`, `muse`; `agy` auto-approves tool permissions only; `borg1` bypasses `PreToolUse` `ask` prompts while honoring explicit `deny` hooks); implies `--trust` |
+| `--trust` | Interactive workspace trust prompts where the CLI provides a session-scoped flag (`codex`, `muse`, `agy`, `borg1`) |
 | `--monitor-only` | Auto-clearing kickoff trust and permission prompts; monitors and surfaces blockers instead |
 | `--dry-run` | All writes; prints the brief and the commands |
 
@@ -75,12 +77,13 @@ Per-agent mapping for `--yolo` and `--trust` (never mutates global agent config 
 | `codex` | `--dangerously-bypass-approvals-and-sandbox` + `-c 'projects={"<dir>"={trust_level="trusted"}}'` | `-c 'projects={"<dir>"={trust_level="trusted"}}'` |
 | `muse` | `--yolo` *(includes workspace trust for the run)* | `--trust-workspace` |
 | `agy` | `--dangerously-skip-permissions` *(auto-approves tool permissions; separate from `enableTerminalSandbox` and denylist)* + `--settings '{"trustedWorkspaces":[...]}'` | `--settings '{"trustedWorkspaces":[...]}'` |
+| `borg1` | `--dangerously-skip-permissions` *(auto-approves `PreToolUse` `ask` prompts and implies `--trust`; explicit `deny` hooks still apply)* | `--trust` |
 
 Refused before anything runs: `--new` with `--session`, `--name` with
 `--session`, more than one agent flag.
 
 **Requires:** Rex with the `rex` CLI, `git`, `uv`, and the
-agent CLI you launch (`claude`, `codex`, `muse`, or `agy`).
+agent CLI you launch (`claude`, `codex`, `muse`, `agy`, or `borg1`).
 
 ## Install
 
@@ -104,8 +107,9 @@ agy plugin install https://github.com/smorinlabs/smorinlabs-skills/tree/main/plu
 ```
 
 For development, link the cloned skill into `~/.agents/skills` (Codex's current
-skills location). **Muse, OpenCode, and Antigravity** also load skills from
-`~/.agents/skills`, so the same dev symlink serves them.
+skills location). **Muse, OpenCode, Antigravity, and borg1** also load skills from
+`~/.agents/skills`, so the same dev symlink serves them (borg1 also loads
+`~/.borg1/skills`).
 
 ## Example session
 

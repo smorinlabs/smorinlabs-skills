@@ -36,7 +36,7 @@ def run(argv, json_output=True, timeout=25):
 
 def tool_name(process):
     text = " ".join(str(process.get(k, "")) for k in ("path", "argv0", "name", "script")).lower()
-    matched = next((t for t in ("claude", "codex", "muse", "opencode", "herdr") if t in text), None)
+    matched = next((t for t in ("claude", "codex", "muse", "opencode", "herdr", "borg1") if t in text), None)
     if matched:
         return matched
     tokens = [Path(tok.lstrip("-")).name for tok in text.split() if tok]
@@ -84,6 +84,12 @@ def text_excerpt(path, cached, full, metrics):
             elif item.get("source") == "MODEL" and item_type == "PLANNER_RESPONSE":
                 role = "assistant"
                 content = item.get("content", "")
+            elif item_type in ("user_message", "steering"):
+                role = "user"
+                content = item.get("text", "")
+            elif item_type == "assistant_message":
+                role = "assistant"
+                content = item.get("blocks", [])
             else:
                 role = payload.get("role") or item_type
                 if role not in ("user", "assistant"):
@@ -109,7 +115,7 @@ def resolve_inventory():
     if shutil.which("session-inventory"):
         candidates.append(Path(shutil.which("session-inventory")))
     candidates += [Path.home() / p / "session-agent-list/scripts/session-inventory"
-                   for p in (".agents/skills", ".claude/skills")]
+                   for p in (".agents/skills", ".claude/skills", ".borg1/skills")]
     return next((p for p in candidates if p.is_file()), None)
 
 

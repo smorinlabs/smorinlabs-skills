@@ -78,6 +78,7 @@ neutral dump. Infer, show, then confirm or ask:
   - **Antigravity (`agy`):** `$ANTIGRAVITY_CONVERSATION_ID` (with
     `ANTIGRAVITY_AGENT=1` set) →
     `${ANTIGRAVITY_APP_DATA_DIR:-~/.gemini/antigravity-cli}/brain/<id>/.system_generated/logs/transcript.jsonl`
+  - **borg1:** `$BORG1_SESSION_FILE` or `$BORG1_SESSION_ID` → `~/.borg1/sessions/<id>.jsonl`
 
   It returns the title, opening prompt, compaction markers (when recorded),
   branch changes, the last turns, and a **references** block (tickets, spec/doc
@@ -91,6 +92,12 @@ neutral dump. Infer, show, then confirm or ask:
   if [ -n "${ANTIGRAVITY_CONVERSATION_ID:-}" ]; then
     agy_t="${ANTIGRAVITY_APP_DATA_DIR:-$HOME/.gemini/antigravity-cli}/brain/$ANTIGRAVITY_CONVERSATION_ID/.system_generated/logs/transcript.jsonl"
     [ -f "$agy_t" ] && echo "$agy_t"
+  fi
+  # borg1: direct path from BORG1_SESSION_FILE or BORG1_SESSION_ID
+  if [ -n "${BORG1_SESSION_FILE:-}" ] && [ -f "$BORG1_SESSION_FILE" ]; then
+    echo "$BORG1_SESSION_FILE"
+  elif [ -n "${BORG1_SESSION_ID:-}" ] && [ -f "$HOME/.borg1/sessions/$BORG1_SESSION_ID.jsonl" ]; then
+    echo "$HOME/.borg1/sessions/$BORG1_SESSION_ID.jsonl"
   fi
   # Claude Code: newest transcript scoped to THIS repo's project dir
   proj=~/.claude/projects/"$(echo "$PWD" | tr '/.' '--')"
@@ -228,7 +235,7 @@ context, in-flight complexity}:
 
   > ▶ ⌨️ — Start a new session in `<repo>` and paste:
   > `Read ~/<basedir>/<repo>/docs/handoffs/<file>.md and continue.`
-  > (Or launch directly: `cd ~/<basedir>/<repo> && agy -i "Read ~/<basedir>/<repo>/docs/handoffs/<file>.md and continue."` in Antigravity, or the equivalent fresh-session command in Claude Code / Codex / Muse / OpenCode; to return to an existing Antigravity conversation instead of starting fresh, use `cd <dir> && agy --conversation <id>`.)
+  > (Or launch directly: `cd ~/<basedir>/<repo> && agy -i "Read ~/<basedir>/<repo>/docs/handoffs/<file>.md and continue."` in Antigravity, `cd ~/<basedir>/<repo> && borg1 -i "Read ~/<basedir>/<repo>/docs/handoffs/<file>.md and continue."` in borg1, or the equivalent fresh-session command in Claude Code / Codex / Muse / OpenCode; to return to an existing conversation instead of starting fresh, use `cd <dir> && agy --conversation <id>` or `cd <dir> && borg1 --resume <id>`.)
   > ✓ The handoff doc is itself uncommitted until you commit it — commit it if it
   > must reach another machine.
 

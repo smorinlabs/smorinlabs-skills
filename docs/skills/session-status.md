@@ -60,8 +60,8 @@ codex plugin add session@smorinlabs-skills
 agy plugin install https://github.com/smorinlabs/smorinlabs-skills/tree/main/plugins/session
 ```
 
-For development, link the cloned skill into `~/.agents/skills` (shared by Codex
-and Antigravity).
+For development, link the cloned skill into `~/.agents/skills` (shared by Codex,
+Antigravity, and borg1; borg1 also loads `~/.borg1/skills`).
 
 ## Example session
 
