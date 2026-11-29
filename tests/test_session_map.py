@@ -429,7 +429,7 @@ def test_agy_tool_name_excerpt_and_prototype_import(tmp_path):
 
 
 def test_borg1_tool_name_excerpt_and_prototype_import(tmp_path):
-    assert collectors.tool_name({"argv0": "/Users/alex/.cargo/bin/borg1"}) == "borg1"
+    assert collectors.tool_name({"argv0": "/home/alex/.cargo/bin/borg1"}) == "borg1"
     assert collectors.tool_name({"argv0": "borg1"}) == "borg1"
 
     transcript = tmp_path / "borg1.jsonl"

@@ -894,7 +894,7 @@ def test_borg1_spinoff_args_and_detect_agent():
     with pytest.raises(sp.SpinoffArgError):
         sp.parse_args(["--borg1", "--claude"])
 
-    assert sp.detect_agent({"foreground": {"argv0": "/Users/alex/.cargo/bin/borg1"}}) == "borg1"
+    assert sp.detect_agent({"foreground": {"argv0": "/home/alex/.cargo/bin/borg1"}}) == "borg1"
     assert sp.detect_agent({"foreground": {"argv0": "borg1"}}) == "borg1"
 
 

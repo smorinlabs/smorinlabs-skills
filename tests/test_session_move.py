@@ -78,7 +78,7 @@ def test_the_shell_that_runs_the_wrapper_is_chosen_as_session_spinoff_chooses_it
     "argv0, expected",
     [("claude", "claude"), ("/opt/homebrew/bin/codex", "codex"), ("-muse", "muse"),
      ("/opt/tools/bin/muse-bin-1.4.20-R8619.1", "muse"),
-     ("/opt/local/bin/agy", "agy"), ("/Users/alex/.cargo/bin/borg1", "borg1"),
+     ("/opt/local/bin/agy", "agy"), ("/home/alex/.cargo/bin/borg1", "borg1"),
      ("/bin/zsh", None), ("", None)],
 )
 def test_detect_agent(argv0, expected):
@@ -493,7 +493,7 @@ def test_agy_ancestor_selects_antigravity_conversation_id():
 
 def test_borg1_ancestor_turn_open_and_transcript_path(tmp_path, monkeypatch):
     env = {"CLAUDE_CODE_SESSION_ID": "outer", "BORG1_SESSION_ID": "inner-borg1"}
-    assert sm.caller_identity(env, ["zsh", "/Users/alex/.cargo/bin/borg1", "claude"]) == ("borg1", "inner-borg1")
+    assert sm.caller_identity(env, ["zsh", "/home/alex/.cargo/bin/borg1", "claude"]) == ("borg1", "inner-borg1")
 
     t = tmp_path / "inner-borg1.jsonl"
     t.write_text(
