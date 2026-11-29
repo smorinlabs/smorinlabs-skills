@@ -4,7 +4,7 @@ The public cross-platform plugin marketplace for **smorinlabs** — publishing a
 Claude Code marketplace (`.claude-plugin/marketplace.json`), an OpenAI Codex
 marketplace (`.agents/plugins/marketplace.json`), and Antigravity plugin
 manifests (`.agents/plugins.json` + `plugins/*/.antigravity-plugin/plugin.json`)
-from one tree. Sixteen plugins, thirty-five skills. Plugin metadata lives in a
+from one tree. Sixteen plugins, thirty-eight skills. Plugin metadata lives in a
 single source of truth (`plugin.meta.toml` per plugin); the per-platform
 manifests are generated, so they can't drift.
 

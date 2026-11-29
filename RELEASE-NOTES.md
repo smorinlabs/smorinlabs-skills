@@ -1,5 +1,24 @@
 # Release Notes
 
+## v0.38.0 — 2026-11-29
+
+### Added
+
+- `session` 0.20.0 -> 0.21.0: added optional `--yolo` and `--trust` flags to
+  `session-spinoff` (`spinoff-plan` and skill docs) for full permission+sandbox
+  bypass (`claude`, `codex`, `muse`) or tool-permission auto-approval (`agy`),
+  with per-run CLI folder trust using TOML 1.0 inline-table escaping on Codex
+  and without mutating global user config files (#136).
+- `session` 0.21.0 -> 0.22.0: added `borg1` support across the `session` plugin
+  — `session-agent-list` (`session-inventory` 0.4.0), `session-recap`
+  (`transcript_digest.py`), `session-spinoff` (`--borg1`, `--yolo`, `--trust`),
+  `session-move`, `session-map`, `session-handoff`, docs, and tests (#137).
+
+### Fixed
+
+- `README.md`: corrected the header skill count to reflect all 38 skills across
+  16 plugins.
+
 ## v0.37.0 — 2026-11-25
 
 ### Added
