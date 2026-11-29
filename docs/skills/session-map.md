@@ -63,7 +63,7 @@ supporting evidence; the skill does not execute cleanup.
 ## Sources and requirements
 
 Python 3.11 or newer on macOS or Linux runs the bundled helper using the standard library.
-Native Claude Code, Codex, Muse, OpenCode, and Antigravity (`agy`) discovery
+Native Claude Code, Codex, Muse, OpenCode, Antigravity (`agy`), and borg1 discovery
 comes from the sibling `session-agent-list` collector. Manager-specific
 collection requires the corresponding installed CLI. Missing sources appear as
 coverage gaps.
@@ -118,8 +118,8 @@ ln -s "$(pwd)/smorinlabs-skills/plugins/session/skills/session-map" "$HOME/.clau
 ln -s "$(pwd)/smorinlabs-skills/plugins/session/skills/session-agent-list" "$HOME/.claude/skills/session-agent-list"
 ```
 
-For Codex, Muse, OpenCode, or Antigravity, use `~/.agents/skills` instead of
-`~/.claude/skills` for both placements. Direct-copy installations likewise need
+For Codex, Muse, OpenCode, Antigravity, or borg1, use `~/.agents/skills` instead of
+`~/.claude/skills` for both placements (borg1 also loads `~/.borg1/skills`). Direct-copy installations likewise need
 both skill directories or an available `session-inventory` executable on PATH.
 The skill resolves its helper and sibling references through the installed
 source directory, so invocation does not depend on the current repository.

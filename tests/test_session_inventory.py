@@ -293,6 +293,54 @@ def build_agy(home: Path):
     return ids, root
 
 
+def build_borg1(home: Path):
+    root = home / ".borg1"
+    sessions_dir = root / "sessions"
+    sessions_dir.mkdir(parents=True)
+    ids = {
+        "named": "0196a3f2-1111-7111-8111-111111111111",
+        "cleared": "0196a3f2-2222-7222-8222-222222222222",
+        "fork": "0196a3f2-3333-7333-8333-333333333333",
+        "rewind": "0196a3f2-4444-7444-8444-444444444444",
+        "noworkspace": "0196a3f2-5555-7555-8555-555555555555",
+        "broken": "0196a3f2-6666-7666-8666-666666666666",
+    }
+    ms = lambda ts: int(ts * 1000)
+    write_jsonl(sessions_dir / f"{ids['named']}.jsonl", [
+        {"type": "header", "format_version": 5, "session_id": ids["named"],
+         "created_ms": ms(NOW - 4 * HOUR), "cwd": "/work/eta", "repo_root": "/work/eta"},
+        {"seq": 1, "ts_ms": ms(NOW - 3.5 * HOUR), "type": "user_message", "text": "Add   borg1\nsupport"},
+        {"seq": 2, "ts_ms": ms(NOW - 3 * HOUR), "type": "session_renamed", "name": "old-name"},
+        {"seq": 3, "ts_ms": ms(NOW - 2 * HOUR), "type": "session_renamed", "name": "ship-borg1"},
+        {"seq": 4, "ts_ms": ms(NOW - 1.5 * HOUR), "type": "turn_ended", "outcome": "completed"},
+    ], mtime=NOW - 1.5 * HOUR)
+    write_jsonl(sessions_dir / f"{ids['cleared']}.jsonl", [
+        {"type": "header", "format_version": 5, "session_id": ids["cleared"],
+         "created_ms": ms(NOW - 20 * HOUR), "cwd": "/work/my borg1 repo"},
+        {"seq": 1, "ts_ms": ms(NOW - 19 * HOUR), "type": "user_message", "text": "Cleared rename session"},
+        {"seq": 2, "ts_ms": ms(NOW - 18 * HOUR), "type": "session_renamed", "name": "temp-name"},
+        {"seq": 3, "ts_ms": ms(NOW - 17 * HOUR), "type": "session_renamed", "name": None},
+    ], mtime=NOW - 17 * HOUR)
+    write_jsonl(sessions_dir / f"{ids['fork']}.jsonl", [
+        {"type": "header", "format_version": 5, "session_id": ids["fork"],
+         "created_ms": ms(NOW - 3 * HOUR), "cwd": "/work/eta",
+         "parent_session_id": ids["named"], "is_rewind": False},
+        {"seq": 1, "ts_ms": ms(NOW - 2.5 * HOUR), "type": "user_message", "text": "Forked branch"},
+    ], mtime=NOW - 2.5 * HOUR)
+    write_jsonl(sessions_dir / f"{ids['rewind']}.jsonl", [
+        {"type": "header", "format_version": 5, "session_id": ids["rewind"],
+         "created_ms": ms(NOW - 2.2 * HOUR), "cwd": "/work/eta",
+         "parent_session_id": ids["named"], "is_rewind": True},
+        {"seq": 1, "ts_ms": ms(NOW - 2.1 * HOUR), "type": "user_message", "text": "Rewound branch"},
+    ], mtime=NOW - 2.1 * HOUR)
+    write_jsonl(sessions_dir / f"{ids['noworkspace']}.jsonl", [
+        {"type": "header", "format_version": 5, "session_id": ids["noworkspace"],
+         "created_ms": ms(NOW - 6 * HOUR)},
+    ], mtime=NOW - 6 * HOUR)
+    (sessions_dir / f"{ids['broken']}.jsonl").write_text("{not valid json\n")
+    return ids, root
+
+
 @pytest.fixture()
 def home(tmp_path):
     h = tmp_path / "home"
@@ -308,6 +356,7 @@ def world(home):
         "muse": build_muse(home)[0],
         "opencode": build_opencode(home)[0],
         "agy": build_agy(home)[0],
+        "borg1": build_borg1(home)[0],
     }
 
 
@@ -967,6 +1016,74 @@ def test_agy_directory_fallback_marks_only_newest_unknown(home, world, procs, tm
     assert got[ids["fork"]]["live"] == "no"        # older session stays "no"
     live_ids = set(by_id(inventory(home, "--tool", "agy", "--live")))
     assert live_ids == {ids["main"]}
+
+
+def test_borg1_extraction_names_lineage_unreadable_and_resume(home, world):
+    doc = inventory(home, "--tool", "borg1")
+    ids = world["borg1"]
+    got = by_id(doc)
+    assert set(got) == set(ids.values())
+    assert doc["sources"]["borg1"]["status"] == "ok"
+    assert doc["census"]["borg1"]["unreadable"] == 1
+
+    named = got[ids["named"]]
+    assert named["tool"] == "borg1"
+    assert named["title"] == "Add borg1 support"
+    assert named["name"] == "ship-borg1"
+    assert named["name_resumable"] is True
+    assert named["spawn_dir"] == "/work/eta"
+    assert named["resume"] == f"cd /work/eta && borg1 --resume {ids['named']}"
+    assert named["resume_by_name"] == "cd /work/eta && borg1 --resume ship-borg1"
+    assert named["lineage"] is None
+
+    cleared = got[ids["cleared"]]
+    assert cleared["name"] is None and cleared["name_resumable"] is False and cleared["resume_by_name"] is None
+    assert cleared["resume"] == f"cd '/work/my borg1 repo' && borg1 --resume {ids['cleared']}"
+
+    assert got[ids["fork"]]["lineage"] == {"kind": "fork", "parent_id": ids["named"]}
+    assert got[ids["rewind"]]["lineage"] == {"kind": "rewind", "parent_id": ids["named"]}
+
+    nw = got[ids["noworkspace"]]
+    assert nw["resume"] is None and nw["resume_blocked"] == "no_workspace"
+
+    assert got[ids["broken"]]["unreadable"] is True and got[ids["broken"]]["resume"] is None
+
+
+def test_borg1_run_file_live_blocks_resume_and_ignores_dead_or_other_pid(home, world, procs):
+    ids = world["borg1"]
+    run_dir = home / ".borg1" / "run"
+    run_dir.mkdir(parents=True)
+    p_borg = procs([str(fake_tool(home / "bin", "borg1"))])
+    p_other = procs(["sleep", "60"])
+    (run_dir / f"{p_borg.pid}.json").write_text(json.dumps({
+        "pid": p_borg.pid, "sessions": [{"session_id": ids["named"], "log_path": "x"}],
+    }))
+    (run_dir / f"{p_other.pid}.json").write_text(json.dumps({
+        "pid": p_other.pid, "sessions": [{"session_id": ids["fork"], "log_path": "y"}],
+    }))
+    (run_dir / f"{dead_pid()}.json").write_text(json.dumps({
+        "pid": dead_pid(), "sessions": [{"session_id": ids["rewind"], "log_path": "z"}],
+    }))
+
+    got = by_id(inventory(home, "--tool", "borg1"))
+    s = got[ids["named"]]
+    assert s["live"] == "yes" and s["live_host"] == "cli" and s["pid"] == p_borg.pid
+    assert s["resume"] is None and s["resume_by_name"] is None and s["resume_blocked"] == "running"
+    assert got[ids["fork"]]["live"] == "no"
+    assert got[ids["rewind"]]["live"] == "no"
+
+
+def test_borg1_process_resume_arg_is_live_and_ignores_non_tui_subcommands(home, world, procs):
+    ids = world["borg1"]
+    exe = str(fake_tool(home / "bin", "borg1"))
+    p1 = procs([exe, "--resume", ids["fork"]])
+    p2 = procs([exe, "-r", "ship-borg1"])
+    procs([exe, "exec", "--resume", ids["rewind"], "do something"])
+    procs([exe, "skills", "list", "--json"])
+    got = by_id(inventory(home, "--tool", "borg1"))
+    assert got[ids["fork"]]["live"] == "yes" and got[ids["fork"]]["pid"] == p1.pid
+    assert got[ids["named"]]["live"] == "yes" and got[ids["named"]]["pid"] == p2.pid
+    assert got[ids["rewind"]]["live"] == "no"
 
 
 # --- text output ----------------------------------------------------------------

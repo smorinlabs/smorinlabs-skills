@@ -232,3 +232,90 @@ def test_agy_auto_detect_env_and_db_title_and_full_find(tmp_path):
     find_res = run("--find", "secret-full-only-needle", env_extra=env)
     assert find_res.returncode == 0
     assert "(1)" in find_res.stdout and "secret-full-only-needle" in find_res.stdout
+
+
+def borg1_records():
+    return [
+        {
+            "type": "header",
+            "format_version": 5,
+            "session_id": "0196a3f2-aaaa-7aaa-8aaa-aaaaaaaaaaaa",
+            "created_ms": 1764064800000,
+            "cwd": "/work/borg1-proj",
+            "repo_root": "/work/borg1-proj",
+        },
+        {
+            "seq": 1,
+            "ts_ms": 1764064810000,
+            "type": "session_renamed",
+            "name": "borg1-digest-test",
+        },
+        {
+            "seq": 2,
+            "ts_ms": 1764064820000,
+            "type": "user_message",
+            "text": "Implement P78-T01 per docs/plan.md",
+        },
+        {
+            "seq": 3,
+            "ts_ms": 1764064850000,
+            "type": "assistant_message",
+            "blocks": [
+                {"type": "text", "text": "Reading the plan first."},
+                {"type": "tool_use", "id": "t1", "name": "Read", "args": {"path": "docs/plan.md"}},
+            ],
+        },
+        {
+            "seq": 4,
+            "ts_ms": 1764064890000,
+            "type": "steering",
+            "text": "Keep secret-borg1-needle in mind",
+        },
+        {
+            "seq": 5,
+            "ts_ms": 1764064920000,
+            "type": "compaction",
+            "summary": "Summarized earlier steps.",
+            "kept_from_seq": 4,
+            "tokens_before": 12000,
+        },
+        {
+            "seq": 6,
+            "ts_ms": 1764064950000,
+            "type": "turn_ended",
+            "outcome": "completed",
+        },
+    ]
+
+
+def test_borg1_transcript_digest_direct_scope_and_env_autodetect(tmp_path):
+    sessions_dir = tmp_path / ".borg1" / "sessions"
+    sessions_dir.mkdir(parents=True)
+    sid = "0196a3f2-aaaa-7aaa-8aaa-aaaaaaaaaaaa"
+    f = sessions_dir / f"{sid}.jsonl"
+    write_jsonl(f, borg1_records())
+
+    res = run(str(f))
+    assert res.returncode == 0, res.stderr
+    out = res.stdout
+    assert "total_turns: 3" in out  # user_message + assistant_message + steering
+    assert "compaction_markers: 1" in out
+    assert "title: borg1-digest-test" in out
+    assert "Implement P78-T01 per docs/plan.md" in out
+    assert "[tool: Read]" in out
+    assert "P78-T01" in out and "docs/plan.md" in out
+
+    scope_out = run("--scope", str(f)).stdout
+    assert "/work/borg1-proj" in scope_out
+
+    prompts_out = run("--prompts-only", str(f)).stdout
+    assert "Implement P78-T01 per docs/plan.md" in prompts_out
+    assert "Keep secret-borg1-needle in mind" in prompts_out
+
+    # Auto-detect via BORG1_SESSION_FILE
+    env_file = run(env_extra={"BORG1_SESSION_FILE": str(f)})
+    assert env_file.returncode == 0 and "title: borg1-digest-test" in env_file.stdout
+
+    # Auto-detect via HOME + BORG1_SESSION_ID
+    env_id = run("--find", "secret-borg1-needle", env_extra={"HOME": str(tmp_path), "BORG1_SESSION_ID": sid})
+    assert env_id.returncode == 0 and "(1)" in env_id.stdout and "secret-borg1-needle" in env_id.stdout

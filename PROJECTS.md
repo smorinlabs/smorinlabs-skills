@@ -2795,3 +2795,21 @@ global agent config files.
 - [x] [P77-T03] Refresh `docs/skills/session-spinoff.md`, `README.md`, and `plugins/session/plugin.meta.toml` (`0.20.0` → `0.21.0`), and regenerate manifests (`just gen`).
 - [x] [P77-TS01] Unit tests in `tests/test_session_spinoff.py` covering `--yolo` / `--trust` parsing, bare `--` escaping, all four agents' argv generation, multi-dir trust (`launch_dir` ≠ `worktree`), path escaping, invalid types, and CLI round-trip.
 - [x] [P77-TS02] Live PTY verification of `agy --settings '{"trustedWorkspaces":[...]}'` and `codex -c 'projects={"<dir>"={trust_level="trusted"}}'` on fresh git dirs (including dotted paths) plus `claude --dangerously-skip-permissions --settings '{"sandbox":{"enabled":false}}'`; repository checks (`1,771 passed, 4 skipped`, `just gen-check`, `just check-names`); deep cross-harness skill verification passed across Claude Code, Codex, Muse, and Antigravity; headless dry-run E2E smoke tests passed on Claude Code (`--codex --yolo`) and Codex (`--agy --trust`).
+
+
+## [x] Project P78: Add borg1 support across plugins/session (session 0.21.0 → 0.22.0)
+
+**Goal**: Add first-class `borg1` support across the `session` plugin — launching
+via `session-spinoff` (`--borg1`, `--trust`, `--yolo`), discovering sessions and
+live processes via `session-agent-list` (`session-inventory` `0.4.0`) and
+`session-map`, relocating running `borg1` tabs via `session-move`, and digesting
+`borg1` JSONL transcripts via `session-recap` and `session-handoff`.
+
+### Tests & Tasks
+
+- [x] [P78-T01] Extend `session-spinoff` (`scripts/spinoff-plan` + `SKILL.md` + `docs/skills/session-spinoff.md`) with `--borg1` (`borg1 -i`, `--trust`, `--dangerously-skip-permissions`).
+- [x] [P78-T02] Extend `session-agent-list` (`scripts/session-inventory` `0.4.0`, `SKILL.md`, `references/format-spec.md`, `docs/session-inventory-cli.md`, `docs/skills/session-agent-list.md`) with `scan_borg1` (v1–v5 JSONL metadata + incremental cache, `/rename` `resume_by_name`, fork/rewind lineage, `~/.borg1/run/<pid>.json` and `--resume` liveness).
+- [x] [P78-T03] Extend `session-move`, `session-recap` (`transcript_digest.py`), `session-handoff`, and `session-map` (`collect.py` + `migrate.py`) with `borg1` identity, turn-end detection, transcript parsing, and docs.
+- [x] [P78-T04] Bump `plugins/session/plugin.meta.toml` (`0.21.0` → `0.22.0`), update `README.md` and `docs/skills/session-*.md`, and regenerate manifests (`just gen`).
+- [x] [P78-TS01] Add unit and cache tests for `borg1` across `test_session_spinoff.py`, `test_session_move.py`, `test_session_inventory.py`, `test_session_inventory_cache.py`, `test_transcript_digest.py`, and `test_session_map.py`.
+- [x] [P78-TS02] Repository checks (`1,784 passed, 4 skipped`, `just gen-check`, `just check-names`) and deep cross-harness skill verification across Claude Code, Codex, Muse, Antigravity, and `borg1` (`0` errors; `borg1 2.2.0` static + deep passed with `0` findings across all 8 session skills).

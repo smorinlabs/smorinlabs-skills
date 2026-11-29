@@ -25,14 +25,16 @@ silently inherits a missing, untraveled, or stub referenced doc (its quality
 would otherwise be `min(handoff, doc)`). Delivery adapts to size: short
 handoffs print an inline prompt block; involved ones write a `docs/handoffs/`
 file plus one launch line. Evidence gathering reuses `session-recap`'s `transcript_digest.py` via a
-verified symlink-safe recipe — auto-detecting both Claude Code
-(`$CLAUDE_CODE_SESSION_ID`) and Antigravity (`ANTIGRAVITY_AGENT=1`,
+verified symlink-safe recipe — auto-detecting Claude Code
+(`$CLAUDE_CODE_SESSION_ID`), Antigravity (`ANTIGRAVITY_AGENT=1`,
 `$ANTIGRAVITY_CONVERSATION_ID`, reading
-`~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl`)
-— and records a one-line effectiveness note each run when opted in. Launch lines
-cover pasting into a fresh session across tools as well as Antigravity's direct
-interactive launch (`agy -i "<handoff>"`) and in-place resume
-(`agy --conversation <id>`).
+`~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl`),
+and borg1 (`$BORG1_SESSION_FILE` / `$BORG1_SESSION_ID`, reading
+`~/.borg1/sessions/<id>.jsonl`) — and records a one-line effectiveness note each
+run when opted in. Launch lines cover pasting into a fresh session across tools
+as well as direct interactive launches (`agy -i "<handoff>"`,
+`borg1 -i "<handoff>"`) and in-place resume (`agy --conversation <id>`,
+`borg1 --resume <id>`).
 
 **Triggers on:** "hand this off", "write a handoff", "start a fresh/new session
 with this context", "continue this in a new window/session", "pick this up on
@@ -63,8 +65,8 @@ codex plugin add session@smorinlabs-skills
 agy plugin install https://github.com/smorinlabs/smorinlabs-skills/tree/main/plugins/session
 ```
 
-For development, link the cloned skill into `~/.agents/skills` (shared by Codex
-and Antigravity).
+For development, link the cloned skill into `~/.agents/skills` (shared by Codex,
+Antigravity, and borg1; borg1 also loads `~/.borg1/skills`).
 
 ## Example session
 

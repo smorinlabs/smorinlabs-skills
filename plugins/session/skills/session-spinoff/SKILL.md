@@ -1,9 +1,9 @@
 ---
 name: session-spinoff
 allowed-tools: Bash, Read, Skill, AskUserQuestion
-argument-hint: "[idea] [--new | --session <label|id>] [--name <session-name>] [--repo <name|path>] [--claude | --codex | --muse | --agy] [--yolo] [--trust] [--monitor-only] [--dry-run]"
+argument-hint: "[idea] [--new | --session <label|id>] [--name <session-name>] [--repo <name|path>] [--claude | --codex | --muse | --agy | --borg1] [--yolo] [--trust] [--monitor-only] [--dry-run]"
 arguments: [idea]
-description: Spin an idea that came up mid-session (a bug, feature, or fix, often in another repo) off into a fresh Claude Code, Codex, Muse, or Antigravity (agy) agent in a Rex tab, on a new worktree, with a self-contained brief as its first prompt, monitoring kickoff in Rex to clear early trust and permission blockers so the current session keeps its focus and context. Use when the user says "spin this off", "launch this in Rex", "start a new session for this in <repo>", or wants a side idea worked on separately. Not for continuing the current work elsewhere (session-handoff), forking this conversation (agent-fork), moving a running conversation to another Rex session (session-move), or general Rex tab and session control (rex).
+description: Spin an idea that came up mid-session (a bug, feature, or fix, often in another repo) off into a fresh Claude Code, Codex, Muse, Antigravity (agy), or borg1 agent in a Rex tab, on a new worktree, with a self-contained brief as its first prompt, monitoring kickoff in Rex to clear early trust and permission blockers so the current session keeps its focus and context. Use when the user says "spin this off", "launch this in Rex", "start a new session for this in <repo>", or wants a side idea worked on separately. Not for continuing the current work elsewhere (session-handoff), forking this conversation (agent-fork), moving a running conversation to another Rex session (session-move), or general Rex tab and session control (rex).
 ---
 
 # session-spinoff
@@ -30,17 +30,19 @@ unchanged.
 - **Session A is never modified.** No commits, no stashes, no edits to its
   checkout. The only writes are the new worktree and the new Rex tab or session.
 - **Session A monitors kickoff through Rex.** After launch, watch the new pane
-  for 5–10 minutes (your judgment) across all four agents (`claude`, `codex`,
-  `muse`, `agy`) until startup is clean and work is underway. By default, clear
+  for 5–10 minutes (your judgment) across all five agents (`claude`, `codex`,
+  `muse`, `agy`, `borg1`) until startup is clean and work is underway. By default, clear
   every trust and early permission prompt that blocks kickoff; with
   `--monitor-only`, never send input to the pane — surface blockers to the user
   instead.
 - **`--yolo` and `--trust` are opt-in only.** Neither is enabled unless the
   user explicitly passes the flag or asks for it, and neither adds a question
   to step 6. `--yolo` launches the chosen agent in its full permission+sandbox
-  bypass mode (`claude`, `codex`, `muse`) or permission auto-approval mode
+  bypass mode (`claude`, `codex`, `muse`), tool-permission auto-approval mode
   (`agy`, where `--sandbox`/`enableTerminalSandbox` and the denylist remain
-  separate), and automatically implies `--trust`. `--trust` pre-trusts the new
+  separate), or approval-prompt bypass mode (`borg1`, which auto-approves
+  `PreToolUse` `ask` prompts while explicit `deny` hooks remain enforced), and
+  automatically implies `--trust`. `--trust` pre-trusts the new
   folder using only documented per-run CLI flags — never mutating global agent
   config files (`~/.claude.json`, `~/.codex/config.toml`, etc.).
 - **Rex Remote Control is the user's setting.** If a jump command is refused,
@@ -179,8 +181,9 @@ Combine the open items into a single AskUserQuestion:
   session is marked Recommended only when it is tier 1 or its label clearly
   relates; otherwise "New session" is the recommendation.
 - **Agent** (if `agent` is null): `claude`, `codex`, `muse`, `agy` (Antigravity,
-  launched with `agy -i <brief>`), with `current_agent` listed first and marked
-  Recommended. Outside Rex `current_agent` is null; recommend `claude` then.
+  launched with `agy -i <brief>`), `borg1` (launched with `borg1 -i <brief>`),
+  with `current_agent` listed first and marked Recommended. Outside Rex
+  `current_agent` is null; recommend `claude` then.
 - **Launch directory** (always): the step-5b proposal first and marked
   Recommended, with why; the worktree root as the alternative when they
   differ. When the proposal is the worktree root, offer it with the nearest
@@ -231,6 +234,7 @@ differ):
 | `codex` | `--dangerously-bypass-approvals-and-sandbox` + `-c 'projects={"<dir>"={trust_level="trusted"}}'` | `-c 'projects={"<dir>"={trust_level="trusted"}}'` |
 | `muse` | `--yolo` *(already trusts workspace for the run)* | `--trust-workspace` |
 | `agy` | `--dangerously-skip-permissions` *(auto-approves tool permissions; separate from `enableTerminalSandbox` and denylist)* + `--settings '{"trustedWorkspaces":[...]}'` | `--settings '{"trustedWorkspaces":[...]}'` |
+| `borg1` | `--dangerously-skip-permissions` *(auto-approves `PreToolUse` `ask` prompts and implies `--trust`; explicit `deny` hooks still apply)* | `--trust` |
 
 The JSON output includes `yolo`, `trust`, `cli_trust_applied`, and
 `cli_trust_note` (non-null for `claude` when trust was requested, reminding you
@@ -291,7 +295,7 @@ Spun off: <idea, one line>
 ```
 
 Then monitor the launched pane from session A across a **5 to 10 minute**
-kickoff window (all four agents: `claude`, `codex`, `muse`, `agy`, even when
+kickoff window (all five agents: `claude`, `codex`, `muse`, `agy`, `borg1`, even when
 `--yolo` or `--trust` is set — Claude still prompts for workspace trust in a
 fresh worktree, and auth/crash/unsubmitted-brief failures can still occur)
 using bounded `watch` cycles:

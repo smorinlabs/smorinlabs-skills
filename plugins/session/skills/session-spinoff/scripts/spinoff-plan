@@ -50,7 +50,7 @@ import sys
 import time
 from pathlib import Path
 
-AGENTS = ("claude", "codex", "muse", "agy")
+AGENTS = ("claude", "codex", "muse", "agy", "borg1")
 HIT_THRESHOLD = 3            # transcript path hits that count as "working in this repo"
 TRANSCRIPT_TAIL = 300_000    # bytes read from the end of each live agent's transcript
 SCREEN_TAIL_LINES = 50       # lines returned to the caller for prompt inspection
@@ -112,7 +112,9 @@ def parse_args(argv: list[str]) -> dict:
         i += 1
 
     if len(agents) > 1:
-        raise SpinoffArgError("pass at most one agent flag (--claude, --codex, --muse, --agy)")
+        raise SpinoffArgError(
+            "pass at most one agent flag (" + ", ".join(f"--{a}" for a in AGENTS) + ")"
+        )
     if new and out["session"]:
         raise SpinoffArgError("--new and --session conflict: choose a new session or an existing one")
     if out["name"] and out["session"]:
@@ -366,8 +368,9 @@ def build_agent_cmd(agent: str, brief: str, *, yolo: bool = False,
     """Build the agent argv plus (cli_trust_applied, cli_trust_note).
 
     yolo enables full permission+sandbox bypass where the CLI provides one
-    (claude, codex, muse) or permission auto-approval (agy), and implies CLI
-    folder trust where a documented session-scoped CLI flag exists. Never
+    (claude, codex, muse), tool-permission auto-approval (agy), or
+    approval-prompt bypass (borg1; explicit deny hooks still apply), and implies
+    CLI folder trust where a documented session-scoped CLI flag exists. Never
     mutates global user config files.
     """
     if agent not in AGENTS:
@@ -413,15 +416,26 @@ def build_agent_cmd(agent: str, brief: str, *, yolo: bool = False,
         cmd.append(brief)
         return cmd, effective_trust, None
 
-    # agent == "agy": --dangerously-skip-permissions auto-approves tool permission
-    # requests (separate from agy's --sandbox / enableTerminalSandbox setting and denylist).
-    cmd = ["agy"]
+    if agent == "agy":
+        # --dangerously-skip-permissions auto-approves tool permission requests
+        # (separate from agy's --sandbox / enableTerminalSandbox setting and denylist).
+        cmd = ["agy"]
+        if yolo:
+            cmd.append("--dangerously-skip-permissions")
+        if effective_trust and dirs:
+            cmd += ["--settings", json.dumps({"trustedWorkspaces": dirs}, separators=(",", ":"))]
+        cmd += ["-i", brief]
+        return cmd, effective_trust and bool(dirs), None
+
+    # agent == "borg1": --dangerously-skip-permissions bypasses PreToolUse ask
+    # approval prompts and implies --trust for this run (explicit deny hooks still apply).
+    cmd = ["borg1"]
     if yolo:
         cmd.append("--dangerously-skip-permissions")
-    if effective_trust and dirs:
-        cmd += ["--settings", json.dumps({"trustedWorkspaces": dirs}, separators=(",", ":"))]
+    elif effective_trust:
+        cmd.append("--trust")
     cmd += ["-i", brief]
-    return cmd, effective_trust and bool(dirs), None
+    return cmd, effective_trust, None
 
 
 def build_commands(plan: dict) -> dict:
