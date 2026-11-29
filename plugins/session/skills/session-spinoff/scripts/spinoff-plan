@@ -338,9 +338,10 @@ def build_agent_cmd(agent: str, brief: str, *, yolo: bool = False,
                     trust: bool = False, trust_dirs: list[str] | None = None) -> tuple[list[str], bool, str | None]:
     """Build the agent argv plus (cli_trust_applied, cli_trust_note).
 
-    yolo maps to each CLI's full permission+sandbox bypass flag and implies
-    CLI folder trust where a documented session-scoped CLI flag exists.
-    Never mutates global user config files.
+    yolo enables full permission+sandbox bypass where the CLI provides one
+    (claude, codex, muse) or permission auto-approval (agy), and implies CLI
+    folder trust where a documented session-scoped CLI flag exists. Never
+    mutates global user config files.
     """
     if agent not in AGENTS:
         raise SpinoffArgError(f"unsupported agent {agent!r}; expected one of: {', '.join(AGENTS)}")
@@ -350,7 +351,11 @@ def build_agent_cmd(agent: str, brief: str, *, yolo: bool = False,
     if agent == "claude":
         cmd = ["claude"]
         if yolo:
-            cmd.append("--dangerously-skip-permissions")
+            cmd += [
+                "--dangerously-skip-permissions",
+                "--settings",
+                '{"sandbox":{"enabled":false}}',
+            ]
         cmd.append(brief)
         note = (
             "claude has no interactive CLI flag to pre-trust a new directory; "
@@ -363,9 +368,11 @@ def build_agent_cmd(agent: str, brief: str, *, yolo: bool = False,
         cmd = ["codex"]
         if yolo:
             cmd.append("--dangerously-bypass-approvals-and-sandbox")
-        if effective_trust:
-            for d in dirs:
-                cmd += ["-c", f'projects.{json.dumps(d)}.trust_level="trusted"']
+        if effective_trust and dirs:
+            # Encode all trust_dirs in one TOML inline-table value so paths with
+            # dots or quotes are parsed as literal project keys rather than split on '.'.
+            entries = ",".join(f'{json.dumps(d)}={{trust_level="trusted"}}' for d in dirs)
+            cmd += ["-c", f"projects={{{entries}}}"]
         cmd.append(brief)
         return cmd, effective_trust and bool(dirs), None
 
@@ -379,7 +386,8 @@ def build_agent_cmd(agent: str, brief: str, *, yolo: bool = False,
         cmd.append(brief)
         return cmd, effective_trust, None
 
-    # agent == "agy"
+    # agent == "agy": --dangerously-skip-permissions auto-approves tool permission
+    # requests (separate from agy's --sandbox / enableTerminalSandbox setting and denylist).
     cmd = ["agy"]
     if yolo:
         cmd.append("--dangerously-skip-permissions")

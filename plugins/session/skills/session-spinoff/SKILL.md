@@ -38,7 +38,9 @@ unchanged.
 - **`--yolo` and `--trust` are opt-in only.** Neither is enabled unless the
   user explicitly passes the flag or asks for it, and neither adds a question
   to step 6. `--yolo` launches the chosen agent in its full permission+sandbox
-  bypass mode and automatically implies `--trust`. `--trust` pre-trusts the new
+  bypass mode (`claude`, `codex`, `muse`) or permission auto-approval mode
+  (`agy`, where `--sandbox`/`enableTerminalSandbox` and the denylist remain
+  separate), and automatically implies `--trust`. `--trust` pre-trusts the new
   folder using only documented per-run CLI flags — never mutating global agent
   config files (`~/.claude.json`, `~/.codex/config.toml`, etc.).
 - **Rex Remote Control is the user's setting.** If a jump command is refused,
@@ -223,12 +225,12 @@ agent's documented CLI flags (with `"yolo": true` always implying
 `"trust": true`, and trusting both `launch_dir` and `worktree` when they
 differ):
 
-| Agent | `--yolo` (full bypass, implies `--trust`) | `--trust` only (per-run CLI folder trust) |
+| Agent | `--yolo` (bypass / auto-approve, implies `--trust`) | `--trust` only (per-run CLI folder trust) |
 |---|---|---|
-| `claude` | `--dangerously-skip-permissions` | *(no interactive CLI flag — handled by step 9 watch)* |
-| `codex` | `--dangerously-bypass-approvals-and-sandbox` + `-c 'projects."<dir>".trust_level="trusted"'` | `-c 'projects."<dir>".trust_level="trusted"'` |
+| `claude` | `--dangerously-skip-permissions` + `--settings '{"sandbox":{"enabled":false}}'` | *(no interactive CLI flag — handled by step 9 watch)* |
+| `codex` | `--dangerously-bypass-approvals-and-sandbox` + `-c 'projects={"<dir>"={trust_level="trusted"}}'` | `-c 'projects={"<dir>"={trust_level="trusted"}}'` |
 | `muse` | `--yolo` *(already trusts workspace for the run)* | `--trust-workspace` |
-| `agy` | `--dangerously-skip-permissions` + `--settings '{"trustedWorkspaces":[...]}'` | `--settings '{"trustedWorkspaces":[...]}'` |
+| `agy` | `--dangerously-skip-permissions` *(auto-approves tool permissions; separate from `enableTerminalSandbox` and denylist)* + `--settings '{"trustedWorkspaces":[...]}'` | `--settings '{"trustedWorkspaces":[...]}'` |
 
 The JSON output includes `yolo`, `trust`, `cli_trust_applied`, and
 `cli_trust_note` (non-null for `claude` when trust was requested, reminding you

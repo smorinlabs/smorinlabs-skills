@@ -797,7 +797,7 @@ def test_parse_args_yolo_and_trust_flags():
     "agent, expected_argv, cli_trust_applied",
     [
         ("claude", ["claude", BASE_PLAN["brief"]], False),
-        ("codex", ["codex", "-c", 'projects."/code/shelf-shelf-tags".trust_level="trusted"', BASE_PLAN["brief"]], True),
+        ("codex", ["codex", "-c", 'projects={"/code/shelf-shelf-tags"={trust_level="trusted"}}', BASE_PLAN["brief"]], True),
         ("muse", ["muse", "--trust-workspace", BASE_PLAN["brief"]], True),
         ("agy", ["agy", "--settings", '{"trustedWorkspaces":["/code/shelf-shelf-tags"]}', "-i", BASE_PLAN["brief"]], True),
     ],
@@ -818,14 +818,24 @@ def test_commands_trust_only_across_all_four_agents(agent, expected_argv, cli_tr
 @pytest.mark.parametrize(
     "agent, expected_argv, cli_trust_applied",
     [
-        ("claude", ["claude", "--dangerously-skip-permissions", BASE_PLAN["brief"]], False),
+        (
+            "claude",
+            [
+                "claude",
+                "--dangerously-skip-permissions",
+                "--settings",
+                '{"sandbox":{"enabled":false}}',
+                BASE_PLAN["brief"],
+            ],
+            False,
+        ),
         (
             "codex",
             [
                 "codex",
                 "--dangerously-bypass-approvals-and-sandbox",
                 "-c",
-                'projects."/code/shelf-shelf-tags".trust_level="trusted"',
+                'projects={"/code/shelf-shelf-tags"={trust_level="trusted"}}',
                 BASE_PLAN["brief"],
             ],
             True,
@@ -882,8 +892,9 @@ def test_commands_trust_covers_both_launch_dir_and_worktree_when_different():
         sp.build_commands(codex_plan)["launch"],
         [
             "codex",
-            "-c", 'projects."/code/shelf-shelf-tags/packages/api".trust_level="trusted"',
-            "-c", 'projects."/code/shelf-shelf-tags".trust_level="trusted"',
+            "-c",
+            'projects={"/code/shelf-shelf-tags/packages/api"={trust_level="trusted"},'
+            '"/code/shelf-shelf-tags"={trust_level="trusted"}}',
             BASE_PLAN["brief"],
         ],
     )
@@ -906,14 +917,14 @@ def test_commands_trust_covers_both_launch_dir_and_worktree_when_different():
 def test_commands_trust_escapes_special_chars_in_paths():
     plan = {
         **BASE_PLAN, "agent": "codex", "placement": "new", "name": "n",
-        "worktree": '/code/my "repo" v1', "trust": True,
+        "worktree": '/code/my.repo "v1"', "trust": True,
     }
     cmds = sp.build_commands(plan)
     assert_shell_wrapped(
         cmds["launch"],
         [
             "codex",
-            "-c", r'projects."/code/my \"repo\" v1".trust_level="trusted"',
+            "-c", r'projects={"/code/my.repo \"v1\""={trust_level="trusted"}}',
             BASE_PLAN["brief"],
         ],
     )
