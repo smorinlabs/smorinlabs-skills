@@ -58,7 +58,9 @@ PROMPT_WINDOW_LINES = 25     # bottom non-empty lines scanned for active blocker
 YN_TAIL_LINES = 6            # trailing non-empty lines scanned for [y/N] prompts
 BLOCKER_KINDS = ("trust", "permission", "auth_or_error")
 VALUE_FLAGS = ("--session", "--name", "--repo")
-BOOL_FLAGS = ("--new", "--dry-run", "--monitor-only") + tuple(f"--{a}" for a in AGENTS)
+BOOL_FLAGS = ("--new", "--dry-run", "--monitor-only", "--yolo", "--trust") + tuple(
+    f"--{a}" for a in AGENTS
+)
 
 
 class SpinoffArgError(ValueError):
@@ -70,7 +72,8 @@ class SpinoffArgError(ValueError):
 
 def parse_args(argv: list[str]) -> dict:
     out = {"idea": "", "placement": "ask", "session": None, "name": None,
-           "repo": None, "agent": None, "dry_run": False, "monitor_only": False}
+           "repo": None, "agent": None, "dry_run": False, "monitor_only": False,
+           "yolo": False, "trust": False}
     words: list[str] = []
     new = False
     agents: list[str] = []
@@ -92,6 +95,11 @@ def parse_args(argv: list[str]) -> dict:
             out["dry_run"] = True
         elif tok == "--monitor-only":
             out["monitor_only"] = True
+        elif tok == "--yolo":
+            out["yolo"] = True
+            out["trust"] = True
+        elif tok == "--trust":
+            out["trust"] = True
         elif tok in tuple(f"--{a}" for a in AGENTS):
             agents.append(tok[2:])
         elif tok.startswith("--") and words:
@@ -315,8 +323,105 @@ def launch_shell(env_shell: str | None) -> str:
     return "/bin/zsh"
 
 
-REQUIRED_KEYS =("repo", "default_branch", "branch", "worktree", "placement",
+REQUIRED_KEYS = ("repo", "default_branch", "branch", "worktree", "placement",
                  "tab_label", "agent", "brief")
+
+
+def _plan_bool(plan: dict, key: str) -> bool:
+    val = plan.get(key, False)
+    if not isinstance(val, bool):
+        raise SpinoffArgError(f"{key} must be a boolean")
+    return val
+
+
+def _toml_basic_string(value: str) -> str:
+    """Encode a string as a TOML 1.0 basic string (UTF-8, no UTF-16 surrogate pairs)."""
+    out = ['"']
+    for ch in value:
+        code = ord(ch)
+        if ch == "\\":
+            out.append("\\\\")
+        elif ch == '"':
+            out.append('\\"')
+        elif ch == "\b":
+            out.append("\\b")
+        elif ch == "\t":
+            out.append("\\t")
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\f":
+            out.append("\\f")
+        elif ch == "\r":
+            out.append("\\r")
+        elif code < 0x20 or code == 0x7F:
+            out.append(f"\\u{code:04x}")
+        else:
+            out.append(ch)
+    out.append('"')
+    return "".join(out)
+
+
+def build_agent_cmd(agent: str, brief: str, *, yolo: bool = False,
+                    trust: bool = False, trust_dirs: list[str] | None = None) -> tuple[list[str], bool, str | None]:
+    """Build the agent argv plus (cli_trust_applied, cli_trust_note).
+
+    yolo enables full permission+sandbox bypass where the CLI provides one
+    (claude, codex, muse) or permission auto-approval (agy), and implies CLI
+    folder trust where a documented session-scoped CLI flag exists. Never
+    mutates global user config files.
+    """
+    if agent not in AGENTS:
+        raise SpinoffArgError(f"unsupported agent {agent!r}; expected one of: {', '.join(AGENTS)}")
+    effective_trust = bool(trust or yolo)
+    dirs = list(dict.fromkeys(trust_dirs or ()))
+
+    if agent == "claude":
+        cmd = ["claude"]
+        if yolo:
+            cmd += [
+                "--dangerously-skip-permissions",
+                "--settings",
+                '{"sandbox":{"enabled":false}}',
+            ]
+        cmd.append(brief)
+        note = (
+            "claude has no interactive CLI flag to pre-trust a new directory; "
+            "kickoff watch handles the workspace trust dialog unless --monitor-only is set"
+            if effective_trust else None
+        )
+        return cmd, False, note
+
+    if agent == "codex":
+        cmd = ["codex"]
+        if yolo:
+            cmd.append("--dangerously-bypass-approvals-and-sandbox")
+        if effective_trust and dirs:
+            # Encode all trust_dirs in one TOML inline-table value so paths with
+            # dots, quotes, or non-BMP Unicode are parsed as valid TOML project keys.
+            entries = ",".join(f'{_toml_basic_string(d)}={{trust_level="trusted"}}' for d in dirs)
+            cmd += ["-c", f"projects={{{entries}}}"]
+        cmd.append(brief)
+        return cmd, effective_trust and bool(dirs), None
+
+    if agent == "muse":
+        cmd = ["muse"]
+        if yolo:
+            # muse --yolo disables approval and sandbox AND trusts the workspace for this run.
+            cmd.append("--yolo")
+        elif effective_trust:
+            cmd.append("--trust-workspace")
+        cmd.append(brief)
+        return cmd, effective_trust, None
+
+    # agent == "agy": --dangerously-skip-permissions auto-approves tool permission
+    # requests (separate from agy's --sandbox / enableTerminalSandbox setting and denylist).
+    cmd = ["agy"]
+    if yolo:
+        cmd.append("--dangerously-skip-permissions")
+    if effective_trust and dirs:
+        cmd += ["--settings", json.dumps({"trustedWorkspaces": dirs}, separators=(",", ":"))]
+    cmd += ["-i", brief]
+    return cmd, effective_trust and bool(dirs), None
 
 
 def build_commands(plan: dict) -> dict:
@@ -329,6 +434,11 @@ def build_commands(plan: dict) -> dict:
         raise SpinoffArgError("plan is missing " + ", ".join(missing))
     if plan["placement"] not in ("new", "session"):
         raise SpinoffArgError("placement must be 'new' or 'session'")
+    if plan["agent"] not in AGENTS:
+        raise SpinoffArgError(f"unsupported agent {plan['agent']!r}; expected one of: {', '.join(AGENTS)}")
+
+    yolo = _plan_bool(plan, "yolo")
+    trust = _plan_bool(plan, "trust") or yolo
 
     repo = str(Path(plan["repo"]).resolve())
     wt = os.path.normpath(os.path.join(repo, plan["worktree"]))  # relative → against the repo
@@ -340,9 +450,12 @@ def build_commands(plan: dict) -> dict:
         raise SpinoffArgError(f"launch_dir {launch_dir} must be the worktree, inside it, "
                               f"or a parent of it ({wt})")
     shell = launch_shell(os.environ.get("SHELL"))
+    trust_dirs = [launch_dir] if launch_dir == wt else [launch_dir, wt]
     # The agent runs inside the login shell, which becomes an interactive prompt when the
     # agent exits, so quitting the agent leaves the tab open at a shell instead of closing it.
-    agent_cmd = ["agy", "-i", plan["brief"]] if plan["agent"] == "agy" else [plan["agent"], plan["brief"]]
+    agent_cmd, cli_trust_applied, cli_trust_note = build_agent_cmd(
+        plan["agent"], plan["brief"], yolo=yolo, trust=trust, trust_dirs=trust_dirs
+    )
     agent_argv = [shell, "-ilc", SHELL_FALLBACK, shell, *agent_cmd]
     if plan["placement"] == "new":
         launch = ["rex", "new", plan["name"], "--window", plan["tab_label"],
@@ -356,6 +469,10 @@ def build_commands(plan: dict) -> dict:
                          f"origin/{base}"],
         "launch": launch,
         "launch_dir": launch_dir,
+        "yolo": yolo,
+        "trust": trust,
+        "cli_trust_applied": cli_trust_applied,
+        "cli_trust_note": cli_trust_note,
         "jump_template": jump_command(plan.get("client"), "<session_id>", "<window_id>"),
     }
     cmds["shell"] = {k: shlex.join(v) for k, v in cmds.items() if isinstance(v, list)}

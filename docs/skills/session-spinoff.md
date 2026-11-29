@@ -26,7 +26,13 @@ output and clears workspace trust prompts and early permission prompts that
 would otherwise stall startup, re-verifying after each approval while still
 surfacing hard failures (crashes, auth errors) or substantive task questions.
 Pass `--monitor-only` to watch and surface blockers without sending input to
-the pane. The agent runs inside your login shell, so quitting it leaves the
+the pane. Pass `--yolo` to launch `claude`, `codex`, or `muse` in full
+permission+sandbox bypass mode — or `agy` in tool-permission auto-approval
+mode (`--dangerously-skip-permissions`, separate from `agy`'s
+`enableTerminalSandbox` and denylist) — which also enables `--trust`, or `--trust` on
+its own to pre-trust the fresh worktree from the CLI where supported (`codex`,
+`muse`, `agy`; Claude Code has no interactive CLI trust flag, so the kickoff
+monitor handles its trust dialog unless `--monitor-only` is set). The agent runs inside your login shell, so quitting it leaves the
 tab open at a normal shell prompt instead of closing the tab. A
 new session gets a proposed `<type>-<topic>` name you confirm or edit. The
 agent you are running now is the default. The skill finishes with a kickoff
@@ -45,8 +51,8 @@ idea in its own session. NOT continuing the current work elsewhere
 moving a running conversation to another Rex session (`session-move`).
 
 **Arguments:** `[idea] [--new | --session <label|id>] [--name <session-name>]
-[--repo <name|path>] [--claude | --codex | --muse | --agy] [--monitor-only]
-[--dry-run]`
+[--repo <name|path>] [--claude | --codex | --muse | --agy] [--yolo] [--trust]
+[--monitor-only] [--dry-run]`
 
 | Argument | Skips |
 |---|---|
@@ -56,8 +62,19 @@ moving a running conversation to another Rex session (`session-move`).
 | `--name <session-name>` | The name confirmation; implies `--new` |
 | `--repo <name\|path>` | Inferring the target repo |
 | `--claude` / `--codex` / `--muse` / `--agy` | The agent question |
+| `--yolo` | Runtime permission prompts (and sandbox where the CLI provides a bypass flag: `claude`, `codex`, `muse`; `agy` auto-approves tool permissions only); implies `--trust` |
+| `--trust` | Interactive workspace trust prompts where the CLI provides a session-scoped flag (`codex`, `muse`, `agy`) |
 | `--monitor-only` | Auto-clearing kickoff trust and permission prompts; monitors and surfaces blockers instead |
 | `--dry-run` | All writes; prints the brief and the commands |
+
+Per-agent mapping for `--yolo` and `--trust` (never mutates global agent config files):
+
+| Agent | `--yolo` (implies `--trust`) | `--trust` only |
+|---|---|---|
+| `claude` | `--dangerously-skip-permissions` + `--settings '{"sandbox":{"enabled":false}}'` | *(no interactive CLI flag — kickoff watch handles it)* |
+| `codex` | `--dangerously-bypass-approvals-and-sandbox` + `-c 'projects={"<dir>"={trust_level="trusted"}}'` | `-c 'projects={"<dir>"={trust_level="trusted"}}'` |
+| `muse` | `--yolo` *(includes workspace trust for the run)* | `--trust-workspace` |
+| `agy` | `--dangerously-skip-permissions` *(auto-approves tool permissions; separate from `enableTerminalSandbox` and denylist)* + `--settings '{"trustedWorkspaces":[...]}'` | `--settings '{"trustedWorkspaces":[...]}'` |
 
 Refused before anything runs: `--new` with `--session`, `--name` with
 `--session`, more than one agent flag.

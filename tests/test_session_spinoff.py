@@ -761,3 +761,198 @@ def test_watch_pane_starting_timeout_and_bad_args():
     )
     assert proc.returncode == 2
     assert "--timeout" in proc.stderr
+
+
+# ── P77: optional --yolo (full bypass) and --trust (CLI folder trust) ────
+
+
+def test_parse_args_yolo_and_trust_flags():
+    default = sp.parse_args([])
+    assert default["yolo"] is False and default["trust"] is False
+
+    trust_only = sp.parse_args(["--new", "--codex", "--trust", "fix", "flaky", "tests"])
+    assert trust_only["yolo"] is False
+    assert trust_only["trust"] is True
+    assert trust_only["agent"] == "codex"
+    assert trust_only["idea"] == "fix flaky tests"
+
+    # --yolo implies --trust.
+    yolo = sp.parse_args(["--claude", "--yolo", "rewrite", "parser"])
+    assert yolo["yolo"] is True
+    assert yolo["trust"] is True
+    assert yolo["agent"] == "claude"
+    assert yolo["idea"] == "rewrite parser"
+
+    # Passing both --yolo and --trust is valid.
+    both = sp.parse_args(["--muse", "--yolo", "--trust", "ship", "it"])
+    assert both["yolo"] is True and both["trust"] is True
+
+    # Bare -- stops flag parsing, so --yolo / --trust after -- stay in idea text.
+    escaped = sp.parse_args(["--agy", "--", "document", "--yolo", "and", "--trust"])
+    assert escaped["yolo"] is False and escaped["trust"] is False
+    assert escaped["idea"] == "document --yolo and --trust"
+
+
+@pytest.mark.parametrize(
+    "agent, expected_argv, cli_trust_applied",
+    [
+        ("claude", ["claude", BASE_PLAN["brief"]], False),
+        ("codex", ["codex", "-c", 'projects={"/code/shelf-shelf-tags"={trust_level="trusted"}}', BASE_PLAN["brief"]], True),
+        ("muse", ["muse", "--trust-workspace", BASE_PLAN["brief"]], True),
+        ("agy", ["agy", "--settings", '{"trustedWorkspaces":["/code/shelf-shelf-tags"]}', "-i", BASE_PLAN["brief"]], True),
+    ],
+)
+def test_commands_trust_only_across_all_four_agents(agent, expected_argv, cli_trust_applied):
+    plan = {**BASE_PLAN, "agent": agent, "placement": "new", "name": "n", "trust": True}
+    cmds = sp.build_commands(plan)
+    assert_shell_wrapped(cmds["launch"], expected_argv)
+    assert cmds["yolo"] is False
+    assert cmds["trust"] is True
+    assert cmds["cli_trust_applied"] is cli_trust_applied
+    if agent == "claude":
+        assert cmds["cli_trust_note"] and "claude" in cmds["cli_trust_note"].lower()
+    else:
+        assert cmds["cli_trust_note"] is None
+
+
+@pytest.mark.parametrize(
+    "agent, expected_argv, cli_trust_applied",
+    [
+        (
+            "claude",
+            [
+                "claude",
+                "--dangerously-skip-permissions",
+                "--settings",
+                '{"sandbox":{"enabled":false}}',
+                BASE_PLAN["brief"],
+            ],
+            False,
+        ),
+        (
+            "codex",
+            [
+                "codex",
+                "--dangerously-bypass-approvals-and-sandbox",
+                "-c",
+                'projects={"/code/shelf-shelf-tags"={trust_level="trusted"}}',
+                BASE_PLAN["brief"],
+            ],
+            True,
+        ),
+        ("muse", ["muse", "--yolo", BASE_PLAN["brief"]], True),
+        (
+            "agy",
+            [
+                "agy",
+                "--dangerously-skip-permissions",
+                "--settings",
+                '{"trustedWorkspaces":["/code/shelf-shelf-tags"]}',
+                "-i",
+                BASE_PLAN["brief"],
+            ],
+            True,
+        ),
+    ],
+)
+def test_commands_yolo_full_bypass_and_implied_trust_across_all_four_agents(
+    agent, expected_argv, cli_trust_applied
+):
+    # Even when plan omits "trust", yolo=True implies trust=True.
+    plan = {**BASE_PLAN, "agent": agent, "placement": "new", "name": "n", "yolo": True}
+    cmds = sp.build_commands(plan)
+    assert_shell_wrapped(cmds["launch"], expected_argv)
+    assert cmds["yolo"] is True
+    assert cmds["trust"] is True
+    assert cmds["cli_trust_applied"] is cli_trust_applied
+    if agent == "claude":
+        assert cmds["cli_trust_note"]
+    else:
+        assert cmds["cli_trust_note"] is None
+
+
+def test_commands_default_omits_yolo_and_trust_flags():
+    for agent in sp.AGENTS:
+        plan = {**BASE_PLAN, "agent": agent, "placement": "new", "name": "n"}
+        cmds = sp.build_commands(plan)
+        expected = ["agy", "-i", BASE_PLAN["brief"]] if agent == "agy" else [agent, BASE_PLAN["brief"]]
+        assert_shell_wrapped(cmds["launch"], expected)
+        assert cmds["yolo"] is False
+        assert cmds["trust"] is False
+        assert cmds["cli_trust_applied"] is False
+        assert cmds["cli_trust_note"] is None
+
+
+def test_commands_trust_covers_both_launch_dir_and_worktree_when_different():
+    codex_plan = {
+        **BASE_PLAN, "agent": "codex", "placement": "new", "name": "n",
+        "launch_dir": "packages/api", "trust": True,
+    }
+    assert_shell_wrapped(
+        sp.build_commands(codex_plan)["launch"],
+        [
+            "codex",
+            "-c",
+            'projects={"/code/shelf-shelf-tags/packages/api"={trust_level="trusted"},'
+            '"/code/shelf-shelf-tags"={trust_level="trusted"}}',
+            BASE_PLAN["brief"],
+        ],
+    )
+
+    agy_plan = {
+        **BASE_PLAN, "agent": "agy", "placement": "new", "name": "n",
+        "launch_dir": "/code", "yolo": True,
+    }
+    assert_shell_wrapped(
+        sp.build_commands(agy_plan)["launch"],
+        [
+            "agy",
+            "--dangerously-skip-permissions",
+            "--settings", '{"trustedWorkspaces":["/code","/code/shelf-shelf-tags"]}',
+            "-i", BASE_PLAN["brief"],
+        ],
+    )
+
+
+def test_commands_trust_escapes_special_chars_in_paths():
+    import tomllib
+
+    path = '/code/🚀/my.repo "v1"\\sub\t\x7f'
+    plan = {
+        **BASE_PLAN, "agent": "codex", "placement": "new", "name": "n",
+        "worktree": path, "trust": True,
+    }
+    cmds = sp.build_commands(plan)
+    override = 'projects={"/code/🚀/my.repo \\"v1\\"\\\\sub\\t\\u007f"={trust_level="trusted"}}'
+    assert_shell_wrapped(cmds["launch"], ["codex", "-c", override, BASE_PLAN["brief"]])
+    assert "\\ud83d" not in override.lower()
+    assert tomllib.loads(override) == {"projects": {path: {"trust_level": "trusted"}}}
+
+
+@pytest.mark.parametrize("bad_field, bad_val", [("yolo", "false"), ("trust", 1), ("agent", "unknown")])
+def test_commands_rejects_invalid_yolo_trust_or_agent(bad_field, bad_val):
+    plan = {**BASE_PLAN, "placement": "new", "name": "n", bad_field: bad_val}
+    with pytest.raises(sp.SpinoffArgError) as exc:
+        sp.build_commands(plan)
+    assert bad_field in str(exc.value)
+
+
+def test_cli_args_and_commands_roundtrip_yolo():
+    args_proc = subprocess.run(
+        [sys.executable, str(SCRIPT), "args", "--", "--new", "--codex", "--yolo", "fix", "it"],
+        capture_output=True, text=True,
+    )
+    assert args_proc.returncode == 0, args_proc.stderr
+    parsed = json.loads(args_proc.stdout)
+    assert parsed["yolo"] is True and parsed["trust"] is True
+
+    plan = {**BASE_PLAN, "placement": "new", "name": "n", "yolo": parsed["yolo"], "trust": parsed["trust"]}
+    cmd_proc = subprocess.run(
+        [sys.executable, str(SCRIPT), "commands"],
+        input=json.dumps(plan), capture_output=True, text=True,
+    )
+    assert cmd_proc.returncode == 0, cmd_proc.stderr
+    out = json.loads(cmd_proc.stdout)
+    assert "--dangerously-bypass-approvals-and-sandbox" in out["shell"]["launch"]
+    assert "trust_level=" in out["shell"]["launch"]
+    assert out["cli_trust_applied"] is True

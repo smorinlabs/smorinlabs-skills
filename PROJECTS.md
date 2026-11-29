@@ -2779,3 +2779,19 @@ passed.
 - [x] [P76-T03] Refresh `docs/skills/session-spinoff.md`, `README.md`, and `plugins/session/plugin.meta.toml` (`0.19.1` → `0.20.0`), and regenerate manifests (`just gen`).
 - [x] [P76-TS01] Unit tests in `tests/test_session_spinoff.py` covering `--monitor-only`, trust/permission/auth screen classification across all four agents, stale-scrollback ignoring, and deterministic `watch_pane` state transitions.
 - [x] [P76-TS02] Repository checks: 1,755 tests passed, 4 platform skips; generator and naming checks passed. Claude Code and Codex deep-load checks and headless dry-run E2E smoke tests passed.
+
+
+## [x] Project P77: session-spinoff optional --yolo and --trust flags (session 0.20.0 → 0.21.0)
+
+**Goal**: Add optional `--yolo` (full permission+sandbox bypass across all four
+agents, implying `--trust`) and `--trust` (session-scoped CLI folder trust
+where supported) to `session-spinoff`, strictly opt-in and never mutating
+global agent config files.
+
+### Tests & Tasks
+
+- [x] [P77-T01] Add `--yolo` (implying `--trust`) and `--trust` to `scripts/spinoff-plan` argument parsing and `build_commands` across `claude`, `codex`, `muse`, and `agy` (`codex -c`, `muse --trust-workspace`/`--yolo`, `agy --settings`, plus `cli_trust_applied`/`cli_trust_note` metadata for `claude`).
+- [x] [P77-T02] Update `session-spinoff` `SKILL.md` (`argument-hint`, contract, per-agent flag table, receipt format, and Red Flags) while keeping step 9 Rex kickoff watching active.
+- [x] [P77-T03] Refresh `docs/skills/session-spinoff.md`, `README.md`, and `plugins/session/plugin.meta.toml` (`0.20.0` → `0.21.0`), and regenerate manifests (`just gen`).
+- [x] [P77-TS01] Unit tests in `tests/test_session_spinoff.py` covering `--yolo` / `--trust` parsing, bare `--` escaping, all four agents' argv generation, multi-dir trust (`launch_dir` ≠ `worktree`), path escaping, invalid types, and CLI round-trip.
+- [x] [P77-TS02] Live PTY verification of `agy --settings '{"trustedWorkspaces":[...]}'` and `codex -c 'projects={"<dir>"={trust_level="trusted"}}'` on fresh git dirs (including dotted paths) plus `claude --dangerously-skip-permissions --settings '{"sandbox":{"enabled":false}}'`; repository checks (`1,771 passed, 4 skipped`, `just gen-check`, `just check-names`); deep cross-harness skill verification passed across Claude Code, Codex, Muse, and Antigravity; headless dry-run E2E smoke tests passed on Claude Code (`--codex --yolo`) and Codex (`--agy --trust`).
