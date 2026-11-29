@@ -334,6 +334,33 @@ def _plan_bool(plan: dict, key: str) -> bool:
     return val
 
 
+def _toml_basic_string(value: str) -> str:
+    """Encode a string as a TOML 1.0 basic string (UTF-8, no UTF-16 surrogate pairs)."""
+    out = ['"']
+    for ch in value:
+        code = ord(ch)
+        if ch == "\\":
+            out.append("\\\\")
+        elif ch == '"':
+            out.append('\\"')
+        elif ch == "\b":
+            out.append("\\b")
+        elif ch == "\t":
+            out.append("\\t")
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\f":
+            out.append("\\f")
+        elif ch == "\r":
+            out.append("\\r")
+        elif code < 0x20 or code == 0x7F:
+            out.append(f"\\u{code:04x}")
+        else:
+            out.append(ch)
+    out.append('"')
+    return "".join(out)
+
+
 def build_agent_cmd(agent: str, brief: str, *, yolo: bool = False,
                     trust: bool = False, trust_dirs: list[str] | None = None) -> tuple[list[str], bool, str | None]:
     """Build the agent argv plus (cli_trust_applied, cli_trust_note).
@@ -370,8 +397,8 @@ def build_agent_cmd(agent: str, brief: str, *, yolo: bool = False,
             cmd.append("--dangerously-bypass-approvals-and-sandbox")
         if effective_trust and dirs:
             # Encode all trust_dirs in one TOML inline-table value so paths with
-            # dots or quotes are parsed as literal project keys rather than split on '.'.
-            entries = ",".join(f'{json.dumps(d)}={{trust_level="trusted"}}' for d in dirs)
+            # dots, quotes, or non-BMP Unicode are parsed as valid TOML project keys.
+            entries = ",".join(f'{_toml_basic_string(d)}={{trust_level="trusted"}}' for d in dirs)
             cmd += ["-c", f"projects={{{entries}}}"]
         cmd.append(brief)
         return cmd, effective_trust and bool(dirs), None

@@ -915,19 +915,18 @@ def test_commands_trust_covers_both_launch_dir_and_worktree_when_different():
 
 
 def test_commands_trust_escapes_special_chars_in_paths():
+    import tomllib
+
+    path = '/code/🚀/my.repo "v1"\\sub\t\x7f'
     plan = {
         **BASE_PLAN, "agent": "codex", "placement": "new", "name": "n",
-        "worktree": '/code/my.repo "v1"', "trust": True,
+        "worktree": path, "trust": True,
     }
     cmds = sp.build_commands(plan)
-    assert_shell_wrapped(
-        cmds["launch"],
-        [
-            "codex",
-            "-c", r'projects={"/code/my.repo \"v1\""={trust_level="trusted"}}',
-            BASE_PLAN["brief"],
-        ],
-    )
+    override = 'projects={"/code/🚀/my.repo \\"v1\\"\\\\sub\\t\\u007f"={trust_level="trusted"}}'
+    assert_shell_wrapped(cmds["launch"], ["codex", "-c", override, BASE_PLAN["brief"]])
+    assert "\\ud83d" not in override.lower()
+    assert tomllib.loads(override) == {"projects": {path: {"trust_level": "trusted"}}}
 
 
 @pytest.mark.parametrize("bad_field, bad_val", [("yolo", "false"), ("trust", 1), ("agent", "unknown")])
