@@ -158,7 +158,7 @@ always-on digest users keep in their global instructions.
 
 | Skill | Does | Details |
 |---|---|---|
-| `reader-steps` | Renders actions only the reader can or will perform (agent-impossible actions, manual verification handoffs, user-claimed work) as a delineated end-of-response block: a bounded frame binding to the tracked item by ID, tag-numbered steps grouped by surface (⌨️ 🌐 🖥️ 📱 🖐️) under intent-carrying dividers, each titled by its outcome with the literal command or UI path and a ✓ line beneath. Scales from a one-line inline form to a mapped, stop-pointed long sequence; nests reactive prompts inside their triggering step; re-renders across turns as a scoreboard; states errors as cause and fix. Decisions are never steps (they're asked via question-walkthrough). | [docs/skills/reader-steps.md](docs/skills/reader-steps.md) |
+| `reader-steps` | Renders actions only the reader can or will perform (agent-impossible actions, manual verification handoffs, user-claimed work) as a delineated end-of-response block: a blockquote rail on prose/headers that breaks out into unprefixed fenced `sh` blocks (≤76-char lines, no `#`/`$`, split before placeholder dependencies, copyable `cd` when cwd matters), bare HTTPS URLs, and clean paste values, binding to the tracked item by ID with tag-numbered, surface-grouped steps (⌨️ 🌐 🖥️ 📱 🖐️), outcome titles, and `✓` checks. Scales from a one-line inline form to a mapped, stop-pointed long sequence; nests reactive prompts inside their triggering step; re-renders across turns as a scoreboard; states errors as cause and fix. Decisions are never steps (they're asked via question-walkthrough). | [docs/skills/reader-steps.md](docs/skills/reader-steps.md) |
 
 ### session
 
