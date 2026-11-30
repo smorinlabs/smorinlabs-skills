@@ -1,5 +1,23 @@
 # Release Notes
 
+## v0.38.1 — 2026-11-29
+
+### Changed
+
+- `reader-steps` 0.3.2 -> 0.4.0: kept the blockquote (`>`) rail on prose,
+  headers, dividers, and `✓` lines while breaking every copy-pasteable shell
+  command, literal `https://` URL, and long/multi-line value out of the rail
+  with blank lines above and below so terminal TUIs never inject `│` gutters
+  or lazy-continue payloads back into the rail. Added explicit copy-paste
+  hygiene rules (one unquoted fenced `sh` block per paste-and-run unit,
+  ≤~76-char lines wrapped with `\` or trailing `|`/`&&`, no `$`/`%` prompts or
+  `#` comments, shell-safe path quoting, splitting before `<PLACEHOLDER>`
+  dependencies, binding repeated placeholders once as single-quoted values,
+  copyable `cd` when cwd matters and omitting fake directories otherwise,
+  active verify commands in their own fenced blocks, bare `https://` URLs
+  separated by blank lines, and one backticked UI field per bullet) and updated
+  worked renders across every scale level (#139).
+
 ## v0.38.0 — 2026-11-29
 
 ### Added

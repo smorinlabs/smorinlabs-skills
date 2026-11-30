@@ -116,7 +116,7 @@ wheels = [
 
 [[package]]
 name = "smorinlabs-skills"
-version = "0.38.0"
+version = "0.38.1"
 source = { virtual = "." }
 
 [package.dev-dependencies]
