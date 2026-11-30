@@ -193,8 +193,9 @@ Titles echoing the button label (`Install the App` above a line reading
 ```
 
 ```sh
-/opt/homebrew/bin/op read --no-newline \
-  "op://Vault/EXAMPLE_CI_API_KEY/credential" |
+VALUE=$(/opt/homebrew/bin/op read --no-newline \
+  "op://Vault/EXAMPLE_CI_API_KEY/credential") &&
+  printf '%s' "$VALUE" |
   gh secret set EXAMPLE_CI_API_KEY -R example-org/demo-repo
 ```
 
@@ -205,24 +206,26 @@ Titles echoing the button label (`Install the App` above a line reading
 gh secret list -R example-org/demo-repo
 ```
 
-Note how `|` sits at the **end** of line 2 (never a leading `|` on line 3),
+Note how `VALUE=$(…) &&` guards `gh secret set` if `op read` fails, `&&` and
+`|` sit at the **end** of their lines (never a leading `|` on the next line),
 every line stays ≤76 chars, there are no `#` comments or `$` prompts, and the
 active verify command gets its own clean block instead of sitting inside
 `> ✓` prose.
 
 **Placeholder dependencies — split ready-to-run commands from placeholder follow-ups, and bind repeated placeholders once:**
 
-> **RS.5 · Merge the Release PR and watch publish workflows**
+> **RS.5 · Merge the Release PR and list triggered publish workflows**
 > `<PR_NUM>` is the pull request number printed by RS.4.
 
 ```sh
-PR_NUM=<PR_NUM>
+PR_NUM='<PR_NUM>'
 gh pr checks "$PR_NUM" -R example-org/demo-repo --watch &&
   gh pr merge "$PR_NUM" -R example-org/demo-repo --merge &&
   gh run list -R example-org/demo-repo --limit 6
 ```
 
-> ✓ `publish.yml` and `release.yml` both finish green.
+> ✓ PR merges and `gh run list` shows the new `publish.yml` and `release.yml`
+> runs (watch both finish green before proceeding).
 
 > **RS.9 · Switch to OIDC and rerun container publish**
 > First update the variable, remove the bootstrap secret, and list recent runs:
@@ -249,6 +252,7 @@ gh run rerun <RUN_ID> -R example-org/demo-repo
 > Open each settings URL:
 
 https://crates.io/crates/demo-core/settings
+
 https://crates.io/crates/demo-cli/settings
 
 > On each page:

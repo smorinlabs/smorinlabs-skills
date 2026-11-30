@@ -117,7 +117,7 @@ with zero manual editing.
     bundle a ready-to-run command with a later command containing a
     `<PLACEHOLDER>` whose value comes from running the earlier command.
   - **Repeated placeholders:** when the same `<PLACEHOLDER>` appears twice or
-    more in one block, bind it once on line 1 (`PR_NUM=<from RS.4>`) and
+    more in one block, bind it once on line 1 (`PR_NUM='<from RS.4>'`) and
     reference `"$PR_NUM"` below so the reader edits one spot.
   - **Shell-safe path quoting:** quote paths that may contain spaces, keeping
     `~` outside quotes (`cd ~/'c/my repo'`, never `cd '~/c/my repo'`).
@@ -131,8 +131,9 @@ with zero manual editing.
     Cmd+clickable.
   - Place every literal URL on its own unquoted, unprefixed line outside `>` —
     no bullets, no parentheses, no trailing punctuation, no inline prose on
-    the same line. Reclaiming the prefix margin keeps real-world URLs on one
-    clickable, triple-clickable line.
+    the same line, and a blank line between consecutive URLs so Markdown
+    renders each as its own paragraph. Reclaiming the prefix margin keeps
+    real-world URLs on one clickable, triple-clickable line.
 - **Other copyable values (form inputs, names, snippets):**
   - Short UI values (names, scopes, confirmation strings): inline backticks
     with no adjacent punctuation inside the span; when a step has multiple
@@ -220,7 +221,7 @@ corrected form restated (with any corrected command in a clean fenced
 | "One step still deserves the full frame" | At one step the frame is ceremony. Collapse to the inline form. |
 | "I added a step; the count is close enough" | Header, footer, and step count are one number. A wrong count kills the closure signal. |
 | "The command looks tidier inside `>`" | Terminal TUIs render `>` as a literal `│` on every line and wrapped continuation, poisoning copy-paste. Always break out of `>` for commands, URLs, and long values. |
-| "One long line lets the terminal unwrap it" | TUI renderers hard-wrap lines wider than a split pane with bare newlines mid-token. Wrap commands over ~76 chars with `\` or trailing `|` / `&&`. |
+| "One long line lets the terminal unwrap it" | TUI renderers hard-wrap lines wider than a split pane with bare newlines mid-token. Wrap commands over ~76 chars with `\` or trailing `\|` / `&&`. |
 | "Put all four commands in one code block" | Never bundle runnable commands with a later `<PLACEHOLDER>` command that depends on earlier output. Split per paste-and-run unit. |
 | "Add `#` comments or `$` prompts for clarity" | macOS `zsh` rejects `#` interactively by default, and `$` breaks paste. Keep explanation in `>` prose and fenced blocks pure runnable shell. |
 | "The divider names the repo, so they'll `cd` there" | Include a copyable `cd` when cwd matters, and omit the directory when flags make commands cwd-independent. |
