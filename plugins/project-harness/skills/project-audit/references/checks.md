@@ -58,8 +58,8 @@ rolled-up state of the per-project file:
 - `[x]` ⇔ all `T` and `TS` tasks are `[x]`.
 - `[~]` ⇔ at least one task is `[x]` and at least one task is
   unchecked.
-- `[ ]` ⇔ no tasks are `[x]`, file has full scope + at least one
-  task.
+- `[ ]` ⇔ no tasks are `[x]`, file has full scope (tasks may be
+  unchecked or not yet decomposed immediately after promotion).
 - `[?]` ⇔ file has trailing-hyphen filename and no `### Tests &
   Tasks` section.
 - `[-]` and `[>]` glyphs are not derived from the file's task state;
@@ -156,8 +156,10 @@ promotion via `project-refine` is what adds the scoping sections.
    `- **Trunk:** [PROJECTS.md](../PROJECTS.md)`. Subsequent
    bullets follow the canonical label sequence: `Trunk` → `Spec`
    → `Design` → `Plan` → `Depends on` → `Successor of` →
-   `Tracking` → `Discussion` → `Prior art`. Unknown (free-form)
-   labels go last in author order.
+   `Tracking` → `Discussion` → `Prior art` → `Features`. Unknown
+   (free-form) labels go last in author order. `Features` uses
+   plain-text typed IDs (`<verb> F<NN>[-US<MM>]`), not local
+   Markdown file links.
 5. Resolve targets: filesystem-style references must point to a
    real path, URLs must be syntactically well-formed, ticket IDs
    must match a recognized regex (`[A-Z]+-\d+`, `#\d+`, etc.).
@@ -223,14 +225,30 @@ the same `[P<NN>-T##]` or `[P<NN>-TS##]` identifier.
 
 **Definition:** Every `**Depends on:**` line (or other explicit
 cross-reference like `**Successor of:**`, `**Precedes:**`) names
-project IDs that exist in the trunk index.
+project IDs that exist in the trunk index. Additionally, when
+`FEATURES.md` exists and contains `<!-- feature-harness:schema=1 -->`,
+every `**Features:**` bullet (`<verb> F<NN>[-US<MM>]`) must resolve
+against `FEATURES.md` and `features/F<NN>-*.md` (counting both
+active `### User Stories` and `### Retired user stories`):
+
+- **Error:** `F<NN>` or `F<NN>-US<MM>` does not exist in the catalog.
+- **Warning:** An active/planned (`[ ]` or `[~]`) project targets a
+  `deprecated`, `removed`, or `withdrawn` feature (unless the verb
+  is `sunsets`) or a retired `F<NN>-US<MM>` story.
+- **Not drift:** A completed (`[x]`) project whose referenced feature
+  did not change (project completion does not imply product
+  availability), or a repo whose `FEATURES.md` lacks the
+  `<!-- feature-harness:schema=1 -->` schema marker.
 
 **Drift example:**
 - `projects/P21b-foo.md` says `**Depends on:** P19` but P19 is not
   listed in the trunk.
+- `projects/P22-foo.md` says `- **Features:** modifies F99-US01`
+  but `F99` is not in `FEATURES.md`.
 
 **Common cause:** A referenced project was renumbered or dropped
-after this file was written.
+after this file was written, or a provisional feature/story ID was
+renumbered before merge.
 
 ---
 
