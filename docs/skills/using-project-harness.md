@@ -11,7 +11,11 @@ reliable, so this skill insists on routing through the sibling skills
 instead. Its “project” trigger means tracked work: VM/Lima/sandbox execution
 environment setup and repositories to run inside a guest route to the
 `sandbox-*` workflow rather than this bundle. Those skills come from a separate
-sandbox plugin and are not shipped by project-harness.
+sandbox plugin and are not shipped by project-harness. When a repo also tracks
+product functional contracts in `FEATURES.md` (`feature-harness` plugin), this
+bundle points to `feature-catalog`, `feature-add`, and `feature-refine` in
+prose and supports plain-text typed `**Features:**` references (slot 10 after
+`Prior art`).
 
 **Triggers on:** mentions of a project, plan, roadmap, milestone, or
 backlog; starting a session in a repo with project-management state;

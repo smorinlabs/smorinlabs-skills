@@ -3,9 +3,12 @@
 Walks the user through refining an existing project via one of three
 sub-modes chosen by its current trunk status — refining notes/references
 (any status), scoping an idea up to ready (`[?]` → `[ ]`, filling
-References/Scope/Open-questions), or decomposing a ready/in-progress
-project into numbered tasks (`T##`/`TS##`, TDD-biased to start with a test
-stub). Every question is asked one at a time, and promotion from idea to
+References/Scope/Open-questions, and reading linked `FEATURES.md` /
+`features/F##-*.md` contracts when a schema-marked `feature-harness` catalog
+exists), or decomposing a ready/in-progress project into numbered tasks
+(`T##`/`TS##`, TDD-biased to start with a test stub, plus an optional closing
+contract-review task when the project declares a feature change via plain-text
+`**Features:**` references). Every question is asked one at a time, and promotion from idea to
 ready always requires an explicit `[y/n]` confirmation — the skill never
 flips the trunk glyph on inference alone. When the user uses verbs like
 "find"/"look up"/"research"/"investigate", it proactively dispatches

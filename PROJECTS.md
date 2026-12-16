@@ -2813,3 +2813,22 @@ live processes via `session-agent-list` (`session-inventory` `0.4.0`) and
 - [x] [P78-T04] Bump `plugins/session/plugin.meta.toml` (`0.21.0` → `0.22.0`), update `README.md` and `docs/skills/session-*.md`, and regenerate manifests (`just gen`).
 - [x] [P78-TS01] Add unit and cache tests for `borg1` across `test_session_spinoff.py`, `test_session_move.py`, `test_session_inventory.py`, `test_session_inventory_cache.py`, `test_transcript_digest.py`, and `test_session_map.py`.
 - [x] [P78-TS02] Repository checks (`1,784 passed, 4 skipped`, `just gen-check`, `just check-names`) and deep cross-harness skill verification across Claude Code, Codex, Muse, Antigravity, and `borg1` (`0` errors; `borg1 2.2.0` static + deep passed with `0` findings across all 8 session skills).
+
+
+## [x] Project P79: Add feature-harness plugin and project-harness feature integration (feature-harness 0.1.0, project-harness 0.3.0 → 0.4.0)
+
+**Goal**: Add a sibling `feature-harness` plugin for tracking a product's living
+functional contract (`FEATURES.md` + `features/F<NN>-<slug>.md`) focused on
+what users can do and why (user stories, behavioral guarantees, deprecations,
+sunsets, and durable per-story retirement without internal implementation
+details), with minimal required fields plus explicit per-feature and per-repo
+opt-out markers, and update `project-harness` to reference and use features
+opportunistically via schema-gated plain-text typed IDs.
+
+### Tests & Tasks
+
+- [x] [P79-T01] Author `plugins/feature-harness/` (`plugin.meta.toml`, templates, `feature-researcher`, `_conventions.md`, `_bootstrap.md`, `feature-catalog`, `feature-add`, `feature-refine`, `feature-audit` + deterministic stdlib `validate_features.py`, and positive/negative trigger evals).
+- [x] [P79-T02] Update `plugins/project-harness/` (`0.3.0` → `0.4.0`) with schema-gated plain-text `**Features:**` references in slot 10 (`references-block.md`, `project-refine`, `project-next`, `project-audit`, `project-auditor`, `using-project-harness`, `bootstrap.md`, and templates).
+- [x] [P79-T03] Add per-skill docs (`docs/skills/feature-*.md`), refresh `docs/skills/project-*.md`, update `README.md`, and regenerate platform manifests (`just gen`).
+- [x] [P79-TS01] Add `tests/test_feature_harness.py` covering minimal contracts, per-feature `Not applicable`/`N/A` and repo-level `unused_fields` opt-outs, orthogonal lifecycle states, splits/merges/cycles, partial story retirement, decoupled project completion, schema gating, branch ID collisions, template destination hygiene, and `session-map` non-regression.
+- [x] [P79-TS02] Repository checks (`1,792 passed, 4 skipped`, `just gen-check`, `just check-names`, `claude plugin validate .`, `agy plugin validate`, static path/placeholder/parity checks), deep cross-harness load verification across Claude Code, Codex, Muse, Antigravity, and `borg1` (`0` errors across all 8 new and updated skills), and headless Codex E2E smoke test creating a valid minimal + opted-out `FEATURES.md` catalog (`0` validator errors).

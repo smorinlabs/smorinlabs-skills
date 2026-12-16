@@ -27,6 +27,10 @@ inline in this prompt:
   - `### projects/ listing` — output of `ls projects/` or equivalent.
   - `### Per-project file contents` — concatenated contents of the
     in-scope per-project files, with clear separators between them.
+  - `### FEATURES.md and referenced feature files` *(optional —
+    provided only for `cross-refs-resolve` when the repo has a
+    `FEATURES.md` carrying `<!-- feature-harness:schema=1 -->`)* —
+    contents needed to verify plain-text `**Features:**` references.
   - `### Candidate set` *(focus mode only)* — a list of the project
     IDs in scope and the focus-rule tag(s) that matched each
     (`out-of-order`, `straggler`, `recent`). Treat this as
