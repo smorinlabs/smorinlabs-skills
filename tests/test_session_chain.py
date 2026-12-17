@@ -1808,3 +1808,117 @@ def test_rereview_i17_relocated_skill_copy_stale_resolve_and_concurrent_tag_push
         fb = pool.submit(_push_tag, clone_b)
         rcs = sorted([fa.result(), fb.result()])
     assert rcs[0] == 0 and rcs[1] != 0
+
+
+def test_pr143_greptile_fixes(tmp_path: Path):
+    repo, _ = make_repo_with_origin(tmp_path)
+    bin_dir, _ = make_base_shims(tmp_path)
+    write_executable(
+        bin_dir / "claude",
+        f"""#!{sys.executable}
+import os, sys
+if os.environ.get("FAKE_CLAUDE_MODE") == "auth_fail":
+    sys.stderr.write("OAuth token has expired\\n")
+    sys.exit(1)
+if os.environ.get("FAKE_CLAUDE_MODE") == "huge":
+    sys.stdout.write("A" * (2 * 1024 * 1024 + 4096))
+    sys.exit(0)
+print("OK")
+""",
+    )
+    write_executable(
+        bin_dir / "codex",
+        f"""#!{sys.executable}
+import os, sys
+from pathlib import Path
+if os.environ.get("FAKE_CODEX_MODE") == "auth_fail":
+    sys.stderr.write("OAuth token has expired\\n")
+    sys.exit(1)
+if "-o" in sys.argv:
+    Path(sys.argv[sys.argv.index("-o") + 1]).write_text("Codex complete review findings.\\n")
+print("OK")
+""",
+    )
+    env = clean_env(tmp_path, bin_dir=bin_dir)
+
+    # T1 (P1): stale pre-dispatch failure on superseded attempt MUST NOT block replacement starting attempt!
+    cdir = tmp_path / "c-t1"
+    spec = base_spec(repo, tmp_path / "wt1", links=[{"id": "P01", "kind": "implement", "title": "One", "branch": "feat/p01"}])
+    assert run_cli(["init", "--spec", "-", "--dir", str(cdir)], env=env, stdin_text=json.dumps(spec))[0] == 0
+    store = chain_ctl.ChainStore(cdir)
+    with store.transaction() as tx:
+        _, r1 = chain_ctl._reserve_attempt_tx(tx, mode="next", chain_dir=cdir)
+    old_att_id = r1["attempt_id"]
+    assert run_cli(["block", "--dir", str(cdir), "--link", "P01", "--operator", "--reconciled-no-worker", "--reason", "stalled fetch"], env=env)[0] == 0
+    with store.transaction() as tx:
+        _, r2 = chain_ctl._reserve_attempt_tx(
+            tx,
+            mode="resume_recover",
+            chain_dir=cdir,
+            recover_link_id="P01",
+            expected_attempt_id=old_att_id,
+            expected_status="blocked",
+        )
+    new_att_id = r2["attempt_id"]
+    # Old launcher's fetch fails AFTER replacement attempt is already `starting`!
+    chain_ctl._commit_pre_dispatch_failure(store, "P01", old_att_id, "late fetch failure")
+    st_after = store.read_unlocked()
+    lk_after = st_after["links"][0]
+    assert lk_after["status"] == "starting" and lk_after["current_attempt_id"] == new_att_id
+    assert lk_after["blocker_reason"] is None
+    assert lk_after["attempts"][0]["launch_outcome"] == "pre_dispatch_failed"
+
+    # T2 (P2): preflight fails when no usable independent reviewer exists or --probe-auth fails for all reviewers!
+    cdir_pf = tmp_path / "c-t2"
+    spec_pf = base_spec(
+        repo,
+        tmp_path / "wt2",
+        chain_id="pf-chain",
+        reviewers=[{"cli": "claude"}],
+        links=[{"id": "P01", "kind": "implement", "title": "One", "branch": "feat/p01-pf"}],
+    )
+    spec_pf["execution"]["agent"] = "claude"
+    spec_pf["execution"]["require_independent_reviewer"] = True
+    assert run_cli(["init", "--spec", "-", "--dir", str(cdir_pf)], env=env, stdin_text=json.dumps(spec_pf))[0] == 0
+    # Same-family only (claude worker + claude reviewer with require_independent_reviewer=True) -> preflight MUST fail!
+    c_pf1, o_pf1, _ = run_cli(["preflight", "--dir", str(cdir_pf)], env=env)
+    assert c_pf1 == 1 and o_pf1["error"]["code"] == "preflight_failed"
+
+    # Independent reviewer exists, but --probe-auth fails -> preflight MUST fail!
+    c_pf2, o_pf2, _ = run_cli(
+        ["preflight", "--agent", "agy", "--reviewer", "claude", "--probe-auth"],
+        env={**env, "FAKE_CLAUDE_MODE": "auth_fail"},
+    )
+    assert c_pf2 == 1 and o_pf2["error"]["code"] == "preflight_failed"
+
+    # Fallback ladder: claude auth fails, codex passes -> usable independent reviewer exists -> preflight passes!
+    write_executable(bin_dir / "agy", f"#!{sys.executable}\nimport sys; sys.exit(0)\n")
+    c_pf3, o_pf3, _ = run_cli(
+        ["preflight", "--agent", "agy", "--reviewer", "claude", "--reviewer", "codex", "--probe-auth"],
+        env={**env, "FAKE_CLAUDE_MODE": "auth_fail"},
+    )
+    assert c_pf3 == 0 and o_pf3["ok"] is True
+
+    # T3 (P2): truncated reviewer output (> 2MB cap) MUST fail that reviewer and fall through to next reviewer!
+    cdir_rv = tmp_path / "c-t3"
+    spec_rv = base_spec(
+        repo,
+        tmp_path / "wt3",
+        chain_id="rev-trunc",
+        reviewers=[{"cli": "claude"}, {"cli": "codex", "sandbox": "read-only"}],
+        links=[{"id": "P01", "kind": "implement", "title": "One", "branch": "feat/p01-rv"}],
+    )
+    assert run_cli(["init", "--spec", "-", "--dir", str(cdir_rv)], env=env, stdin_text=json.dumps(spec_rv))[0] == 0
+    c_nx, o_nx, _ = run_cli(["next", "--dir", str(cdir_rv), "--no-watch"], env=env)
+    assert c_nx == 0
+    att_rv = o_nx["attempt_id"]
+    prompt_f = tmp_path / "rev-prompt.md"
+    prompt_f.write_text("Review everything.\n")
+    c_rev, o_rev, _ = run_cli(
+        ["review", "--dir", str(cdir_rv), "--link", "P01", "--attempt", att_rv, "--prompt-file", str(prompt_f)],
+        env={**env, "FAKE_CLAUDE_MODE": "huge"},
+    )
+    assert c_rev == 0
+    assert o_rev["receipt"]["attempts"][0]["cli"] == "claude"
+    assert o_rev["receipt"]["attempts"][0]["classification"] == "output_truncated"
+    assert o_rev["receipt"]["winner"]["cli"] == "codex"

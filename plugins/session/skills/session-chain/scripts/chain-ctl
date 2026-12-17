@@ -3417,11 +3417,13 @@ def cmd_preflight(args: argparse.Namespace) -> dict[str, Any]:
 
     agent = args.agent
     reviewers_requested = args.reviewer or []
+    require_indep = True
     preflight_dir = args.dir or os.environ.get("SESSION_CHAIN_DIR")
     if preflight_dir:
         store = ChainStore(resolve_chain_dir_arg(preflight_dir))
         data = store.read_unlocked()
         agent = agent or data["execution"]["agent"]
+        require_indep = bool(data["execution"].get("require_independent_reviewer", True))
         if not reviewers_requested:
             reviewers_requested = [r["cli"] for r in data.get("reviewers", [])]
 
@@ -3436,16 +3438,25 @@ def cmd_preflight(args: argparse.Namespace) -> dict[str, Any]:
         if rcli not in REVIEWER_CLIS:
             raise ChainError(f"unsupported reviewer CLI {rcli!r} (allowlist: {REVIEWER_CLIS})", code="schema_error", exit_code=2)
         path = shutil.which(rcli)
+        independent = (not require_indep) or (not agent) or (rcli != agent)
         entry: dict[str, Any] = {
             "cli": rcli,
             "available": path is not None,
             "path": path,
+            "independent": independent,
             "ambient_anthropic_key_present": bool(os.environ.get("ANTHROPIC_API_KEY")) if rcli == "claude" else False,
         }
-        if args.probe_auth and path is not None:
-            entry["auth_probe"] = _probe_reviewer_auth(rcli)
+        auth_ok = True
+        if args.probe_auth:
+            if path is not None:
+                entry["auth_probe"] = _probe_reviewer_auth(rcli)
+                auth_ok = bool(entry["auth_probe"].get("ok"))
+            else:
+                auth_ok = False
+        entry["usable"] = bool(entry["available"] and independent and auth_ok)
         reviewer_checks.append(entry)
 
+    reviewers_ok = (not reviewer_checks) or any(e["usable"] for e in reviewer_checks)
     checks = {
         "python": {"ok": py_ok, "version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"},
         "shell": {"ok": shell_path is not None, "path": shell_path, "error": shell_err},
@@ -3462,6 +3473,7 @@ def cmd_preflight(args: argparse.Namespace) -> dict[str, Any]:
         "sibling_inventory": {"available": caps.inventory_path.is_file()},
         "agents": agent_checks,
         "reviewers": reviewer_checks,
+        "reviewers_ok": reviewers_ok,
     }
     ok = (
         py_ok
@@ -3470,6 +3482,7 @@ def cmd_preflight(args: argparse.Namespace) -> dict[str, Any]:
         and rex_whoami.ok
         and caps.mode != "incompatible"
         and (not agent or agent_checks[agent]["available"])
+        and reviewers_ok
     )
     if not ok:
         # I12: failed required preflight checks exit non-zero!
@@ -4001,9 +4014,10 @@ def _commit_pre_dispatch_failure(store: ChainStore, link_id: str, attempt_id: st
         t_att["launch_outcome"] = "pre_dispatch_failed"
         t_att["barrier_state"] = "aborted"
         t_att["blocker_reason"] = clean_reason
-        t_link["blocker_reason"] = clean_reason
-        if t_link["status"] == "starting":
-            transition_link(t_link, "blocked")
+        if t_link.get("current_attempt_id") == attempt_id:
+            t_link["blocker_reason"] = clean_reason
+            if t_link["status"] == "starting":
+                transition_link(t_link, "blocked")
         tx.record_event("pre_dispatch_failed", link_id=link_id, attempt_id=attempt_id, detail={"reason": clean_reason})
         sf_mode = tx.data["execution"]["single_flight"]
         repo_hash = tx.data["repo"]["repo_hash"]
@@ -4197,15 +4211,17 @@ def _launch_reserved_attempt(
         elif launch_state == "ambiguous":
             t_att["barrier_state"] = "armed"
             t_att["blocker_reason"] = redact_text(str(launch_info.get("error") or ""))
-            t_link["blocker_reason"] = t_att["blocker_reason"]
+            if t_link.get("current_attempt_id") == attempt_id:
+                t_link["blocker_reason"] = t_att["blocker_reason"]
             tx.record_event("launch_ambiguous", link_id=link_id, attempt_id=attempt_id, detail={"error": t_att["blocker_reason"]})
         else:
             t_att["launch_outcome"] = "pre_dispatch_failed"
             t_att["barrier_state"] = "aborted"
             t_att["blocker_reason"] = redact_text(str(launch_info.get("error") or ""))
-            t_link["blocker_reason"] = t_att["blocker_reason"]
-            if t_link["status"] == "starting":
-                transition_link(t_link, "blocked")
+            if t_link.get("current_attempt_id") == attempt_id:
+                t_link["blocker_reason"] = t_att["blocker_reason"]
+                if t_link["status"] == "starting":
+                    transition_link(t_link, "blocked")
             aborted_before_release = True
             tx.post_commit_hook = _publish_abort
             tx.record_event("launch_failed", link_id=link_id, attempt_id=attempt_id, detail={"error": t_att["blocker_reason"]})
@@ -4789,6 +4805,8 @@ def cmd_review(args: argparse.Namespace) -> dict[str, Any]:
             fail_cls = "timeout"
         elif res.error:
             fail_cls = "exec_error"
+        elif res.output_truncated:
+            fail_cls = "output_truncated"
         else:
             # M6: check provider diagnostic patterns against stderr or short single-paragraph output
             check_target = redacted_err if len(review_text) > 500 else f"{review_text}\n{redacted_err}"
