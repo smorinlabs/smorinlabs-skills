@@ -2813,3 +2813,20 @@ live processes via `session-agent-list` (`session-inventory` `0.4.0`) and
 - [x] [P78-T04] Bump `plugins/session/plugin.meta.toml` (`0.21.0` → `0.22.0`), update `README.md` and `docs/skills/session-*.md`, and regenerate manifests (`just gen`).
 - [x] [P78-TS01] Add unit and cache tests for `borg1` across `test_session_spinoff.py`, `test_session_move.py`, `test_session_inventory.py`, `test_session_inventory_cache.py`, `test_transcript_digest.py`, and `test_session_map.py`.
 - [x] [P78-TS02] Repository checks (`1,784 passed, 4 skipped`, `just gen-check`, `just check-names`) and deep cross-harness skill verification across Claude Code, Codex, Muse, Antigravity, and `borg1` (`0` errors; `borg1 2.2.0` static + deep passed with `0` findings across all 8 session skills).
+
+
+## [x] Project P79: Add session-chain skill to plugins/session (session 0.22.0 → 0.23.0)
+
+**Goal**: Add `session-chain` to `plugins/session` for creating, running,
+monitoring, pausing, resuming, and closing out multi-link serial chains of
+coding-agent sessions in Rex, backed by a deterministic stdlib Python ≥ 3.12
+controller (`scripts/chain-ctl`), lean external state, startup-barrier
+launches, verifiable check and merge receipts, cross-model read-only review
+fallbacks, deferred worktree pruning, and verified single-pane tab closeout.
+
+### Tests & Tasks
+
+- [x] [P79-T01] Author `plugins/session/skills/session-chain/` (`SKILL.md`, `scripts/chain-ctl`, `references/cli-interface.md`, `references/link-protocols.md`, `references/watchdog-and-recovery.md`, `templates/CHAIN.md.tmpl`, `templates/link-brief.md.tmpl`).
+- [x] [P79-T02] Tighten neighbor trigger boundaries (`session-spinoff`, `session-handoff`), bump `plugins/session/plugin.meta.toml` (`0.22.0` → `0.23.0`), update `plugins/session/CONFORMANCE.md`, `README.md`, and `docs/skills/session-chain.md`, and regenerate manifests (`just gen`).
+- [x] [P79-TS01] Comprehensive isolated offline + contract-faithful Rex regression suite in `tests/test_session_chain.py` (`48 passed`, synthetic fixtures only, plus live 7-step E2E smoke test through local Rex `0.1.0-preview.14`).
+- [x] [P79-TS02] Repository checks (`1,832 passed, 4 skipped`, `just gen-check`, `just check-names`, `claude plugin validate .`, static privacy/placeholder scans), deep cross-harness verification across Claude Code, Codex, Muse, and Antigravity (`0` errors, `0` deep findings), headless Codex `--dry-run` E2E smoke test (`preview_first_link: P01`, zero writes), and two cross-model adversarial reviews (Design Review #1 + Post-Build Review #2, all Critical/Important findings resolved and `APPROVE`d).

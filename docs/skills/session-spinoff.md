@@ -1,6 +1,6 @@
 # session-spinoff
 
-The launcher of the session septet. An idea comes up mid-session — a bug in
+The launcher of the session suite. An idea comes up mid-session — a bug in
 another repo, a feature worth building, something that needs fixing — and you
 don't want it to derail what you're doing or fill your context window.
 `session-spinoff` writes a self-contained brief for that idea (using
@@ -49,8 +49,9 @@ and bounded Rex pane watching (`watch`) — run through the bundled stdlib
 **Triggers on:** "spin this off", "launch this in Rex", "start a new session
 for this in <repo>", "open a new agent for that bug", or any ask to work a side
 idea in its own session. NOT continuing the current work elsewhere
-(`session-handoff`), not forking this conversation (`agent-fork`), and not
-moving a running conversation to another Rex session (`session-move`).
+(`session-handoff`), not forking this conversation (`agent-fork`), not moving a
+running conversation to another Rex session (`session-move`), and not sequencing
+a multi-link chain of projects or stages (`session-chain`).
 
 **Arguments:** `[idea] [--new | --session <label|id>] [--name <session-name>]
 [--repo <name|path>] [--claude | --codex | --muse | --agy | --borg1] [--yolo] [--trust]

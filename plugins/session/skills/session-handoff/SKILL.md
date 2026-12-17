@@ -2,7 +2,7 @@
 name: session-handoff
 allowed-tools: Bash, Read, Glob, Grep, Write, AskUserQuestion
 argument-hint: "[--file|--inline]"
-description: Package the current session into a self-contained handoff that a fresh session, possibly on another machine, can act on cold. Use when the user says "hand this off", "write a handoff", or wants to continue this work in a new session or on another machine. Not for recapping the current session (session-recap), launching a side idea in a new Rex tab (session-spinoff), or moving this same conversation to another Rex session (session-move).
+description: Package the current session into a self-contained handoff that a fresh session, possibly on another machine, can act on cold. Use when the user says "hand this off", "write a handoff", or wants to continue this work in a new session or on another machine. Not for recapping the current session (session-recap), launching a side idea in a new Rex tab (session-spinoff), moving this same conversation to another Rex session (session-move), or orchestrating a multi-link Rex chain (session-chain).
 ---
 
 # session-handoff
@@ -281,6 +281,9 @@ blocks the handoff.
 
 ## See also
 
+- `session-chain` — orchestrates a multi-link serial chain of projects and
+  stages across Rex tabs; inside a chain link, invoke `session-handoff --inline`
+  so handoff context never writes uncommitted files into the worktree.
 - `session-recap` — backward orientation ("where was I"); its §8 Outstanding
   classes are a good source of candidate goals for step 1.
 - `session-loose-ends` — the acting sibling; when the user wants dangling items
