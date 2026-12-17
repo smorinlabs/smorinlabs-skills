@@ -3,7 +3,7 @@ name: session-spinoff
 allowed-tools: Bash, Read, Skill, AskUserQuestion
 argument-hint: "[idea] [--new | --session <label|id>] [--name <session-name>] [--repo <name|path>] [--claude | --codex | --muse | --agy | --borg1] [--yolo] [--trust] [--monitor-only] [--dry-run]"
 arguments: [idea]
-description: Spin an idea that came up mid-session (a bug, feature, or fix, often in another repo) off into a fresh Claude Code, Codex, Muse, Antigravity (agy), or borg1 agent in a Rex tab, on a new worktree, with a self-contained brief as its first prompt, monitoring kickoff in Rex to clear early trust and permission blockers so the current session keeps its focus and context. Use when the user says "spin this off", "launch this in Rex", "start a new session for this in <repo>", or wants a side idea worked on separately. Not for continuing the current work elsewhere (session-handoff), forking this conversation (agent-fork), moving a running conversation to another Rex session (session-move), or general Rex tab and session control (rex).
+description: Spin an idea that came up mid-session (a bug, feature, or fix, often in another repo) off into a fresh Claude Code, Codex, Muse, Antigravity (agy), or borg1 agent in a Rex tab, on a new worktree, with a self-contained brief as its first prompt, monitoring kickoff in Rex to clear early trust and permission blockers so the current session keeps its focus and context. Use when the user says "spin this off", "launch this in Rex", "start a new session for this in <repo>", or wants a side idea worked on separately. Not for continuing the current work elsewhere (session-handoff), forking this conversation (agent-fork), moving a running conversation to another Rex session (session-move), sequencing a multi-link chain of projects or stages (session-chain), or general Rex tab and session control (rex).
 ---
 
 # session-spinoff
@@ -392,6 +392,9 @@ Return to session A's work.
 
 ## See also
 
+- `session-chain` — sequences a multi-link serial chain of projects, audits,
+  reviews, and closeout across Rex tabs (rather than launching one standalone
+  side idea).
 - `session-handoff` — writes the brief (step 4); on its own it continues the
   current work rather than spinning off a new idea.
 - `repo-finder` — resolves the target repo (step 3).

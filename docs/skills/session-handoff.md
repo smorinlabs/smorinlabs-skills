@@ -39,8 +39,9 @@ as well as direct interactive launches (`agy -i "<handoff>"`,
 **Triggers on:** "hand this off", "write a handoff", "start a fresh/new session
 with this context", "continue this in a new window/session", "pick this up on
 another machine", "pass the baton". Not backward orientation ("where was I" —
-that's `session-recap`), not in-place cleanup (`session-loose-ends`), and not
-moving this same conversation to another Rex session (`session-move`).
+that's `session-recap`), not in-place cleanup (`session-loose-ends`), not moving
+this same conversation to another Rex session (`session-move`), and not
+orchestrating a multi-link Rex chain (`session-chain`).
 **Arguments:** `--file` / `--inline` force the delivery mode; an optional
 free-text outcome hint seeds scoping.
 

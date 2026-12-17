@@ -1,0 +1,125 @@
+# session-chain
+
+Create, run, monitor, pause, resume, and close out a multi-link serial chain of
+coding-agent sessions in Rex. Each non-closeout link — `implement`, `ci-audit`,
+`adversarial-review`, `validate`, `hardening`, or `custom` — runs in its own git
+worktree branched from `origin/<default-branch>` with `--no-track` (while
+`closeout` runs in `<chain-dir>`), checks in with an immutable attempt ID,
+verifies completion evidence, and advances cleanly to the next link without
+prompt bloat, state races, or deleted working directories.
+
+Chain state lives outside the target repository at
+`${XDG_DATA_HOME:-$HOME/.local/share}/session-chain/<repo-slug>-<hash8>/<chain-slug>/`
+(overrideable via `--dir <path>` or `SESSION_CHAIN_DIR`), keeping the canonical
+checkout untouched and giving each repository a collision-proof private (`0700`
+/ `0600`) state directory. `CHAIN.md` stays lean (~2–4 KB); `chain.json` is the
+single authoritative state file mutated strictly through the bundled stdlib
+`scripts/chain-ctl` helper under bounded `flock`; `events.jsonl` is append-only
+and self-reconciling; and `carry-forward.md` is a derived view regenerated from
+`chain.json`.
+
+**Design highlights:**
+- **2-phase launch with startup barrier:** `chain-ctl next` reserves the link
+  in `starting` state with an immutable `attempt_id`, creates the worktree, and
+  launches a waiting shell wrapper in Rex. Only after Rex identifiers are
+  persisted and the link commits to `running` does the controller release the
+  worker, preventing races between fast workers and launch commits.
+- **Observational kickoff + explicit `ack`:** `chain-ctl` never sends blind
+  keystrokes. Kickoff verification succeeds only when the worker executes
+  `chain-ctl ack` with its matching `attempt_id`.
+- **Deferred worktree pruning:** A link never deletes its own working
+  directory. When the agent exits, the Rex wrapper moves the fallback shell to
+  `<chain-dir>` (keeping tab scrollback open without pinning the worktree), and
+  Link N+1's Orient step or `closeout` removes prior worktrees only after
+  verifying the agent exited, zero processes occupy the worktree, the branch
+  tip is unchanged, and no dirty or unexpected ignored files exist.
+- **Outcome-specific verification:** Merged links verify PR identity, REST
+  `merged: true`, matching head SHA, and remote default-branch reachability.
+  Clean conditional links (`path_a_clean`, `verified_no_change`) require a
+  controller-executed `chain-ctl check` receipt bound to `attempt_id` and
+  `base_sha` plus a structured verdict in `report.md`.
+- **Cross-model read-only review ladder:** `chain-ctl review` scrubs ambient
+  credential overrides (such as `ANTHROPIC_API_KEY`), passes explicit read-only
+  flags, preserves separate outputs per review invocation, rejects empty or
+  auth-error banners even on exit `0`, and falls through cleanly across
+  allowlisted reviewer CLIs.
+- **Safe tab closeout & crash recovery:** Finished Rex tabs stay open until
+  `closeout` (or opt-in `--auto-close-prev`). Automatic tab closure enforces
+  single-pane, verified-idle, and caller-identity checks (refusing split panes
+  or Codex's unreliable inherited `REX_BLOCK`). Failed Rex queries always
+  produce `UNKNOWN` health — never false `CRASHED` — and recovery reuses the
+  preserved worktree without discarding commits or uncommitted edits.
+
+**Triggers on:** "create a chain", "run these projects as a chain", "chain
+these in Rex", "check chain status", "pause the chain", "resume the chain", or
+"close out the chain". NOT spinning off one standalone side idea
+(`session-spinoff`), not packaging a single cold handoff (`session-handoff`),
+not listing or resuming one past session (`session-agent-list`), not a
+probe-free mid-flight glance inside one conversation (`session-status`), not
+moving a live tab between Rex sessions (`session-move`), and not triaging
+`PROJECTS.md` without launching Rex sessions (`project-next`).
+
+**Arguments:** `[create|status|next|pause|resume|closeout] [<chain-dir|slug>]
+[--repo <name|path>] [--dir <path>] [--session <label|id>] [--claude | --codex |
+--muse | --agy | --borg1] [--yolo] [--trust | --no-trust] [--monitor-only]
+[--auto-close-prev] [--watchdog] [--dry-run]`
+
+| Flag | Effect |
+|---|---|
+| `--dir <path>` | Override the external XDG chain state directory (precedence over `SESSION_CHAIN_DIR`) |
+| `--repo <name\|path>` | Target repository path or name |
+| `--session <label\|id>` | Target Rex session label or ID |
+| `--claude` / `--codex` / `--muse` / `--agy` / `--borg1` | Worker agent CLI for launched links (defaults to current agent) |
+| `--trust` / `--no-trust` | Per-run CLI folder trust flags (enabled by default for unattended chains on `codex`, `muse`, `agy`, `borg1`; pass `--no-trust` to disable) |
+| `--yolo` | Opt-in permission bypass (requires explicit owner confirmation and CLI `--yolo`; never silently enabled from a spec file) |
+| `--monitor-only` | Forbid all pane input; surface every prompt to the operator |
+| `--auto-close-prev` | Allow `prune` to close verified-idle single-pane Rex tabs from completed prior links |
+| `--watchdog` | Configure an opt-in recurring `chain-ctl status` check alerting on `READY`, stalls, `CRASHED`, `BLOCKED`, or `COMPLETE` |
+| `--dry-run` | Validate the spec and preview complete effective policy + first-launch command with zero writes or Rex mutations |
+
+**Requires:** Rex with the `rex` CLI, `git`, Python ≥ 3.12 (or `uv`), `gh` (for
+GitHub PR verification), and the selected agent CLI (`claude`, `codex`, `muse`,
+`agy`, or `borg1`). Reuses sibling `session-spinoff` and `session-agent-list`
+helpers automatically when the full `session` plugin is installed, and falls
+back cleanly with parity safeguards if copied standalone.
+
+## Install
+
+| Mode | When | How |
+|---|---|---|
+| Plugin (recommended) | You just want to use it | `/plugin install session@smorinlabs-skills` |
+| Dev symlink | You want to tweak/iterate | `git clone https://github.com/smorinlabs/smorinlabs-skills` then `ln -s "$(pwd)/smorinlabs-skills/plugins/session/skills/session-chain" ~/.claude/skills/session-chain` |
+| Direct copy | No marketplace access | copy `plugins/session/skills/session-chain/` into `~/.claude/skills/` |
+
+**Codex:** install from a terminal:
+
+```sh
+codex plugin marketplace add smorinlabs/smorinlabs-skills
+codex plugin add session@smorinlabs-skills
+```
+
+**Antigravity (`agy`):** install the `session` plugin directly:
+
+```sh
+agy plugin install https://github.com/smorinlabs/smorinlabs-skills/tree/main/plugins/session
+```
+
+For development, link the cloned skill into `~/.agents/skills` (shared by
+Codex, Muse, OpenCode, Antigravity, and borg1; borg1 also loads
+`~/.borg1/skills`).
+
+## Example session
+
+> "Create a chain for P01, a CI audit, P02, an adversarial review, and closeout
+> in `acme/demo-app`."
+> → The skill resolves the repo, proposes the 5-link queue (`P01` implement →
+> `P01-CI` conditional ci-audit → `P02` implement → `R01` conditional
+> adversarial-review → `CLOSEOUT`), confirms policy and owner pre-approvals,
+> runs `chain-ctl preflight` and `chain-ctl init --dry-run`, writes the lean
+> external `CHAIN.md`, and calls `chain-ctl next` to launch `P01` in its own
+> worktree and Rex tab. When `P01` finishes and merges, it calls
+> `chain-ctl complete` and `chain-ctl next`; `P01-CI` opens in a clean worktree,
+> prunes `P01`'s exited worktree, runs `chain-ctl check`, completes on Path A
+> without opening a PR, and advances to `P02`. At the end, `closeout` verifies
+> every receipt and carry-forward item, prunes the final worktree, and offers
+> to close verified-idle tabs.

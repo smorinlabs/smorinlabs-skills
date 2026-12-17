@@ -1,0 +1,44 @@
+# Chain Brief — `${CHAIN_ID}`
+
+> **Static contract.** Keep this file lean (~2–4 KB). Machine-owned queue state,
+> attempts, and logs live in `chain.json` and `events.jsonl` — never append link
+> telemetry or edit `chain.json` manually. Always mutate chain state through
+> `chain-ctl`.
+
+## Goal
+
+${GOAL}
+
+## Environment & Policy
+
+- **Repository root (canonical, read-only for workers):** `${REPO_ROOT}`
+- **Default branch:** `${DEFAULT_BRANCH}`
+- **Chain directory:** `${CHAIN_DIR}`
+- **Worktree root:** `${WORKTREE_ROOT}`
+- **Worker agent:** `${AGENT}` (CLI folder trust: `${TRUST_MODE}`, yolo: `${YOLO_MODE}`)
+- **Concurrency:** `single_flight=${SINGLE_FLIGHT}`
+- **Versioning:** `${VERSIONING}`
+- **Skill protocols:** `${SKILL_DIR}/references/link-protocols.md`
+
+## Standing Rules
+
+1. **One worktree per non-closeout link.** Work strictly inside your assigned worktree (`closeout` links run inside `${CHAIN_DIR}`). Never commit, stash, pull, or edit inside the canonical checkout `${REPO_ROOT}`.
+2. **Never delete your own worktree.** Link N+1's Orient step or `closeout` prunes prior completed worktrees once your agent has exited cleanly and written its exit marker.
+3. **Pass immutable attempt identity on every mutation.** Pass `--link <id> --attempt <attempt_id>` to `ack`, `check`, `review`, `complete`, and `block`; pass `--from <id> --attempt <attempt_id>` to `defer`; pass `--by <id> --attempt <attempt_id>` to `resolve`.
+4. **Explicit push destination.** Worktrees are created with `--no-track`. First push must name the feature branch explicitly: `git push -u origin <branch>`.
+5. **Carry-forward discipline.** Disposition every open item in `${CHAIN_DIR}/carry-forward.md` targeting your link via `chain-ctl resolve` before calling `complete`.
+6. **Hard stops.** Call `chain-ctl block` and leave your worktree intact on unapproved spec departures, 3 failed bounded test-fix loops, worker live-API auth/quota failures, or when all configured reviewers fail.
+
+## Owner Pre-Approvals
+
+${PRE_APPROVALS}
+
+## Cache & Concurrency Env
+
+${CACHE_ENV}
+
+## Planned Queue
+
+| Link | Kind | Title | Branch | Depends On |
+|---|---|---|---|---|
+${QUEUE_TABLE}

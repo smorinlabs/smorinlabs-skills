@@ -4,7 +4,7 @@ The public cross-platform plugin marketplace for **smorinlabs** — publishing a
 Claude Code marketplace (`.claude-plugin/marketplace.json`), an OpenAI Codex
 marketplace (`.agents/plugins/marketplace.json`), and Antigravity plugin
 manifests (`.agents/plugins.json` + `plugins/*/.antigravity-plugin/plugin.json`)
-from one tree. Sixteen plugins, thirty-eight skills. Plugin metadata lives in a
+from one tree. Sixteen plugins, thirty-nine skills. Plugin metadata lives in a
 single source of truth (`plugin.meta.toml` per plugin); the per-platform
 manifests are generated, so they can't drift.
 
@@ -162,7 +162,7 @@ always-on digest users keep in their global instructions.
 
 ### session
 
-Eight session tools — orient, sweep, hand off, glance, find, map, spin off, and move.
+Nine session tools — orient, sweep, hand off, glance, find, map, spin off, move, and chain.
 
 | Skill | Does | Details |
 |---|---|---|
@@ -174,6 +174,7 @@ Eight session tools — orient, sweep, hand off, glance, find, map, spin off, an
 | `session-map` | Maintains a saved project and session map with current owners, task counts, closure recommendations, and copyable tab commands. Refreshes changed evidence incrementally or renders saved data offline. | [docs/skills/session-map.md](docs/skills/session-map.md) |
 | `session-spinoff` | Takes a side idea out of the current session and launches it in a fresh Claude Code, Codex, Muse, Antigravity (`agy`), or borg1 agent in a Rex tab, on a new worktree from origin, with a self-contained brief as its first prompt. Ranks existing Rex sessions by whether they already work in that repo, asks where to put it and which agent to run, supports optional `--yolo` (permission+sandbox bypass on `claude`/`codex`/`muse`, permission auto-approval on `agy`, and approval-prompt bypass on `borg1`, implying `--trust`) and `--trust` (per-run CLI folder trust where supported), monitors kickoff in Rex for 5–10 minutes to clear early trust and permission blockers (or surface them with `--monitor-only`), and prints the command that jumps to the new tab. | [docs/skills/session-spinoff.md](docs/skills/session-spinoff.md) |
 | `session-move` | Moves a Rex window (a tab in the Rex app) from one Rex session to another on the same computer. Rex cannot move a window between sessions, so the skill recreates it: the same agent (Claude Code, Codex, Muse, Antigravity, or borg1), the same conversation resumed by ID, the same working directory, and the same window name. The new window waits until the old agent has exited before it resumes, so two copies never write one transcript, and it falls back to a shell prompt when the agent exits. Refuses, with the reason, a window on another computer, a multi-pane window, or another window's agent that is mid-turn. | [docs/skills/session-move.md](docs/skills/session-move.md) |
+| `session-chain` | Creates, runs, monitors, pauses, resumes, and closes out a multi-link serial chain of coding-agent sessions in Rex, where each non-closeout link (`implement`, `ci-audit`, `adversarial-review`, `validate`, `hardening`, or `custom`) runs in its own git worktree from `origin/<default-branch>` and `closeout` runs in the chain directory. Keeps chain state in a private external XDG directory with bounded locking, 2-phase startup-barrier launches, observational kickoff + worker `ack`, outcome-specific check/review/merge receipts, read-only cross-model review fallbacks, deferred worktree pruning, and verified single-pane tab closeout. | [docs/skills/session-chain.md](docs/skills/session-chain.md) |
 
 ### clear-technical-communication
 
