@@ -4,8 +4,50 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from .prompts import classify_capture, evaluate_approval_policy
+from .done import fetch_exact_pr_readiness, inspect_git_dir
+from .prompts import (
+    classify_capture,
+    evaluate_approval_policy,
+    parse_gh_pr_merge_command,
+    truncate_display,
+)
 from .rex_io import capture_block, now_iso, resolve_caller_identity, send_key
+
+
+def _live_verify_pr_merge(
+    merge_text: str,
+    *,
+    target_cwd: str = "",
+    supplied_readiness: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Freshly verify the exact PR targeted by a gh pr merge command right before approval (T3)."""
+    parsed = parse_gh_pr_merge_command(merge_text)
+    if not parsed["has_merge"]:
+        return {"ready": False, "reasons": ["Command is not a gh pr merge invocation"]}
+
+    gi = inspect_git_dir(target_cwd) if target_cwd else None
+    repo_slug = parsed["repo_slug"] or (gi.get("github_slug", "") if (gi and gi.get("is_git")) else "")
+    pr_num = parsed["pr_number"]
+    if pr_num is None and supplied_readiness and isinstance(supplied_readiness.get("pr_number"), int):
+        # Only fall back to supplied PR number when the command omitted a number and repo matches.
+        sup_repo = str(supplied_readiness.get("repo") or "")
+        if not repo_slug or not sup_repo or sup_repo.lower() == repo_slug.lower():
+            pr_num = int(supplied_readiness["pr_number"])
+            if not repo_slug:
+                repo_slug = sup_repo
+
+    if not repo_slug or pr_num is None:
+        return {
+            "ready": False,
+            "reasons": [
+                f"Cannot uniquely resolve PR target from gh pr merge command (repo={repo_slug or '?'}, pr={pr_num or '?'})"
+            ],
+            "pr_ref": "",
+            "repo": repo_slug,
+            "pr_number": pr_num,
+            "head_oid": "",
+        }
+    return fetch_exact_pr_readiness(repo_slug, pr_num, git_info=gi)
 
 
 def format_approval_receipt(
@@ -20,10 +62,11 @@ def format_approval_receipt(
 ) -> str:
     """Format mandatory O6 chat receipt printed on every approval."""
     clear_tag = "verified cleared" if verified_cleared else "sent — prompt still visible, check pane"
+    shown = truncate_display(prompt_summary, 300)
     return "\n".join(
         [
             f"**Approved:** `{session_label}` / `{window_label}`",
-            f"- **Command / Prompt:** `{prompt_summary}`",
+            f"- **Command / Prompt:** `{shown}`",
             f"- **Selected:** `{option_number}. {option_text}` ({clear_tag})",
             f"- **Policy:** {policy_reason}",
         ]
@@ -41,10 +84,12 @@ def execute_verified_approval(
     option_mode: str = "hybrid",
     allow_merge: bool = False,
     pr_merge_readiness: dict[str, Any] | None = None,
+    target_cwd: str = "",
     dry_run: bool = False,
     capture_fn: Any = capture_block,
     send_key_fn: Any = send_key,
     sleep_fn: Any = time.sleep,
+    verify_merge_fn: Any = None,
     caller_identity: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Execute O1-locked approval: re-capture, verify fingerprint & option text, navigate, verify cursor, send, verify clear."""
@@ -55,6 +100,14 @@ def execute_verified_approval(
             "ok": False,
             "status": "REFUSED_SELF",
             "reason": f"Refusing to send keystrokes to caller's own Rex block ({block_id})",
+            "keys_sent": [],
+        }
+
+    if not expected_fingerprint or not expected_fingerprint.strip():
+        return {
+            "ok": False,
+            "status": "MISSING_FINGERPRINT",
+            "reason": "Expected prompt fingerprint is required and must be non-empty (O1, CR1)",
             "keys_sent": [],
         }
 
@@ -92,13 +145,26 @@ def execute_verified_approval(
             "keys_sent": [],
         }
 
-    # Step 2: Re-evaluate O2 policy on live prompt (never trust stale scan decision alone)
+    # Step 2: Re-evaluate O2 policy on live prompt (never trust stale scan decision or stale PR readiness alone)
+    effective_readiness = pr_merge_readiness
+    if allow_merge:
+        live_subject = live.get("subject") or ""
+        rec_text = " ".join(o["text"] for o in (live.get("options") or []) if o.get("is_recommended"))
+        merge_candidate = live_subject if parse_gh_pr_merge_command(live_subject)["has_merge"] else rec_text
+        if parse_gh_pr_merge_command(merge_candidate)["has_merge"]:
+            vfn = verify_merge_fn if verify_merge_fn is not None else _live_verify_pr_merge
+            effective_readiness = vfn(
+                merge_candidate,
+                target_cwd=target_cwd,
+                supplied_readiness=pr_merge_readiness,
+            )
+
     policy = evaluate_approval_policy(
         live,
         option_mode=option_mode,
         allow_merge=allow_merge,
         monitor_only=False,
-        pr_merge_readiness=pr_merge_readiness,
+        pr_merge_readiness=effective_readiness,
     )
     if policy["decision"] != "APPROVE" or policy["target_option"] is None:
         return {
@@ -189,6 +255,19 @@ def execute_verified_approval(
                 "keys_sent": keys_sent,
             }
         nav_live = classify_capture(nav_text)
+        # T1: Confirm the prompt itself was NOT replaced during cursor movement!
+        if (nav_live.get("fingerprint") or "") != live_fp:
+            return {
+                "ok": False,
+                "status": "DRIFTED",
+                "reason": (
+                    f"Prompt fingerprint changed during cursor navigation ({live_fp} -> {nav_live.get('fingerprint')}); "
+                    "aborting before Enter (O1)"
+                ),
+                "expected_fingerprint": live_fp,
+                "live_fingerprint": nav_live.get("fingerprint") or "",
+                "keys_sent": keys_sent,
+            }
         nav_opts = nav_live.get("options") or []
         nav_selected = next((o for o in nav_opts if o["selected"]), None)
         if (
@@ -220,14 +299,24 @@ def execute_verified_approval(
     keys_sent.append("enter")
     sleep_fn(0.45)
 
-    # Step 5: Post-send verification re-capture (O1)
+    # Step 5: Post-send verification re-capture (O1, CR22)
     ok_after, after_text, _ = capture_fn(session_id, block_id)
     verified_cleared = False
     after_state = "unknown"
+    after_still_blocked = False
     if ok_after:
         after_live = classify_capture(after_text)
         after_state = after_live.get("state") or "unknown"
-        verified_cleared = (after_live.get("fingerprint") or "") != live_fp
+        after_fp = after_live.get("fingerprint") or ""
+        after_still_blocked = after_state.startswith("blocked_")
+        # CR22: Verified cleared only if no longer blocked, OR a genuinely different prompt replaced it.
+        # Same subject still blocked (even with updated option text) is NOT verified cleared!
+        if not after_still_blocked:
+            verified_cleared = True
+        elif after_fp != live_fp and (after_live.get("subject") or "") != prompt_summary:
+            verified_cleared = True
+        else:
+            verified_cleared = False
 
     receipt_md = format_approval_receipt(
         session_label=session_label,
@@ -253,6 +342,7 @@ def execute_verified_approval(
         "policy_reason": policy["reason"],
         "keys_sent": keys_sent,
         "verified_cleared": verified_cleared,
+        "after_still_blocked": after_still_blocked,
         "after_state": after_state,
         "receipt_markdown": receipt_md,
     }

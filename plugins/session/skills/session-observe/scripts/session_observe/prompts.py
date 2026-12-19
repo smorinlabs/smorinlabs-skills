@@ -78,7 +78,7 @@ ALLOW_OPTION_RE = re.compile(
     re.I,
 )
 
-RECOMMENDED_RE = re.compile(r"\(recommended\)|\[recommended\]|recommended\b", re.I)
+RECOMMENDED_RE = re.compile(r"\(recommended\)|\[recommended\]", re.I)
 
 
 def clean_tail_lines(capture_text: str, limit: int = 40) -> list[str]:
@@ -104,6 +104,7 @@ def parse_menu_options(lines: list[str]) -> list[dict[str, Any]]:
                 {
                     "number": int(num_s),
                     "text": redact(text),
+                    "_raw_text": text,
                     "selected": cursor is not None,
                     "is_persist_settings": bool(PERSIST_SETTINGS_RE.search(text)),
                     "is_deny": bool(DENY_OPTION_RE.search(text)),
@@ -133,9 +134,16 @@ def parse_menu_options(lines: list[str]) -> list[dict[str, Any]]:
     return []
 
 
-def _extract_requested_subject(lines: list[str], kind: str) -> str:
-    """Extract the exact requested command, tool, or question shown above the menu."""
-    tail = lines[-30:]
+def truncate_display(text: str, limit: int = 300) -> str:
+    """Shorten display text for chat receipts without truncating safety checks or fingerprints (T2)."""
+    if len(text) <= limit:
+        return text
+    return text[: max(1, limit - 1)] + "…"
+
+
+def _extract_requested_subject_raw(lines: list[str], kind: str) -> str:
+    """Extract the complete raw (unredacted) requested command/tool/question for fingerprinting & checks (T2, CR19)."""
+    tail = lines[-40:]
     # 1. Antigravity / generic "Requesting permission for:" block
     for i in range(len(tail) - 1, -1, -1):
         ln = tail[i]
@@ -156,29 +164,37 @@ def _extract_requested_subject(lines: list[str], kind: str) -> str:
                 collected.append(nxt.strip())
             subj = " ".join(p for p in collected if p).strip()
             if subj:
-                return redact(subj[:400])
+                return subj
 
     # 2. Tool name inside Option 2 text (e.g. "grant permission for 'tool:update_steps'")
     for ln in reversed(tail):
         m_tool = re.search(r"for\s+'([^']+)'\s+in\s+this\s+conversation", ln)
         if m_tool:
-            return redact(m_tool.group(1).strip())
+            return m_tool.group(1).strip()
 
     # 3. Claude / Codex / generic prompt line immediately above option 1
     for i, ln in enumerate(tail):
         m = MENU_OPTION_RE.match(ln)
         if m and m.group(2) == "1":
-            ctx = [x.strip() for x in tail[max(0, i - 5) : i] if x.strip()]
+            ctx = [x.strip() for x in tail[max(0, i - 8) : i] if x.strip()]
             if ctx:
-                return redact(" | ".join(ctx)[-400:])
+                return " | ".join(ctx)
             break
 
-    return redact(" | ".join(tail[-4:])[:300])
+    return " | ".join(tail[-4:])
 
 
-def compute_prompt_fingerprint(kind: str, subject: str, options: list[dict[str, Any]]) -> str:
-    """Stable SHA-256 fingerprint for O1 pre-send drift detection."""
-    parts = [kind, subject] + [f"{o['number']}:{o['text']}" for o in options]
+def _extract_requested_subject(lines: list[str], kind: str) -> str:
+    return redact(_extract_requested_subject_raw(lines, kind))
+
+
+def _strip_raw_options(options: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{k: v for k, v in o.items() if k != "_raw_text"} for o in options]
+
+
+def compute_prompt_fingerprint(kind: str, raw_subject: str, options: list[dict[str, Any]]) -> str:
+    """Stable SHA-256 fingerprint computed BEFORE display redaction and excluding cursor (O1, CR19)."""
+    parts = [kind, raw_subject] + [f"{o['number']}:{o.get('_raw_text', o['text'])}" for o in options]
     return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()[:20]
 
 
@@ -208,24 +224,25 @@ def classify_capture(
 
     # Check whether an interactive TUI status bar explicitly says idle/shortcuts at very bottom
     # without an active prompt menu below it.
+    # Keep reported program_state=="working" separate from visible terminal chrome (T11)
+    # so stale TUI heartbeats can be cleared by the quiet-transcript rule in done.py.
     has_shortcuts_bottom = "? for shortcuts" in bottom6
     has_needs_you = "needs you" in bottom6 or pstate == "blocked"
     has_running_chrome = (
         "esc to cancel" in bottom6
         or "Press up to edit queued messages" in bottom6
         or bool(SPINNER_RE.search("\n".join(lines[-8:])))
-        or pstate == "working"
     )
 
     # 1. Auth / fatal CLI error (always held, never auto-approved)
     if AUTH_ERROR_RE.search("\n".join(lines[-10:])) and not has_running_chrome:
-        subj = redact(" | ".join(lines[-4:])[:300])
+        raw_subj = " | ".join(lines[-4:])
         return {
             "state": "blocked_auth_or_error",
             "prompt_kind": "auth_or_error",
-            "subject": subj,
-            "options": options,
-            "fingerprint": compute_prompt_fingerprint("auth_or_error", subj, options),
+            "subject": redact(raw_subj[:300]),
+            "options": _strip_raw_options(options),
+            "fingerprint": compute_prompt_fingerprint("auth_or_error", raw_subj, options),
             "tail_excerpt": redact("\n".join(lines[-12:])),
         }
 
@@ -274,13 +291,13 @@ def classify_capture(
             kind = "question_open"
             state = "blocked_question_open"
 
-        subj = _extract_requested_subject(lines, kind)
+        raw_subj = _extract_requested_subject_raw(lines, kind)
         return {
             "state": state,
             "prompt_kind": kind,
-            "subject": subj,
-            "options": options,
-            "fingerprint": compute_prompt_fingerprint(kind, subj, options),
+            "subject": redact(raw_subj),
+            "options": _strip_raw_options(options),
+            "fingerprint": compute_prompt_fingerprint(kind, raw_subj, options),
             "tail_excerpt": redact("\n".join(lines[-16:])),
         }
 
@@ -347,16 +364,133 @@ def _match_patterns(text: str, patterns: list[tuple[str, re.Pattern[str]]]) -> l
     return [label for label, pat in patterns if pat.search(text)]
 
 
+def parse_gh_pr_merge_command(text: str) -> dict[str, Any]:
+    """Extract target PR number, optional repo slug, and --match-head-commit SHA from gh pr merge (T3)."""
+    m = re.search(r"\bgh\s+pr\s+merge\b([^\n;&|]*)", text, re.I)
+    if not m:
+        return {"has_merge": False, "pr_number": None, "repo_slug": "", "match_head_commit": ""}
+    seg = m.group(1)
+    pr_number: int | None = None
+    repo_slug = ""
+    match_head = ""
+
+    # Explicit repo flag: -R owner/repo or --repo owner/repo (or =form)
+    m_repo = re.search(r"(?:^|\s)(?:-R|--repo)(?:\s+|=)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)", seg)
+    if m_repo:
+        repo_slug = m_repo.group(1)
+
+    # Explicit --match-head-commit
+    m_head = re.search(r"--match-head-commit(?:\s+|=)([0-9a-fA-F]{7,40})", seg)
+    if m_head:
+        match_head = m_head.group(1).lower()
+
+    # PR URL in segment
+    m_url = re.search(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/(\d+)", seg)
+    if m_url:
+        if not repo_slug:
+            repo_slug = m_url.group(1)
+        pr_number = int(m_url.group(2))
+    else:
+        # Strip known flag+value pairs before looking for positional PR number
+        cleaned = re.sub(
+            r"(?:-R|--repo|--match-head-commit|-t|--subject|-b|--body|-F|--body-file|--author-email)(?:\s+\S+|=\S+)",
+            " ",
+            seg,
+        )
+        m_num = re.search(r"(?:^|\s)#?(\d+)(?:\s|$)", cleaned)
+        if m_num:
+            pr_number = int(m_num.group(1))
+
+    return {
+        "has_merge": True,
+        "pr_number": pr_number,
+        "repo_slug": repo_slug,
+        "match_head_commit": match_head,
+    }
+
+
+def extract_tool_identifier(subject: str, options: list[dict[str, Any]]) -> str:
+    """Extract the exact normalized tool name from a tool permission prompt (T7)."""
+    for o in options:
+        if "commands that start with" in o["text"].lower():
+            return ""
+    # 1. Explicit quoted tool name in option 2: "grant permission for 'tool:update_steps' in this conversation"
+    for o in options:
+        m = re.search(r"for\s+'([^']+)'\s+in\s+this\s+conversation", o["text"], re.I)
+        if m:
+            return m.group(1).strip().lower()
+    # 2. Direct single-token subject (e.g. "tool:update_steps" or "update_steps")
+    s = subject.strip()
+    if re.match(r"^[A-Za-z0-9_.:-]+$", s):
+        return s.lower()
+    # 3. Explicit "tool:<name>" token when subject has a short wrapper phrase
+    m_sub = re.search(r"\b(tool:[A-Za-z0-9_.-]+)\b", s, re.I)
+    if m_sub:
+        return m_sub.group(1).lower()
+    return ""
+
+
 def is_narrow_bookkeeping_tool(subject: str, options: list[dict[str, Any]]) -> bool:
-    """True only when a tool permission prompt targets a narrow non-shell bookkeeping tool."""
-    combined = " ".join([subject] + [o["text"] for o in options]).lower()
-    for tok in NARROW_BOOKKEEPING_TOOLS:
-        if tok in combined:
-            # Make sure no shell-command wording slipped in.
-            if "commands that start with" in combined:
-                return False
-            return True
-    return False
+    """True only when the extracted tool identifier exactly matches NARROW_BOOKKEEPING_TOOLS (T7)."""
+    if any("commands that start with" in o["text"].lower() for o in options):
+        return False
+    tool_id = extract_tool_identifier(subject, options)
+    return bool(tool_id) and tool_id in NARROW_BOOKKEEPING_TOOLS
+
+
+def _verify_merge_gate(
+    text: str,
+    *,
+    allow_merge: bool,
+    pr_merge_readiness: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Return a HOLD dict if text triggers PR/merge/cleanup patterns and fails O2 gates (T3, T5)."""
+    merge_hits = _match_patterns(text, PR_MERGE_PATTERNS)
+    if not merge_hits:
+        return None
+    if not allow_merge:
+        return {
+            "decision": "HOLD",
+            "target_option": None,
+            "target_option_text": "",
+            "reason": f"Held PR/merge/cleanup action ({', '.join(merge_hits)}) — pass --allow-merge to authorize",
+            "risk_flags": merge_hits,
+        }
+    if "gh pr merge" in merge_hits:
+        if not pr_merge_readiness or not pr_merge_readiness.get("ready"):
+            reasons = (pr_merge_readiness or {}).get("reasons") or [
+                "live GitHub PR merge readiness not verified"
+            ]
+            return {
+                "decision": "HOLD",
+                "target_option": None,
+                "target_option_text": "",
+                "reason": f"Held gh pr merge despite --allow-merge: {'; '.join(reasons)}",
+                "risk_flags": merge_hits + ["pr_not_ready"],
+            }
+        # T3: verify the readiness object actually matches the PR/repo/head named in the command!
+        parsed = parse_gh_pr_merge_command(text)
+        mismatches: list[str] = []
+        r_num = pr_merge_readiness.get("pr_number")
+        r_repo = str(pr_merge_readiness.get("repo") or "")
+        r_head = str(pr_merge_readiness.get("head_oid") or "").lower()
+        if parsed["pr_number"] is not None and r_num is not None and int(r_num) != int(parsed["pr_number"]):
+            mismatches.append(f"command targets PR #{parsed['pr_number']} but readiness verified PR #{r_num}")
+        if parsed["repo_slug"] and r_repo and r_repo.lower() != parsed["repo_slug"].lower():
+            mismatches.append(f"command targets repo {parsed['repo_slug']} but readiness verified {r_repo}")
+        if parsed["match_head_commit"] and (not r_head or not r_head.startswith(parsed["match_head_commit"])):
+            mismatches.append(
+                f"command --match-head-commit {parsed['match_head_commit']} does not match verified head {r_head[:12] or 'unknown'}"
+            )
+        if mismatches:
+            return {
+                "decision": "HOLD",
+                "target_option": None,
+                "target_option_text": "",
+                "reason": f"Held gh pr merge due to target mismatch (T3): {'; '.join(mismatches)}",
+                "risk_flags": merge_hits + ["pr_target_mismatch"],
+            }
+    return None
 
 
 def evaluate_approval_policy(
@@ -410,7 +544,7 @@ def evaluate_approval_policy(
             "risk_flags": [state],
         }
 
-    # Check destructive patterns across subject AND option texts.
+    # Check destructive patterns across full subject AND option texts (T2).
     full_text = subject + "\n" + "\n".join(o["text"] for o in options)
     destructive_hits = _match_patterns(full_text, DESTRUCTIVE_PATTERNS)
     if destructive_hits:
@@ -422,29 +556,11 @@ def evaluate_approval_policy(
             "risk_flags": destructive_hits,
         }
 
-    # Check PR / merge / cleanup patterns (opt-in via --allow-merge, plus live G2 readiness for merge).
-    merge_hits = _match_patterns(subject, PR_MERGE_PATTERNS)
-    if merge_hits:
-        if not allow_merge:
-            return {
-                "decision": "HOLD",
-                "target_option": None,
-                "target_option_text": "",
-                "reason": f"Held PR/merge/cleanup action ({', '.join(merge_hits)}) — pass --allow-merge to authorize",
-                "risk_flags": merge_hits,
-            }
-        if "gh pr merge" in merge_hits:
-            if not pr_merge_readiness or not pr_merge_readiness.get("ready"):
-                reasons = (pr_merge_readiness or {}).get("reasons") or [
-                    "live GitHub PR merge readiness not verified"
-                ]
-                return {
-                    "decision": "HOLD",
-                    "target_option": None,
-                    "target_option_text": "",
-                    "reason": f"Held gh pr merge despite --allow-merge: {'; '.join(reasons)}",
-                    "risk_flags": merge_hits + ["pr_not_ready"],
-                }
+    # Check PR / merge / cleanup patterns on subject (opt-in via --allow-merge + T3 target match).
+    subject_merge_hits = _match_patterns(subject, PR_MERGE_PATTERNS)
+    held_merge = _verify_merge_gate(subject, allow_merge=allow_merge, pr_merge_readiness=pr_merge_readiness)
+    if held_merge is not None:
+        return held_merge
 
     if not options:
         return {
@@ -463,6 +579,12 @@ def evaluate_approval_policy(
         ]
         if len(rec_opts) == 1:
             chosen = rec_opts[0]
+            # T5: Also apply PR/merge/cleanup gate to the chosen recommended option text!
+            held_rec_merge = _verify_merge_gate(
+                chosen["text"], allow_merge=allow_merge, pr_merge_readiness=pr_merge_readiness
+            )
+            if held_rec_merge is not None:
+                return held_rec_merge
             return {
                 "decision": "APPROVE",
                 "target_option": chosen["number"],
@@ -505,14 +627,17 @@ def evaluate_approval_policy(
     opt1 = next((o for o in options if o["number"] == 1), None)
     opt2 = next((o for o in options if o["number"] == 2), None)
 
+    # T6: Force Option 1 (one-time) for ANY approved PR/merge/cleanup command regardless of --option-mode!
+    force_opt1 = bool(subject_merge_hits)
     want_opt2 = False
-    if option_mode == "option2":
-        want_opt2 = True
-    elif option_mode == "hybrid":
-        # Hybrid: Option 2 ONLY for narrow non-shell bookkeeping tools; Option 1 for all shell commands.
-        want_opt2 = (
-            kind == "permission_tool" and is_narrow_bookkeeping_tool(subject, options)
-        )
+    if not force_opt1:
+        if option_mode == "option2":
+            want_opt2 = True
+        elif option_mode == "hybrid":
+            # Hybrid: Option 2 ONLY for narrow non-shell bookkeeping tools; Option 1 for all shell commands.
+            want_opt2 = (
+                kind == "permission_tool" and is_narrow_bookkeeping_tool(subject, options)
+            )
 
     if want_opt2 and opt2 is not None:
         if (
@@ -536,11 +661,12 @@ def evaluate_approval_policy(
 
     # Safe fallback / default: Option 1 (one-time)
     if opt1 is not None and not opt1["is_persist_settings"] and not opt1["is_deny"] and opt1["is_allow"]:
-        reason = (
-            "Hybrid policy: Option 1 (one-time) for shell/general permission"
-            if option_mode == "hybrid"
-            else "Option 1 policy: one-time approval"
-        )
+        if force_opt1:
+            reason = "PR/merge/cleanup gate: forced Option 1 (one-time) after verification"
+        elif option_mode == "hybrid":
+            reason = "Hybrid policy: Option 1 (one-time) for shell/general permission"
+        else:
+            reason = "Option 1 policy: one-time approval"
         return {
             "decision": "APPROVE",
             "target_option": 1,

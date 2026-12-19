@@ -24,11 +24,13 @@ from .done import (
     parse_transcript_summary,
     resolve_inventory_script,
 )
-from .prompts import classify_capture, evaluate_approval_policy
+from .prompts import classify_capture, evaluate_approval_policy, parse_gh_pr_merge_command
 from .rex_io import (
     block_call,
     capture_block,
     check_observer_cwd_hazard,
+    collect_ps_children,
+    detect_active_work_process,
     inspect_session,
     list_blocks,
     list_sessions,
@@ -54,12 +56,21 @@ class _JsonArgumentParser(argparse.ArgumentParser):
         raise SystemExit(2)
 
 
-def _load_state(state_path: Path) -> dict[str, Any]:
-    if state_path.is_file():
+class StateCorruptError(RuntimeError):
+    """Raised when an existing state.json is unreadable, invalid JSON, or malformed (CR3)."""
+
+
+def _load_state(state_path: Path, *, allow_create: bool = False) -> dict[str, Any]:
+    if state_path.exists():
         try:
-            return json.loads(state_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            pass
+            raw = json.loads(state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise StateCorruptError(f"Existing state file is unreadable or corrupt ({state_path}): {exc}") from exc
+        if not isinstance(raw, dict) or not isinstance(raw.get("targets"), dict):
+            raise StateCorruptError(f"Existing state file is not a valid observer-state object ({state_path})")
+        return raw
+    if not allow_create:
+        raise FileNotFoundError(f"State file not found: {state_path}")
     return {
         "schema_version": 1,
         "created_at": now_iso(),
@@ -78,17 +89,26 @@ def _load_state(state_path: Path) -> dict[str, Any]:
 
 def _save_state(state_path: Path, state: dict[str, Any]) -> None:
     state["updated_at"] = now_iso()
+    parent_existed = state_path.parent.exists()
     state_path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        os.chmod(state_path.parent, 0o700)
-    except OSError:
-        pass
+    # CR23: Restrict permissions ONLY on newly created observer directories, never existing shared dirs!
+    if not parent_existed:
+        try:
+            os.chmod(state_path.parent, 0o700)
+        except OSError:
+            pass
     tmp = state_path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    payload = json.dumps(state, indent=2) + "\n"
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
-        os.chmod(tmp, 0o600)
-    except OSError:
-        pass
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
     tmp.replace(state_path)
 
 
@@ -239,17 +259,19 @@ def _cmd_resolve(args: argparse.Namespace) -> int:
         return _err("REX_UNAVAILABLE", f"Failed to list Rex sessions: {err_ls}", exit_code=1)
 
     state_path = Path(args.state_file)
-    state = _load_state(state_path)
+    state_existed = state_path.exists()
+    state = _load_state(state_path, allow_create=True)
 
     target_session_ids: list[str] = []
     window_filters = set(args.window or [])
     unmatched_sessions: list[str] = []
+    new_scope_mode = state.get("scope_mode") or "current_session"
 
     if args.all:
-        state["scope_mode"] = "all_sessions"
+        new_scope_mode = "all_sessions"
         target_session_ids = [str(s["session_id"]) for s in sessions if s.get("session_id")]
     elif args.session:
-        state["scope_mode"] = "selected_sessions"
+        new_scope_mode = "selected_sessions"
         target_session_ids, unmatched_sessions = _resolve_session_ids(sessions, args.session)
         if not target_session_ids:
             return _err(
@@ -259,7 +281,7 @@ def _cmd_resolve(args: argparse.Namespace) -> int:
                 exit_code=1,
             )
     else:
-        state["scope_mode"] = "subset_windows" if window_filters else "current_session"
+        new_scope_mode = "subset_windows" if window_filters else "current_session"
         if not caller["session_id"]:
             return _err(
                 "NO_CURRENT_SESSION",
@@ -268,9 +290,6 @@ def _cmd_resolve(args: argparse.Namespace) -> int:
                 exit_code=1,
             )
         target_session_ids = [caller["session_id"]]
-
-    state["session_ids"] = target_session_ids
-    state["enroll_new_windows"] = not bool(window_filters)
 
     resolved_targets: list[dict[str, Any]] = []
     errors: list[str] = []
@@ -282,6 +301,28 @@ def _cmd_resolve(args: argparse.Namespace) -> int:
             errors.append(f"{sid}: {err_t}")
             continue
         resolved_targets.extend(info["targets"])
+
+    # CR25: Report unmatched explicit --window filters without overwriting existing state!
+    if window_filters and not resolved_targets and not errors:
+        return _err(
+            "TARGET_NOT_FOUND",
+            f"No Rex window matched filter(s): {', '.join(sorted(window_filters))}",
+            details={"session_ids": target_session_ids},
+            exit_code=1,
+        )
+
+    # CR24: Merge enrolled session IDs & enrollment policy when adding targets to an existing watch!
+    if state_existed:
+        if new_scope_mode == "all_sessions":
+            state["scope_mode"] = "all_sessions"
+        merged_sids = list(dict.fromkeys(list(state.get("session_ids") or []) + target_session_ids))
+        state["session_ids"] = merged_sids
+        if not window_filters:
+            state["enroll_new_windows"] = True
+    else:
+        state["scope_mode"] = new_scope_mode
+        state["session_ids"] = target_session_ids
+        state["enroll_new_windows"] = not bool(window_filters)
 
     # Optional --discover-pending: sweep OTHER Rex sessions for blocks currently waiting on approvals!
     pending_added: list[dict[str, Any]] = []
@@ -318,7 +359,7 @@ def _cmd_resolve(args: argparse.Namespace) -> int:
 
     cwd_hazard = check_observer_cwd_hazard(watched_cwds)
 
-    pinned_wids: list[str] = []
+    pinned_wids: list[str] = list(state.get("pinned_window_ids") or []) if state_existed else []
     for t in resolved_targets:
         key = f"{t['session_id']}|{t['block_id']}"
         existing = state["targets"].get(key) or {}
@@ -349,18 +390,19 @@ def _cmd_resolve(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_scan(args: argparse.Namespace) -> int:
+def _cmd_scan(args: argparse.Namespace, *, persist_state: bool = True) -> int:
     caller = resolve_caller_identity()
     excluded = set(caller["excluded_blocks"])
     state_path = Path(args.state_file)
     if not state_path.is_file():
         return _err("STATE_MISSING", f"State file not found: {state_path}. Run `resolve` first.", exit_code=1)
-    state = _load_state(state_path)
+    state = _load_state(state_path, allow_create=False)
 
     # Refresh live topology to enroll newly added windows (if enabled) and detect closed windows.
     ok_ls, live_sessions, err_ls = list_sessions()
     rex_probe: dict[str, Any] = {"status": "ok" if ok_ls else "degraded", "error": err_ls}
     live_blocks_map: dict[str, dict[str, Any]] = {}
+    failed_session_inspects: dict[str, str] = {}
 
     if ok_ls:
         sids_to_inspect = (
@@ -378,8 +420,10 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         watched_sids = set(state.get("session_ids") or [])
 
         for sid in sids_to_inspect:
-            ok_t, info, _ = _extract_session_targets(sid, excluded_blocks=excluded)
+            ok_t, info, err_t = _extract_session_targets(sid, excluded_blocks=excluded)
             if not ok_t:
+                # T8: Track failed session inspection so targets are DEGRADED, never falsely `gone`!
+                failed_session_inspects[sid] = err_t or "session inspect failed"
                 continue
             for t in info["targets"]:
                 key = f"{t['session_id']}|{t['block_id']}"
@@ -396,21 +440,43 @@ def _cmd_scan(args: argparse.Namespace) -> int:
 
     inv_sessions, inv_probe = _load_inventory_sessions()
     brot_objs, brot_probe = ([], {"status": "skipped"}) if args.no_brot else collect_brot_db()
+    ps_ok, ps_children = collect_ps_children()
 
     # Pass 1: Capture every watched block & gather git/PR slugs needed for batched checks.
     per_target_raw: list[dict[str, Any]] = []
     git_cache: dict[str, dict[str, Any]] = {}
     repo_slugs: set[str] = set()
     mined_pr_refs: set[str] = set()
-    wt_owner_counts: dict[str, int] = {}
+    wt_owner_windows: dict[str, set[tuple[str, str]]] = {}
 
     for key, tmeta in list((state.get("targets") or {}).items()):
         sid = tmeta["session_id"]
         bid = tmeta["block_id"]
         if bid in excluded:
             continue
+        if not ok_ls:
+            per_target_raw.append(
+                {
+                    "key": key,
+                    "meta": tmeta,
+                    "gone": False,
+                    "capture_error": f"rex ls failed: {err_ls}",
+                }
+            )
+            continue
+        if sid in failed_session_inspects:
+            # T8: Failed session inspection -> DEGRADED, never `gone`!
+            per_target_raw.append(
+                {
+                    "key": key,
+                    "meta": tmeta,
+                    "gone": False,
+                    "capture_error": f"rex session inspect failed: {failed_session_inspects[sid]}",
+                }
+            )
+            continue
         live_t = live_blocks_map.get(key)
-        if ok_ls and live_t is None:
+        if live_t is None:
             per_target_raw.append({"key": key, "meta": tmeta, "gone": True})
             continue
 
@@ -434,7 +500,13 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         tmeta["tool"] = tool_name
 
         fg_pid = pinfo["fg_pid"]
-        has_active_child = False
+        # T10: Derive real process activity + fail closed on failed process/ps reads!
+        proc_activity = detect_active_work_process(
+            pinfo, ps_children, process_probe_ok=ok_p, ps_ok=ps_ok
+        )
+        has_active_child = bool(proc_activity["active"])
+        process_probe_ok = bool(proc_activity["probe_ok"])
+        active_process_reason = str(proc_activity["reason"])
 
         pstate = ""
         if ok_s and isinstance(pstat_raw, dict):
@@ -481,7 +553,12 @@ def _cmd_scan(args: argparse.Namespace) -> int:
 
         # Mine PR refs from recent capture + transcript tail
         target_prs = set(mine_pr_refs(cap_text)) | set(ts.get("mined_prs") or [])
+        # Also include any PR explicitly targeted in a gh pr merge command (T3)
+        parsed_m = parse_gh_pr_merge_command(classified.get("subject") or "")
+        if parsed_m["has_merge"] and parsed_m["repo_slug"] and parsed_m["pr_number"] is not None:
+            target_prs.add(f"{parsed_m['repo_slug']}#{parsed_m['pr_number']}")
         mined_pr_refs |= target_prs
+
         git_infos: list[dict[str, Any]] = []
         for d in candidate_dirs:
             if d not in git_cache:
@@ -492,7 +569,8 @@ def _cmd_scan(args: argparse.Namespace) -> int:
                 repo_slugs.add(gi["github_slug"])
             if gi.get("is_git") and gi.get("is_worktree") and gi.get("exists") and gi.get("toplevel"):
                 real_top = os.path.realpath(gi["toplevel"])
-                wt_owner_counts[real_top] = wt_owner_counts.get(real_top, 0) + 1
+                # T14 / CR26: Count DISTINCT (session_id, window_id) owners per worktree!
+                wt_owner_windows.setdefault(real_top, set()).add((sid, str(tmeta.get("window_id") or bid)))
 
         per_target_raw.append(
             {
@@ -503,7 +581,10 @@ def _cmd_scan(args: argparse.Namespace) -> int:
                 "tool_name": tool_name,
                 "cwd": cwd,
                 "program_state": pstate,
+                "program_status_probe_ok": ok_s,
                 "has_active_child": has_active_child,
+                "process_probe_ok": process_probe_ok,
+                "active_process_reason": active_process_reason,
                 "classified": classified,
                 "transcript_summary": ts,
                 "git_infos": git_infos,
@@ -517,6 +598,7 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         and (
             r["classified"]["state"] in ("idle_candidate", "exited")
             or "gh pr merge" in (r["classified"].get("subject") or "").lower()
+            or any("gh pr merge" in o["text"].lower() for o in (r["classified"].get("options") or []))
         )
         for r in per_target_raw
     )
@@ -525,7 +607,7 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     else:
         prs_by_repo, gh_probe = {}, {"status": "skipped"}
 
-    shared_wt_paths = {p for p, cnt in wt_owner_counts.items() if cnt > 1}
+    shared_wt_paths = {p for p, owners in wt_owner_windows.items() if len(owners) > 1}
 
     # Pass 2: Evaluate O2 policy and O3 done-gate per watched block
     items: list[dict[str, Any]] = []
@@ -572,6 +654,8 @@ def _cmd_scan(args: argparse.Namespace) -> int:
             continue
 
         if r.get("capture_error"):
+            # CR6: Clear any previously persisted completion when capture/inspect fails!
+            state.get("completed_windows", {}).pop(key, None)
             done_res = evaluate_window_done(
                 session_label=slabel,
                 window_label=wlabel,
@@ -627,9 +711,30 @@ def _cmd_scan(args: argparse.Namespace) -> int:
                             seen_pr_keys.add(pk)
                             matched_prs.append(pr)
 
-        open_pr = next((p for p in matched_prs if str(p.get("state") or "").upper() == "OPEN"), None)
+        # Match target PR for gh pr merge explicitly if named in command (T3), else match window's open PR
         primary_gi = next((g for g in r["git_infos"] if g.get("is_git") and g.get("exists")), None)
-        pr_readiness = check_pr_merge_readiness(open_pr, git_info=primary_gi) if open_pr else None
+        parsed_merge = parse_gh_pr_merge_command(cl.get("subject") or "")
+        target_pr_for_merge = None
+        if parsed_merge["has_merge"] and parsed_merge["pr_number"] is not None:
+            m_slug = parsed_merge["repo_slug"] or (primary_gi.get("github_slug", "") if primary_gi else "")
+            if m_slug:
+                target_pr_for_merge = next(
+                    (
+                        p
+                        for p in prs_by_repo.get(m_slug, [])
+                        if p.get("number") == parsed_merge["pr_number"]
+                    ),
+                    None,
+                )
+        if target_pr_for_merge is None and not parsed_merge["has_merge"]:
+            target_pr_for_merge = next(
+                (p for p in matched_prs if str(p.get("state") or "").upper() == "OPEN"), None
+            )
+        elif target_pr_for_merge is None and parsed_merge["has_merge"] and parsed_merge["pr_number"] is None:
+            target_pr_for_merge = next(
+                (p for p in matched_prs if str(p.get("state") or "").upper() == "OPEN"), None
+            )
+        pr_readiness = check_pr_merge_readiness(target_pr_for_merge, git_info=primary_gi) if target_pr_for_merge else None
 
         policy = evaluate_approval_policy(
             cl,
@@ -646,13 +751,16 @@ def _cmd_scan(args: argparse.Namespace) -> int:
             pane_state=cl["state"],
             stop_mode=args.stop_mode,
             has_active_child=r["has_active_child"],
+            active_process_reason=r["active_process_reason"],
+            process_probe_ok=r["process_probe_ok"],
+            program_status_probe_ok=r["program_status_probe_ok"],
             program_state=r["program_state"],
             transcript_summary=ts,
             git_infos=r["git_infos"],
             shared_worktree_paths=shared_wt_paths,
             related_prs=matched_prs,
             matched_brot=matched_brot,
-            probes={"rex": rex_probe, "github": gh_probe, "brot": brot_probe},
+            probes={"rex": rex_probe, "inventory": inv_probe, "github": gh_probe, "brot": brot_probe},
             min_idle_seconds=args.min_idle_seconds,
         )
 
@@ -713,7 +821,8 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     else:
         recommended_wait = {"mode": "poll", "seconds": args.interval}
 
-    _save_state(state_path, state)
+    if persist_state:
+        _save_state(state_path, state)
 
     out = {
         "ok": True,
@@ -742,7 +851,7 @@ def _cmd_scan(args: argparse.Namespace) -> int:
 
 def _cmd_approve(args: argparse.Namespace) -> int:
     state_path = Path(args.state_file)
-    state = _load_state(state_path)
+    state = _load_state(state_path, allow_create=True)
     key = f"{args.session_id}|{args.block_id}"
     meta = (state.get("targets") or {}).get(key) or {}
     slabel = args.session_label or meta.get("session_label") or args.session_id
@@ -766,8 +875,10 @@ def _cmd_approve(args: argparse.Namespace) -> int:
         option_mode=args.option_mode,
         allow_merge=args.allow_merge,
         pr_merge_readiness=pr_readiness,
+        target_cwd=str(meta.get("cwd") or ""),
         dry_run=args.dry_run,
     )
+    persistence_failed = False
     if res.get("ok") and res.get("status") == "APPROVED":
         state["last_approval_epoch"] = time.time()
         state["approval_count"] = int(state.get("approval_count", 0)) + 1
@@ -783,11 +894,25 @@ def _cmd_approve(args: argparse.Namespace) -> int:
                 "verified_cleared": res["verified_cleared"],
             }
         )
-        _save_state(state_path, state)
+        # CR9: Preserve approval receipt and sent-key outcome even if state persistence fails!
+        try:
+            _save_state(state_path, state)
+        except OSError as exc:
+            persistence_failed = True
+            res["persistence_error"] = str(exc)
 
     sys.stdout.write(json.dumps(res, indent=2) + "\n")
+    if persistence_failed:
+        return 1
     if not res.get("ok"):
-        return 3 if res.get("status") in ("DRIFTED", "CURSOR_MISMATCH", "POLICY_HELD", "REFUSED_SELF", "UNSAFE_OPTION") else 1
+        return 3 if res.get("status") in (
+            "DRIFTED",
+            "CURSOR_MISMATCH",
+            "POLICY_HELD",
+            "REFUSED_SELF",
+            "UNSAFE_OPTION",
+            "MISSING_FINGERPRINT",
+        ) else 1
     return 0
 
 
@@ -795,7 +920,7 @@ def _cmd_status(args: argparse.Namespace) -> int:
     state_path = Path(args.state_file)
     if not state_path.is_file():
         return _err("STATE_MISSING", f"State file not found: {state_path}", exit_code=1)
-    state = _load_state(state_path)
+    state = _load_state(state_path, allow_create=False)
     out = {
         "ok": True,
         "state_file": str(state_path),
@@ -814,7 +939,10 @@ def _cmd_status(args: argparse.Namespace) -> int:
 
 
 def _cmd_wait(args: argparse.Namespace) -> int:
-    res = wait_for_transcript_activity(args.transcript or [], timeout_seconds=args.timeout)
+    try:
+        res = wait_for_transcript_activity(args.transcript or [], timeout_seconds=args.timeout)
+    except ValueError as exc:
+        return _err("USAGE_ERROR", str(exc), exit_code=2)
     sys.stdout.write(json.dumps(res, indent=2) + "\n")
     return 0
 
@@ -843,7 +971,14 @@ def build_parser() -> argparse.ArgumentParser:
     c_sc.add_argument("--stop-mode", choices=("work_completed", "stop_on_idle", "until_closed"), default="work_completed", help="Completion gate mode (default work_completed).")
     c_sc.add_argument("--interval", type=int, default=30, help="Base polling interval in seconds (default 30).")
     c_sc.add_argument("--min-idle-seconds", type=float, default=60.0, help="Minimum transcript quiet seconds before idle qualifies (default 60).")
-    c_sc.add_argument("--idle-timeout-minutes", type=float, default=0.0, help="Optional inactivity stop ceiling in minutes (0 = disabled).")
+    c_sc.add_argument(
+        "--idle-timeout",
+        "--idle-timeout-minutes",
+        dest="idle_timeout_minutes",
+        type=float,
+        default=0.0,
+        help="Optional inactivity stop ceiling in minutes (0 = disabled).",
+    )
     c_sc.add_argument("--no-gh", action="store_true", help="Skip GitHub PR lookups (marks github probe skipped).")
     c_sc.add_argument("--no-brot", action="store_true", help="Skip read-only brot.db inspection.")
 
@@ -888,17 +1023,19 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "approve":
             return _cmd_approve(args)
         if args.command == "check-done":
-            # Reuse read-only scan with monitor_only=True and emit compact done-gate summary
+            # CR10: Read-only snapshot so on-demand check-done never swallows scan's newly_done!
             args.option_mode = "hybrid"
             args.allow_merge = False
             args.monitor_only = True
             args.interval = 30
             args.idle_timeout_minutes = 0.0
-            return _cmd_scan(args)
+            return _cmd_scan(args, persist_state=False)
         if args.command == "status":
             return _cmd_status(args)
         if args.command == "wait":
             return _cmd_wait(args)
         return _err("USAGE_ERROR", f"Unknown command: {args.command}", exit_code=2)
+    except StateCorruptError as exc:
+        return _err("STATE_CORRUPT", str(exc), exit_code=1)
     except (OSError, RuntimeError, ValueError) as exc:
         return _err("RUNTIME_ERROR", str(exc), exit_code=1)

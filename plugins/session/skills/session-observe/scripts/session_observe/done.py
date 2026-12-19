@@ -21,13 +21,15 @@ USER_REQUEST_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOT
 UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
 
 GH_REPO_PRS_QUERY = """
-query($owner:String!, $repo:String!) {
+query($owner:String!, $repo:String!, $after:String) {
   repository(owner:$owner, name:$repo) {
-    pullRequests(first:30, orderBy:{field:UPDATED_AT, direction:DESC}) {
+    openPrs: pullRequests(first:50, after:$after, states:OPEN, orderBy:{field:UPDATED_AT, direction:DESC}) {
+      pageInfo { hasNextPage endCursor }
       nodes {
         number title state isDraft url headRefName headRefOid baseRefName
         mergeable mergeStateStatus reviewDecision updatedAt mergedAt closedAt
-        reviewThreads(first:50) {
+        reviewThreads(first:100) {
+          pageInfo { hasNextPage endCursor }
           nodes { isResolved isOutdated }
         }
         commits(last:1) {
@@ -35,12 +37,51 @@ query($owner:String!, $repo:String!) {
             commit {
               statusCheckRollup {
                 state
-                contexts(first:40) {
+                contexts(first:100) {
+                  pageInfo { hasNextPage endCursor }
                   nodes {
                     __typename
                     ... on CheckRun { name status conclusion }
                     ... on StatusContext { context state }
                   }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    closedPrs: pullRequests(first:30, states:[MERGED, CLOSED], orderBy:{field:UPDATED_AT, direction:DESC}) {
+      nodes {
+        number title state isDraft url headRefName headRefOid baseRefName
+        mergeable mergeStateStatus reviewDecision updatedAt mergedAt closedAt
+      }
+    }
+  }
+}
+"""
+
+GH_SINGLE_PR_QUERY = """
+query($owner:String!, $repo:String!, $number:Int!) {
+  repository(owner:$owner, name:$repo) {
+    pullRequest(number:$number) {
+      number title state isDraft url headRefName headRefOid baseRefName
+      mergeable mergeStateStatus reviewDecision updatedAt mergedAt closedAt
+      reviewThreads(first:100) {
+        pageInfo { hasNextPage endCursor }
+        nodes { isResolved isOutdated }
+      }
+      commits(last:1) {
+        nodes {
+          commit {
+            statusCheckRollup {
+              state
+              contexts(first:100) {
+                pageInfo { hasNextPage endCursor }
+                nodes {
+                  __typename
+                  ... on CheckRun { name status conclusion }
+                  ... on StatusContext { context state }
                 }
               }
             }
@@ -165,32 +206,50 @@ def parse_transcript_summary(path_str: str | None, *, now_ts: float | None = Non
 
 
 def inspect_git_dir(path_str: str) -> dict[str, Any]:
-    """Read-only git and worktree inspection for one directory."""
+    """Read-only git and worktree inspection for one directory (CR13, CR14, T12)."""
     info: dict[str, Any] = {
         "path": path_str,
         "exists": bool(path_str) and os.path.isdir(path_str),
         "is_git": False,
+        "git_probe_failed": False,
+        "git_errors": [],
     }
     if not info["exists"]:
         return info
-    rc, out, _ = run_cmd(
-        ["git", "-C", path_str, "rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir", "--abbrev-ref", "HEAD", "HEAD"],
+    rc, out, err = run_cmd(
+        ["git", "-C", path_str, "rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir", "--abbrev-ref", "HEAD"],
         timeout=10,
     )
     if rc != 0:
+        # CR14: Distinguish verified non-repository from a failed/timed-out git probe!
+        if "not a git repository" in (err or "").lower():
+            return info
+        info["git_probe_failed"] = True
+        info["git_errors"] = [f"git rev-parse failed (exit {rc}): {redact((err or out).strip()[:120])}"]
         return info
     lines = out.strip().splitlines()
-    if len(lines) < 5:
+    if len(lines) < 4:
+        info["git_probe_failed"] = True
+        info["git_errors"] = ["git rev-parse returned incomplete output"]
         return info
     toplevel = os.path.realpath(lines[0])
     git_dir = os.path.realpath(os.path.join(path_str, lines[1]))
     common_dir = os.path.realpath(os.path.join(path_str, lines[2]))
     branch = lines[3]
-    head_oid = lines[4]
     is_worktree = git_dir != common_dir
 
-    rc_st, out_st, _ = run_cmd(["git", "-C", path_str, "status", "--porcelain=v2", "--branch"], timeout=10)
-    dirty_lines = [l for l in out_st.splitlines() if l.strip() and not l.startswith("#")] if rc_st == 0 else []
+    # CR13: Read HEAD commit OID in a separate call without --abbrev-ref!
+    rc_oid, out_oid, err_oid = run_cmd(["git", "-C", path_str, "rev-parse", "--verify", "HEAD"], timeout=10)
+    head_oid = out_oid.strip() if rc_oid == 0 else ""
+    git_errors: list[str] = []
+    if rc_oid != 0 or not head_oid:
+        git_errors.append(f"git rev-parse --verify HEAD failed: {redact((err_oid or out_oid).strip()[:120])}")
+
+    rc_st, out_st, err_st = run_cmd(["git", "-C", path_str, "status", "--porcelain=v2", "--branch"], timeout=10)
+    status_ok = rc_st == 0
+    dirty_lines = [l for l in out_st.splitlines() if l.strip() and not l.startswith("#")] if status_ok else []
+    if not status_ok:
+        git_errors.append(f"git status failed: {redact((err_st or out_st).strip()[:120])}")
 
     default_ref = ""
     rc_sym, out_sym, _ = run_cmd(["git", "-C", path_str, "symbolic-ref", "refs/remotes/origin/HEAD"], timeout=5)
@@ -205,18 +264,29 @@ def inspect_git_dir(path_str: str) -> dict[str, Any]:
 
     ahead, behind = 0, 0
     is_ancestor = False
+    ahead_ok = False
+    merge_base_ok = False
     if default_ref:
-        rc_ab, out_ab, _ = run_cmd(
+        rc_ab, out_ab, err_ab = run_cmd(
             ["git", "-C", path_str, "rev-list", "--left-right", "--count", f"{default_ref}...HEAD"],
             timeout=10,
         )
         if rc_ab == 0 and len(out_ab.strip().split()) == 2:
             behind, ahead = (int(x) for x in out_ab.strip().split())
-        rc_anc, _, _ = run_cmd(
+            ahead_ok = True
+        else:
+            git_errors.append(f"git rev-list ahead/behind failed: {redact((err_ab or out_ab).strip()[:120])}")
+        rc_anc, _, err_anc = run_cmd(
             ["git", "-C", path_str, "merge-base", "--is-ancestor", "HEAD", default_ref],
             timeout=5,
         )
-        is_ancestor = rc_anc == 0
+        if rc_anc in (0, 1):
+            is_ancestor = rc_anc == 0
+            merge_base_ok = True
+        else:
+            git_errors.append(f"git merge-base failed (exit {rc_anc}): {redact(err_anc.strip()[:120])}")
+    else:
+        git_errors.append("could not determine default remote ref (origin/HEAD, origin/main, or origin/master)")
 
     rc_rem, out_rem, _ = run_cmd(["git", "-C", path_str, "remote", "get-url", "origin"], timeout=5)
     origin_url = out_rem.strip() if rc_rem == 0 else ""
@@ -238,6 +308,10 @@ def inspect_git_dir(path_str: str) -> dict[str, Any]:
             "behind": behind,
             "is_ancestor_of_origin_default": is_ancestor,
             "dirty_count": len(dirty_lines),
+            "status_ok": status_ok,
+            "ahead_ok": ahead_ok,
+            "merge_base_ok": merge_base_ok,
+            "git_errors": git_errors,
             "github_slug": gh_slug,
         }
     )
@@ -245,11 +319,16 @@ def inspect_git_dir(path_str: str) -> dict[str, Any]:
 
 
 def _summarize_gh_pr_node(node: dict[str, Any], repo_slug: str) -> dict[str, Any]:
-    threads = (node.get("reviewThreads") or {}).get("nodes") or []
+    threads_conn = node.get("reviewThreads") or {}
+    threads = threads_conn.get("nodes") or []
+    threads_has_next = bool((threads_conn.get("pageInfo") or {}).get("hasNextPage"))
     unresolved = [t for t in threads if not t.get("isResolved")]
     rollup_nodes = (node.get("commits") or {}).get("nodes") or []
     rollup = ((rollup_nodes[-1].get("commit") or {}).get("statusCheckRollup") or {}) if rollup_nodes else {}
-    contexts = (rollup.get("contexts") or {}).get("nodes") or []
+    rollup_state = str(rollup.get("state") or "").upper()
+    contexts_conn = rollup.get("contexts") or {}
+    contexts = contexts_conn.get("nodes") or []
+    contexts_has_next = bool((contexts_conn.get("pageInfo") or {}).get("hasNextPage"))
     failing_checks: list[str] = []
     pending_checks: list[str] = []
     for ctx in contexts:
@@ -280,16 +359,76 @@ def _summarize_gh_pr_node(node: dict[str, Any], repo_slug: str) -> dict[str, Any
         "mergedAt": node.get("mergedAt"),
         "closedAt": node.get("closedAt"),
         "unresolved_thread_count": len(unresolved),
+        "threads_has_next_page": threads_has_next,
+        "checks_rollup_state": rollup_state,
+        "contexts_has_next_page": contexts_has_next,
         "failing_checks": failing_checks,
         "pending_checks": pending_checks,
     }
 
 
+def fetch_exact_pr(repo_slug: str, pr_number: int) -> tuple[dict[str, Any] | None, str]:
+    """Fetch one exact PR by owner/repo and number via GraphQL (T3, T4)."""
+    if not shutil.which("gh"):
+        return None, "gh CLI not found on PATH"
+    owner, _, repo = repo_slug.partition("/")
+    if not owner or not repo:
+        return None, f"invalid repo slug: {repo_slug}"
+    rc, out, err = run_cmd(
+        [
+            "gh",
+            "api",
+            "graphql",
+            "-f",
+            f"query={GH_SINGLE_PR_QUERY}",
+            "-F",
+            f"owner={owner}",
+            "-F",
+            f"repo={repo}",
+            "-F",
+            f"number={pr_number}",
+        ],
+        timeout=20,
+    )
+    if rc != 0:
+        return None, redact((err or out).strip()[:250])
+    try:
+        data = json.loads(out)
+        node = ((data.get("data") or {}).get("repository") or {}).get("pullRequest")
+        if not isinstance(node, dict):
+            return None, f"PR {repo_slug}#{pr_number} not found"
+        return _summarize_gh_pr_node(node, repo_slug), ""
+    except ValueError as exc:
+        return None, str(exc)
+
+
+def fetch_exact_pr_readiness(
+    repo_slug: str,
+    pr_number: int,
+    *,
+    git_info: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Live-fetch one exact PR and evaluate merge readiness right before approval (T3)."""
+    pr, err = fetch_exact_pr(repo_slug, pr_number)
+    if pr is None:
+        return {
+            "ready": False,
+            "reasons": [f"Live PR verification failed for {repo_slug}#{pr_number}: {err}"],
+            "pr_ref": f"{repo_slug}#{pr_number}",
+            "repo": repo_slug,
+            "pr_number": pr_number,
+            "head_oid": "",
+        }
+    return check_pr_merge_readiness(pr, git_info=git_info)
+
+
 def collect_github_prs(
     repo_slugs: set[str],
     extra_pr_refs: set[str],
+    *,
+    max_pages_per_repo: int = 3,
 ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, Any]]:
-    """Batch-collect GitHub PR state via GraphQL (read-only)."""
+    """Batch-collect GitHub PR state via paginated GraphQL plus exact PR fetches (T4)."""
     mined_only_slugs: set[str] = set()
     all_slugs = set(repo_slugs)
     for ref in extra_pr_refs:
@@ -305,41 +444,100 @@ def collect_github_prs(
 
     prs_by_repo: dict[str, list[dict[str, Any]]] = {}
     errors: dict[str, str] = {}
+    truncated_repos: list[str] = []
     ignored_synthetic: list[str] = []
 
-    def fetch_repo(slug: str) -> tuple[str, list[dict[str, Any]] | None, str]:
+    def fetch_repo(slug: str) -> tuple[str, list[dict[str, Any]] | None, str, bool]:
         owner, _, repo = slug.partition("/")
         if not owner or not repo:
-            return slug, None, "invalid repo slug"
-        rc, out, err = run_cmd(
-            ["gh", "api", "graphql", "-f", f"query={GH_REPO_PRS_QUERY}", "-F", f"owner={owner}", "-F", f"repo={repo}"],
-            timeout=25,
-        )
-        if rc != 0:
-            return slug, None, redact((err or out).strip()[:250])
-        try:
-            data = json.loads(out)
-            nodes = (((data.get("data") or {}).get("repository") or {}).get("pullRequests") or {}).get("nodes") or []
-            return slug, [_summarize_gh_pr_node(n, slug) for n in nodes if isinstance(n, dict)], ""
-        except ValueError as exc:
-            return slug, None, str(exc)
+            return slug, None, "invalid repo slug", False
+        items: list[dict[str, Any]] = []
+        seen_nums: set[int] = set()
+        cursor: str | None = None
+        truncated = False
+        for page_idx in range(max_pages_per_repo):
+            cmd = [
+                "gh",
+                "api",
+                "graphql",
+                "-f",
+                f"query={GH_REPO_PRS_QUERY}",
+                "-F",
+                f"owner={owner}",
+                "-F",
+                f"repo={repo}",
+            ]
+            if cursor:
+                cmd.extend(["-F", f"after={cursor}"])
+            rc, out, err = run_cmd(cmd, timeout=25)
+            if rc != 0:
+                return slug, None, redact((err or out).strip()[:250]), False
+            try:
+                data = json.loads(out)
+                repo_obj = (data.get("data") or {}).get("repository") or {}
+                conn = repo_obj.get("openPrs") or {}
+                nodes = conn.get("nodes") or []
+                for n in nodes:
+                    if isinstance(n, dict) and n.get("number") not in seen_nums:
+                        seen_nums.add(n["number"])
+                        items.append(_summarize_gh_pr_node(n, slug))
+                if page_idx == 0:
+                    for cn in ((repo_obj.get("closedPrs") or {}).get("nodes") or []):
+                        if isinstance(cn, dict) and cn.get("number") not in seen_nums:
+                            seen_nums.add(cn["number"])
+                            items.append(_summarize_gh_pr_node(cn, slug))
+                pinfo = conn.get("pageInfo") or {}
+                if pinfo.get("hasNextPage") and pinfo.get("endCursor"):
+                    cursor = str(pinfo["endCursor"])
+                    continue
+                cursor = None
+                break
+            except ValueError as exc:
+                return slug, None, str(exc), False
+        else:
+            truncated = True
+        if cursor is not None:
+            truncated = True
+        return slug, items, "", truncated
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
-        for slug, items, err in ex.map(fetch_repo, sorted(all_slugs)):
+        for slug, items, err, truncated in ex.map(fetch_repo, sorted(all_slugs)):
             if items is not None:
                 prs_by_repo[slug] = items
+                if truncated:
+                    truncated_repos.append(slug)
             elif slug in mined_only_slugs and "Could not resolve to a Repository" in err:
                 # Synthetic/example URL mined from transcript text — do not poison real probe health.
                 ignored_synthetic.append(slug)
             else:
                 errors[slug] = err
 
-    probe = {
-        "status": "ok" if not errors else ("degraded" if prs_by_repo else "error"),
+    # Exact-PR fallback for any explicitly referenced PR that fell outside paginated repo pages (T4)
+    seen_refs = {f"{slug}#{pr['number']}" for slug, plist in prs_by_repo.items() for pr in plist}
+    for ref in sorted(extra_pr_refs):
+        if ref in seen_refs:
+            continue
+        slug, _, num_s = ref.partition("#")
+        if slug in errors or slug in ignored_synthetic or not num_s.isdigit():
+            continue
+        pr, err = fetch_exact_pr(slug, int(num_s))
+        if pr is not None:
+            prs_by_repo.setdefault(slug, []).append(pr)
+        elif slug not in mined_only_slugs:
+            errors[ref] = err
+
+    status = "ok"
+    if errors or truncated_repos:
+        status = "degraded" if prs_by_repo else "error"
+    probe: dict[str, Any] = {
+        "status": status,
         "repos_queried": len(all_slugs) - len(ignored_synthetic),
         "repos_ok": len(prs_by_repo),
+        "repos_succeeded": sorted(prs_by_repo.keys()),
         "errors": errors,
     }
+    if truncated_repos:
+        probe["truncated_repos"] = sorted(truncated_repos)
     if ignored_synthetic:
         probe["ignored_synthetic_slugs"] = sorted(ignored_synthetic)
     return prs_by_repo, probe
@@ -354,7 +552,9 @@ def collect_brot_db(brot_db_path: Path | None = None) -> tuple[list[dict[str, An
     if not brot_db_path.is_file():
         return [], {"status": "absent", "path": str(brot_db_path)}
     try:
-        con = sqlite3.connect(f"file:{brot_db_path}?mode=ro", uri=True)
+        # CR15: Encode filesystem path as file:// URI before appending ?mode=ro
+        db_uri = f"{brot_db_path.resolve().as_uri()}?mode=ro"
+        con = sqlite3.connect(db_uri, uri=True)
         con.row_factory = sqlite3.Row
         cols = {r[1] for r in con.execute("PRAGMA table_info(objects)").fetchall()}
         if "locator_key" not in cols:
@@ -393,11 +593,20 @@ def check_pr_merge_readiness(
     *,
     git_info: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Mechanical PR merge readiness check for O2 (--allow-merge)."""
+    """Mechanical PR merge readiness check for O2 (--allow-merge), fail-closed on pagination/git errors (T3, T4, T12)."""
     if not pr:
-        return {"ready": False, "reasons": ["No matching open PR found via GitHub probe"]}
+        return {
+            "ready": False,
+            "reasons": ["No matching open PR found via GitHub probe"],
+            "pr_ref": "",
+            "repo": "",
+            "pr_number": None,
+            "head_oid": "",
+        }
     reasons: list[str] = []
-    ref = f"{pr.get('repo', '')}#{pr.get('number', '?')}"
+    repo = str(pr.get("repo") or "")
+    pr_num = pr.get("number")
+    ref = f"{repo}#{pr_num if pr_num is not None else '?'}"
     if str(pr.get("state") or "").upper() != "OPEN":
         reasons.append(f"{ref} is not OPEN (state={pr.get('state')})")
     if pr.get("isDraft"):
@@ -408,9 +617,16 @@ def check_pr_merge_readiness(
         reasons.append(f"{ref} has merge conflicts")
     elif mergeable != "MERGEABLE":
         reasons.append(f"{ref} mergeability is {mergeable or 'UNKNOWN'}")
+    if pr.get("threads_has_next_page"):
+        reasons.append(f"{ref} has >100 review threads (incomplete pagination — refusing blind merge)")
     unres = int(pr.get("unresolved_thread_count") or 0)
     if unres > 0:
         reasons.append(f"{ref} has {unres} unresolved review thread(s)")
+    if pr.get("contexts_has_next_page"):
+        reasons.append(f"{ref} has >100 status check contexts (incomplete pagination — refusing blind merge)")
+    rollup_state = str(pr.get("checks_rollup_state") or "").upper()
+    if rollup_state and rollup_state not in ("SUCCESS", "NEUTRAL", "SKIPPED"):
+        reasons.append(f"{ref} overall check rollup state is {rollup_state}")
     failing = pr.get("failing_checks") or []
     pending = pr.get("pending_checks") or []
     if failing:
@@ -418,13 +634,22 @@ def check_pr_merge_readiness(
     if pending:
         reasons.append(f"{ref} has pending check(s): {', '.join(pending[:4])}")
     if git_info and git_info.get("is_git"):
-        if git_info.get("dirty_count", 0) > 0:
+        if git_info.get("status_ok") is False or git_info.get("git_errors"):
+            reasons.append(f"Git verification failed for checkout ({'; '.join(git_info.get('git_errors') or ['git status failed'])})")
+        elif git_info.get("dirty_count", 0) > 0:
             reasons.append(f"Working tree has {git_info['dirty_count']} uncommitted file(s)")
         head = git_info.get("head_oid") or ""
         pr_head = pr.get("headRefOid") or ""
         if head and pr_head and head != pr_head:
             reasons.append(f"Local HEAD ({head[:7]}) differs from PR head ({pr_head[:7]})")
-    return {"ready": len(reasons) == 0, "reasons": reasons, "pr_ref": ref}
+    return {
+        "ready": len(reasons) == 0,
+        "reasons": reasons,
+        "pr_ref": ref,
+        "repo": repo,
+        "pr_number": int(pr_num) if isinstance(pr_num, int) else None,
+        "head_oid": str(pr.get("headRefOid") or ""),
+    }
 
 
 def match_brot_objects_for_window(
@@ -490,6 +715,9 @@ def evaluate_window_done(
     pane_state: str = "idle_candidate",
     stop_mode: str = "work_completed",
     has_active_child: bool = False,
+    active_process_reason: str = "",
+    process_probe_ok: bool = True,
+    program_status_probe_ok: bool = True,
     program_state: str = "",
     transcript_summary: dict[str, Any] | None = None,
     git_infos: list[dict[str, Any]] | None = None,
@@ -555,6 +783,28 @@ def evaluate_window_done(
             "blocking_reasons": [f"⚠ Rex probe degraded: {rex_probe.get('error', 'unknown error')}"],
             "done_markdown": "",
         }
+    if not process_probe_ok:
+        return {
+            "done": False,
+            "status": "DEGRADED",
+            "why_done": "",
+            "evidence": [],
+            "blocking_reasons": [
+                f"⚠ Process probe degraded ({active_process_reason or 'process RPC/ps failed'}) — cannot verify idle state (O5)"
+            ],
+            "done_markdown": "",
+        }
+    if not program_status_probe_ok:
+        return {
+            "done": False,
+            "status": "DEGRADED",
+            "why_done": "",
+            "evidence": [],
+            "blocking_reasons": [
+                "⚠ Rex program_status probe failed — cannot verify pane status (O5)"
+            ],
+            "done_markdown": "",
+        }
     if ts.get("unreadable"):
         return {
             "done": False,
@@ -578,7 +828,7 @@ def evaluate_window_done(
         }
     age_s = ts.get("age_seconds")
     # Guard against stale TUI heartbeats (inspired by session-sweep G3):
-    # only treat program_status=="working" as active when no transcript proves >120s quiet.
+    # only treat program_status=="working" as active when no transcript proves >=120s quiet.
     working_status_live = (program_state or "").lower() == "working" and not (
         isinstance(age_s, (int, float)) and age_s >= 120.0
     )
@@ -589,7 +839,7 @@ def evaluate_window_done(
         if working_status_live:
             reasons.append("Rex program_status reports working")
         if has_active_child:
-            reasons.append("Active foreground/child process still running")
+            reasons.append(active_process_reason or "Active foreground/child process still running")
         return {
             "done": False,
             "status": "INCOMPLETE",
@@ -599,7 +849,34 @@ def evaluate_window_done(
             "done_markdown": "",
         }
 
-    if isinstance(age_s, (int, float)) and age_s < min_idle_seconds:
+    # T9: Open agent panes MUST have a readable bound transcript with numeric age_seconds!
+    # Missing/unmatched transcript or absent/degraded session-inventory fails closed as DEGRADED.
+    if pane_state != "exited":
+        inv_status = (probes.get("inventory") or {}).get("status")
+        if not ts.get("present") or not isinstance(age_s, (int, float)):
+            inv_note = f" (inventory probe: {inv_status})" if inv_status else ""
+            return {
+                "done": False,
+                "status": "DEGRADED",
+                "why_done": "",
+                "evidence": [],
+                "blocking_reasons": [
+                    f"⚠ No readable bound transcript with valid age for open pane{inv_note} — cannot prove {min_idle_seconds:.0f}s quiet (O5)"
+                ],
+                "done_markdown": "",
+            }
+        if age_s < min_idle_seconds:
+            return {
+                "done": False,
+                "status": "INCOMPLETE",
+                "why_done": "",
+                "evidence": [],
+                "blocking_reasons": [
+                    f"Transcript updated {age_s:.0f}s ago (< {min_idle_seconds:.0f}s quiet threshold)"
+                ],
+                "done_markdown": "",
+            }
+    elif isinstance(age_s, (int, float)) and age_s < min_idle_seconds:
         return {
             "done": False,
             "status": "INCOMPLETE",
@@ -611,7 +888,7 @@ def evaluate_window_done(
             "done_markdown": "",
         }
 
-    # 5. --stop-on-idle mode: idle + no active process + healthy probes is enough.
+    # 5. --stop-on-idle mode: idle + no active process + verified quiet transcript is enough.
     if stop_mode == "stop_on_idle":
         ev = [
             f"Pane state verified `{pane_state}` with no active child processes or modals",
@@ -634,26 +911,48 @@ def evaluate_window_done(
     blocking: list[str] = []
     evidence: list[str] = []
 
+    # T13: Degraded brot.db probe fails closed (distinct from absent or intentional --no-brot skipped).
+    brot_probe = probes.get("brot") or {}
+    if brot_probe.get("status") in ("degraded", "error"):
+        return {
+            "done": False,
+            "status": "DEGRADED",
+            "why_done": "",
+            "evidence": [],
+            "blocking_reasons": [
+                f"⚠ brot.db probe degraded ({brot_probe.get('reason') or 'read error'}) — cannot verify cleanup records (O5)"
+            ],
+            "done_markdown": "",
+        }
+
     gh_probe = probes.get("github") or {}
     gh_degraded = gh_probe.get("status") in ("degraded", "error")
     gh_errors = gh_probe.get("errors") or {}
+    gh_truncated = set(gh_probe.get("truncated_repos") or [])
+    gh_succeeded = set(gh_probe.get("repos_succeeded") or [])
 
-    # Check GitHub probe degradation on any feature branch / worktree / mined PR.
+    # Check GitHub probe degradation/truncation on any feature branch / worktree / mined PR (T4, CR17, O5).
     has_feature_work = any(
         gi.get("is_git") and (gi.get("is_worktree") or gi.get("branch") not in ("", "main", "master", "HEAD"))
         for gi in git_infos
     )
     if gh_degraded and (has_feature_work or related_prs):
-        # Verify whether a touched repo errored
         slugs = {gi.get("github_slug", "") for gi in git_infos if gi.get("github_slug")}
-        if not slugs or any(s in gh_errors for s in slugs) or gh_probe.get("status") == "error":
+        # CR17: Global failure (e.g. gh missing, reason set, or target slug not confirmed in repos_succeeded)
+        # MUST fail closed as DEGRADED; an unrelated repo error does NOT block a confirmed-succeeded slug.
+        global_failure = bool(gh_probe.get("reason")) or gh_probe.get("status") == "error"
+        slug_unverified = bool(slugs) and any(
+            (s in gh_errors) or (s in gh_truncated) or (gh_succeeded and s not in gh_succeeded)
+            for s in slugs
+        )
+        if global_failure or not slugs or slug_unverified:
             return {
                 "done": False,
                 "status": "DEGRADED",
                 "why_done": "",
                 "evidence": [],
                 "blocking_reasons": [
-                    f"⚠ GitHub PR probe degraded ({gh_probe.get('reason') or gh_errors}) — cannot verify PR merge state (O5)"
+                    f"⚠ GitHub PR probe degraded/truncated ({gh_probe.get('reason') or gh_errors or sorted(gh_truncated)}) — cannot verify PR merge state (O5)"
                 ],
                 "done_markdown": "",
             }
@@ -677,16 +976,39 @@ def evaluate_window_done(
         ref = f"{pr.get('repo', '')}#{pr.get('number', '?')}"
         evidence.append(f"PR {ref} is CLOSED")
 
-    # Check git worktrees, dirty state, and unpushed commits
+    # Check git worktrees, dirty state, unpushed commits, and T12 git probe health!
     merged_branches = {p.get("headRefName") for p in merged_prs if p.get("headRefName")}
     for gi in git_infos:
         if not gi.get("exists"):
             evidence.append(f"Previous worktree/directory removed from disk: {gi.get('path')}")
             continue
+        if gi.get("git_probe_failed"):
+            return {
+                "done": False,
+                "status": "DEGRADED",
+                "why_done": "",
+                "evidence": [],
+                "blocking_reasons": [
+                    f"⚠ Git probe failed in {gi.get('path')}: {'; '.join(gi.get('git_errors') or ['git rev-parse failed'])} (O5)"
+                ],
+                "done_markdown": "",
+            }
         if not gi.get("is_git"):
             continue
         top = gi.get("toplevel") or gi.get("path")
         br = gi.get("branch") or ""
+        # T12: Failed required git checks fail closed as DEGRADED!
+        if gi.get("status_ok") is False or gi.get("ahead_ok") is False or gi.get("merge_base_ok") is False or gi.get("git_errors"):
+            return {
+                "done": False,
+                "status": "DEGRADED",
+                "why_done": "",
+                "evidence": [],
+                "blocking_reasons": [
+                    f"⚠ Git verification failed in {top}: {'; '.join(gi.get('git_errors') or ['required git check failed'])} (O5)"
+                ],
+                "done_markdown": "",
+            }
         if gi.get("is_worktree"):
             if os.path.realpath(top) in shared_wt:
                 evidence.append(f"Worktree {top} is shared with another window (preserved)")
@@ -711,7 +1033,7 @@ def evaluate_window_done(
     if matched_brot:
         ids = ", ".join(str(b["id"]) for b in matched_brot[:5])
         blocking.append(f"{len(matched_brot)} active brot.db object(s) not yet cleaned ({ids})")
-    elif (probes.get("brot") or {}).get("status") == "ok":
+    elif brot_probe.get("status") == "ok":
         evidence.append("brot.db: 0 active uncleaned objects for this window")
 
     if blocking:

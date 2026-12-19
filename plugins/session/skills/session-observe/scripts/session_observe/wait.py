@@ -1,6 +1,7 @@
 """Bounded event-driven wait (kqueue on macOS/BSD, stat-poll fallback elsewhere) for quiet periods (O6)."""
 from __future__ import annotations
 
+import math
 import os
 import select
 import time
@@ -13,7 +14,10 @@ def wait_for_transcript_activity(
     *,
     timeout_seconds: float = 60.0,
 ) -> dict[str, Any]:
-    """Wait boundedly until any watched transcript file changes or timeout elapses."""
+    """Wait boundedly until any watched transcript file changes or timeout elapses (CR31, CR32)."""
+    if not math.isfinite(timeout_seconds) or timeout_seconds < 0:
+        raise ValueError(f"timeout_seconds must be finite and >= 0 (got {timeout_seconds!r})")
+
     existing = [Path(p) for p in dict.fromkeys(transcript_paths) if p and os.path.isfile(p)]
     start = time.monotonic()
     if not existing:
@@ -30,6 +34,7 @@ def wait_for_transcript_activity(
         }
 
     # Prefer kernel kqueue VNODE watch on macOS/BSD (zero CPU spin).
+    # CR32: Only use kqueue if EVERY existing transcript opened cleanly; otherwise fall back to full-set stat_poll!
     if hasattr(select, "kqueue") and hasattr(os, "O_EVTONLY"):
         kq = select.kqueue()
         fds: dict[int, Path] = {}
@@ -41,12 +46,14 @@ def wait_for_transcript_activity(
             | select.KQ_NOTE_DELETE
             | select.KQ_NOTE_ATTRIB
         )
+        all_registered = True
         try:
             for p in existing:
                 try:
                     fd = os.open(str(p), os.O_EVTONLY)
                 except OSError:
-                    continue
+                    all_registered = False
+                    break
                 fds[fd] = p
                 events.append(
                     select.kevent(
@@ -56,8 +63,8 @@ def wait_for_transcript_activity(
                         fflags=vflags,
                     )
                 )
-            if events:
-                fired = kq.control(events, len(events), max(0.0, timeout_seconds))
+            if all_registered and events:
+                fired = kq.control(events, len(events), timeout_seconds)
                 changed = [str(fds[ev.ident]) for ev in fired if ev.ident in fds]
                 return {
                     "ok": True,

@@ -20,6 +20,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from session_observe.approve import execute_verified_approval  # noqa: E402
+from session_observe.cli import StateCorruptError, _load_state, _save_state, main as cli_main  # noqa: E402
 from session_observe.done import (  # noqa: E402
     check_pr_merge_readiness,
     collect_brot_db,
@@ -33,15 +34,26 @@ from session_observe.prompts import (  # noqa: E402
     classify_capture,
     evaluate_approval_policy,
     is_narrow_bookkeeping_tool,
+    parse_gh_pr_merge_command,
     parse_menu_options,
 )
 from session_observe.rex_io import (  # noqa: E402
+    GIT_ENV_ISOLATE_KEYS,
     check_observer_cwd_hazard,
+    detect_active_work_process,
     detect_tool_name,
     parse_process_rpc,
     redact,
 )
 from session_observe.wait import wait_for_transcript_activity  # noqa: E402
+
+
+def _git_clean_env() -> dict[str, str]:
+    """Isolate fixture git commands from inherited GIT_DIR and personal global config/signing (CR34, CR35)."""
+    env = {k: v for k, v in os.environ.items() if k not in GIT_ENV_ISOLATE_KEYS}
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
+    return env
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -50,6 +62,7 @@ def _git(cwd: Path, *args: str) -> str:
         check=True,
         capture_output=True,
         text=True,
+        env=_git_clean_env(),
     )
     return proc.stdout.strip()
 
@@ -312,15 +325,17 @@ def test_pr_merge_held_by_default_and_gated_by_readiness_when_allowed() -> None:
     assert bad_ready["ready"] is False
     assert evaluate_approval_policy(cl, allow_merge=True, pr_merge_readiness=bad_ready)["decision"] == "HOLD"
 
-    # --allow-merge with verified green readiness: approved with Option 1
+    # --allow-merge with verified green readiness (matching PR #42 & head abc1234): approved with Option 1
     good_ready = check_pr_merge_readiness(
         {
             "repo": "acme/demo",
             "number": 42,
             "state": "OPEN",
             "isDraft": False,
+            "headRefOid": "abc1234deadbeef0000000000000000000000000",
             "mergeable": "MERGEABLE",
             "unresolved_thread_count": 0,
+            "checks_rollup_state": "SUCCESS",
             "failing_checks": [],
             "pending_checks": [],
         }
@@ -651,15 +666,400 @@ def test_parse_transcript_summary_and_wait_detects_write(tmp_path: Path) -> None
     assert summary["unreadable"] is False
     assert summary["mined_prs"] == ["smorinlabs/demo#7"]
 
-    def _append_soon() -> None:
-        time.sleep(0.15)
-        with tp.open("a", encoding="utf-8") as fh:
-            fh.write('{"role":"user","text":"continue"}\n')
+    # CR36: Bounded repeated writes until waiter finishes (zero sleep-race flakiness)
+    stop_evt = threading.Event()
 
-    t = threading.Thread(target=_append_soon, daemon=True)
+    def _writer() -> None:
+        for _ in range(40):
+            if stop_evt.wait(0.03):
+                return
+            with tp.open("a", encoding="utf-8") as fh:
+                fh.write('{"role":"user","text":"continue"}\n')
+
+    t = threading.Thread(target=_writer, daemon=True)
     t.start()
-    w = wait_for_transcript_activity([str(tp)], timeout_seconds=3.0)
-    t.join(timeout=2.0)
+    try:
+        w = wait_for_transcript_activity([str(tp)], timeout_seconds=3.0)
+    finally:
+        stop_evt.set()
+        t.join(timeout=2.0)
     assert w["ok"] is True
     assert w["triggered"] is True
     assert str(tp) in w["changed_paths"]
+
+
+# ---------------------------------------------------------------------------
+# 7. Hardening regressions (PR #145 review fixes T1-T15, CR1-CR36)
+# ---------------------------------------------------------------------------
+
+
+def test_t1_cr2_replacement_prompt_during_cursor_move_aborts_before_enter() -> None:
+    cl = classify_capture(BOOKKEEPING_TOOL_PROMPT)
+    # Prompt mutates into a completely different destructive command with cursor on option 2!
+    replacement = """\
+Requesting permission for:
+   rm -rf /important
+
+Run this command?
+  1. Yes, run command
+> 2. Yes, and always allow in this conversation for commands that start with 'rm'
+  3. No, cancel
+"""
+    captures = [BOOKKEEPING_TOOL_PROMPT, replacement]
+    sent: list[str] = []
+    res = execute_verified_approval(
+        session_id="session:1",
+        session_label="demo",
+        window_id="window:2",
+        window_label="worker",
+        block_id="block:worker",
+        expected_fingerprint=cl["fingerprint"],
+        option_mode="hybrid",
+        capture_fn=lambda sid, bid: (True, captures.pop(0), ""),
+        send_key_fn=lambda sid, bid, k: (sent.append(k) or True, ""),
+        sleep_fn=lambda _: None,
+        caller_identity={"excluded_blocks": ["block:self"]},
+    )
+    assert res["ok"] is False
+    assert res["status"] == "DRIFTED"
+    assert sent == ["down"]  # Enter NEVER sent!
+
+
+def test_cr1_empty_expected_fingerprint_rejected() -> None:
+    res = execute_verified_approval(
+        session_id="session:1",
+        session_label="demo",
+        window_id="window:2",
+        window_label="worker",
+        block_id="block:worker",
+        expected_fingerprint="",
+        capture_fn=lambda sid, bid: (True, SHELL_CMD_PROMPT, ""),
+        send_key_fn=lambda sid, bid, k: (True, ""),
+        sleep_fn=lambda _: None,
+        caller_identity={"excluded_blocks": ["block:self"]},
+    )
+    assert res["ok"] is False
+    assert res["status"] == "MISSING_FINGERPRINT"
+    assert res["keys_sent"] == []
+
+
+def test_cr22_same_subject_still_blocked_not_reported_verified_cleared() -> None:
+    cl = classify_capture(SHELL_CMD_PROMPT)
+    redrawn_same = SHELL_CMD_PROMPT.replace("4. No, tell the model what to do instead", "4. No, cancel now")
+    captures = [SHELL_CMD_PROMPT, redrawn_same]
+    res = execute_verified_approval(
+        session_id="session:1",
+        session_label="demo",
+        window_id="window:2",
+        window_label="worker",
+        block_id="block:worker",
+        expected_fingerprint=cl["fingerprint"],
+        option_mode="hybrid",
+        capture_fn=lambda sid, bid: (True, captures.pop(0), ""),
+        send_key_fn=lambda sid, bid, k: (True, ""),
+        sleep_fn=lambda _: None,
+        caller_identity={"excluded_blocks": ["block:self"]},
+    )
+    assert res["ok"] is True
+    assert res["verified_cleared"] is False
+    assert res["after_still_blocked"] is True
+
+
+def test_t2_cr28_long_command_past_400_chars_still_checked_and_fingerprinted() -> None:
+    padding = "echo " + ("a" * 450)
+    cmd1 = f"Requesting permission for:\n   {padding} && rm -rf ./danger\n\nRun this command?\n> 1. Yes, run command\n  2. No, cancel\n"
+    cmd2 = f"Requesting permission for:\n   {padding} && echo ok\n\nRun this command?\n> 1. Yes, run command\n  2. No, cancel\n"
+    cl1 = classify_capture(cmd1)
+    cl2 = classify_capture(cmd2)
+    assert cl1["fingerprint"] != cl2["fingerprint"]
+    assert evaluate_approval_policy(cl1)["decision"] == "HOLD"
+    assert evaluate_approval_policy(cl2)["decision"] == "APPROVE"
+
+
+def test_cr19_fingerprint_changes_when_redacted_secret_changes() -> None:
+    p1 = "Requesting permission for:\n   curl -H 'Authorization: Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaa' https://example.com\n\nRun this command?\n> 1. Yes, run command\n  2. No, cancel\n"
+    p2 = "Requesting permission for:\n   curl -H 'Authorization: Bearer bbbbbbbbbbbbbbbbbbbbbbbbbbbb' https://example.com\n\nRun this command?\n> 1. Yes, run command\n  2. No, cancel\n"
+    cl1 = classify_capture(p1)
+    cl2 = classify_capture(p2)
+    assert "[REDACTED]" in cl1["subject"]
+    assert cl1["subject"] == cl2["subject"]  # display redacted identically
+    assert cl1["fingerprint"] != cl2["fingerprint"]  # identity differs!
+
+
+def test_t3_t5_t6_merge_target_mismatch_recommended_merge_and_forced_opt1() -> None:
+    # T3: PR number / head mismatch held
+    cl_merge = classify_capture(PR_MERGE_PROMPT)
+    wrong_pr = check_pr_merge_readiness(
+        {
+            "repo": "acme/demo",
+            "number": 99,
+            "state": "OPEN",
+            "isDraft": False,
+            "headRefOid": "abc1234deadbeef",
+            "mergeable": "MERGEABLE",
+            "unresolved_thread_count": 0,
+            "checks_rollup_state": "SUCCESS",
+        }
+    )
+    assert evaluate_approval_policy(cl_merge, allow_merge=True, pr_merge_readiness=wrong_pr)["decision"] == "HOLD"
+
+    # T6: Even under --option-mode option2, approved gh pr merge is forced to Option 1!
+    right_pr = check_pr_merge_readiness(
+        {
+            "repo": "acme/demo",
+            "number": 42,
+            "state": "OPEN",
+            "isDraft": False,
+            "headRefOid": "abc1234deadbeef",
+            "mergeable": "MERGEABLE",
+            "unresolved_thread_count": 0,
+            "checks_rollup_state": "SUCCESS",
+        }
+    )
+    pol_opt2 = evaluate_approval_policy(cl_merge, option_mode="option2", allow_merge=True, pr_merge_readiness=right_pr)
+    assert pol_opt2["decision"] == "APPROVE"
+    assert pol_opt2["target_option"] == 1
+
+    # T3: approve re-verifies PR readiness live via verify_merge_fn instead of trusting stale scan JSON
+    called_live = []
+    res_stale = execute_verified_approval(
+        session_id="session:1",
+        session_label="demo",
+        window_id="window:2",
+        window_label="worker",
+        block_id="block:worker",
+        expected_fingerprint=cl_merge["fingerprint"],
+        allow_merge=True,
+        pr_merge_readiness=right_pr,
+        verify_merge_fn=lambda txt, **kw: (called_live.append(txt) or {"ready": False, "reasons": ["CI now pending"]}),
+        capture_fn=lambda sid, bid: (True, PR_MERGE_PROMPT, ""),
+        send_key_fn=lambda sid, bid, k: (True, ""),
+        sleep_fn=lambda _: None,
+        caller_identity={"excluded_blocks": ["block:self"]},
+    )
+    assert len(called_live) == 1
+    assert res_stale["ok"] is False
+    assert res_stale["status"] == "POLICY_HELD"
+
+    # T5: Recommended option naming gh pr create is held unless --allow-merge!
+    rec_pr_prompt = """\
+What should we do next?
+> 1. Create a PR with gh pr create (Recommended)
+  2. Stop here
+"""
+    cl_rec = classify_capture(rec_pr_prompt)
+    assert evaluate_approval_policy(cl_rec, allow_merge=False)["decision"] == "HOLD"
+    assert evaluate_approval_policy(cl_rec, allow_merge=True)["decision"] == "APPROVE"
+
+    # CR27: "Not recommended" must NOT match recommended tag!
+    not_rec = """\
+Pick deployment path:
+> 1. Force deploy (Not recommended)
+  2. Standard deploy
+"""
+    cl_not_rec = classify_capture(not_rec)
+    assert cl_not_rec["state"] == "blocked_question_open"
+    assert evaluate_approval_policy(cl_not_rec)["decision"] == "HOLD"
+
+    # parse_gh_pr_merge_command sanity
+    p = parse_gh_pr_merge_command("gh pr merge 42 -R acme/demo --merge --match-head-commit abc1234")
+    assert p == {"has_merge": True, "pr_number": 42, "repo_slug": "acme/demo", "match_head_commit": "abc1234"}
+
+
+def test_t7_cr20_exact_bookkeeping_tool_matching() -> None:
+    unlisted = """\
+Requesting permission for:
+   tool:reschedule_deployment
+
+Grant requested permission?
+> 1. Yes, grant permission
+  2. Yes, and always grant permission for 'tool:reschedule_deployment' in this conversation
+  3. No, deny
+"""
+    cl = classify_capture(unlisted)
+    assert is_narrow_bookkeeping_tool(cl["subject"], cl["options"]) is False
+    pol = evaluate_approval_policy(cl, option_mode="hybrid")
+    assert pol["decision"] == "APPROVE"
+    assert pol["target_option"] == 1
+
+
+def test_t4_cr12_pagination_and_rollup_state_fail_closed() -> None:
+    # Unpaginated threads -> not ready
+    r_threads = check_pr_merge_readiness(
+        {
+            "repo": "acme/demo",
+            "number": 1,
+            "state": "OPEN",
+            "isDraft": False,
+            "mergeable": "MERGEABLE",
+            "unresolved_thread_count": 0,
+            "threads_has_next_page": True,
+        }
+    )
+    assert r_threads["ready"] is False
+    # Overall rollup PENDING despite empty first-page failing/pending -> not ready
+    r_rollup = check_pr_merge_readiness(
+        {
+            "repo": "acme/demo",
+            "number": 1,
+            "state": "OPEN",
+            "isDraft": False,
+            "mergeable": "MERGEABLE",
+            "unresolved_thread_count": 0,
+            "checks_rollup_state": "PENDING",
+            "failing_checks": [],
+            "pending_checks": [],
+        }
+    )
+    assert r_rollup["ready"] is False
+
+
+def test_t9_t10_t11_t12_t13_cr5_cr13_cr15_cr17_done_gate_accuracy(tmp_path: Path) -> None:
+    # T11 / CR29: classify_capture -> evaluate_window_done clears stale program_status=="working" when quiet >= 120s!
+    idle_text = "All finished.\n>\n? for shortcuts\n"
+    cl_stale = classify_capture(idle_text, program_state="working", tool_name="agy", has_active_child=False)
+    assert cl_stale["state"] == "idle_candidate"
+    res_cleared = evaluate_window_done(
+        session_label="demo",
+        window_label="tab",
+        pane_state=cl_stale["state"],
+        program_state="working",
+        transcript_summary={"present": True, "age_seconds": 200.0, "mtime": "2026-12-19T12:00:00Z", "unreadable": False},
+        probes={"rex": {"status": "ok"}, "github": {"status": "ok"}, "brot": {"status": "absent"}},
+    )
+    assert res_cleared["done"] is True
+
+    # T9 / CR16: Missing transcript on open idle pane -> DEGRADED in both work_completed and stop_on_idle!
+    for smode in ("work_completed", "stop_on_idle"):
+        res_no_ts = evaluate_window_done(
+            session_label="demo",
+            window_label="tab",
+            pane_state="idle_candidate",
+            stop_mode=smode,
+            transcript_summary={"present": False, "unreadable": False},
+            probes={"rex": {"status": "ok"}, "inventory": {"status": "absent"}},
+        )
+        assert res_no_ts["done"] is False
+        assert res_no_ts["status"] == "DEGRADED"
+
+    # T10: Active non-helper child process and failed process probe
+    act_fg = detect_active_work_process({"tool": "pytest", "fg_pid": 999}, {}, process_probe_ok=True, ps_ok=True)
+    assert act_fg["active"] is True
+    act_mcp_only = detect_active_work_process(
+        {"tool": "agy", "fg_pid": 100},
+        {100: [{"pid": 101, "ppid": 100, "stat": "S+", "cmd": "/opt/homebrew/bin/peekaboo mcp"}]},
+        process_probe_ok=True,
+        ps_ok=True,
+    )
+    assert act_mcp_only["active"] is False
+    act_child = detect_active_work_process(
+        {"tool": "agy", "fg_pid": 100},
+        {100: [{"pid": 102, "ppid": 100, "stat": "S+", "cmd": "cargo test --workspace"}]},
+        process_probe_ok=True,
+        ps_ok=True,
+    )
+    assert act_child["active"] is True
+    act_fail = detect_active_work_process({"tool": "agy", "fg_pid": 100}, None, process_probe_ok=False, ps_ok=True)
+    assert act_fail["probe_ok"] is False
+
+    # CR5: Failed program_status probe -> DEGRADED
+    res_ps = evaluate_window_done(
+        session_label="demo",
+        window_label="tab",
+        pane_state="idle_candidate",
+        program_status_probe_ok=False,
+        transcript_summary={"present": True, "age_seconds": 200.0, "unreadable": False},
+        probes={"rex": {"status": "ok"}},
+    )
+    assert res_ps["done"] is False
+    assert res_ps["status"] == "DEGRADED"
+
+    # T12 / CR13 / CR14: Real 40-char head_oid (not branch name!) and failed git status -> DEGRADED
+    _, main_repo, _ = _make_git_repo_with_worktree(tmp_path)
+    gi = inspect_git_dir(str(main_repo))
+    assert gi["branch"] == "main"
+    assert len(gi["head_oid"]) == 40
+    assert gi["head_oid"] != "main"
+    assert gi["status_ok"] is True
+
+    bad_gi = {**gi, "status_ok": False, "git_errors": ["git status failed"]}
+    res_bad_git = evaluate_window_done(
+        session_label="demo",
+        window_label="tab",
+        pane_state="idle_candidate",
+        transcript_summary={"present": True, "age_seconds": 200.0, "unreadable": False},
+        git_infos=[bad_gi],
+        probes={"rex": {"status": "ok"}, "github": {"status": "ok"}, "brot": {"status": "absent"}},
+    )
+    assert res_bad_git["done"] is False
+    assert res_bad_git["status"] == "DEGRADED"
+
+    # T13 / CR18: Degraded brot.db -> DEGRADED
+    res_brot_deg = evaluate_window_done(
+        session_label="demo",
+        window_label="tab",
+        pane_state="idle_candidate",
+        transcript_summary={"present": True, "age_seconds": 200.0, "unreadable": False},
+        probes={"rex": {"status": "ok"}, "github": {"status": "ok"}, "brot": {"status": "degraded", "reason": "locked"}},
+    )
+    assert res_brot_deg["done"] is False
+    assert res_brot_deg["status"] == "DEGRADED"
+
+    # CR17: Global gh missing (`status="degraded"`, `reason="gh CLI not found"`, `errors={}`) -> DEGRADED on feature branch
+    feat_gi = {**gi, "is_worktree": True, "branch": "feat/demo", "github_slug": "acme/demo"}
+    res_gh_global = evaluate_window_done(
+        session_label="demo",
+        window_label="tab",
+        pane_state="idle_candidate",
+        transcript_summary={"present": True, "age_seconds": 200.0, "unreadable": False},
+        git_infos=[feat_gi],
+        probes={"rex": {"status": "ok"}, "github": {"status": "degraded", "reason": "gh CLI not found", "errors": {}}, "brot": {"status": "absent"}},
+    )
+    assert res_gh_global["done"] is False
+    assert res_gh_global["status"] == "DEGRADED"
+
+    # CR15: SQLite path containing '#' works with encoded file:// URI
+    hash_dir = tmp_path / "archive#1"
+    hash_dir.mkdir()
+    db_hash = hash_dir / "brot.db"
+    con = sqlite3.connect(str(db_hash))
+    con.execute("CREATE TABLE objects (id TEXT, type TEXT, subtype TEXT, locator_key TEXT, status TEXT, orphaned INTEGER)")
+    con.commit()
+    con.close()
+    _, probe_hash = collect_brot_db(db_hash)
+    assert probe_hash["status"] == "ok"
+
+
+def test_cr3_cr21_cr23_cr31_t15_cli_and_utility_hardening(tmp_path: Path) -> None:
+    # CR3: Corrupt existing state file raises StateCorruptError instead of silently resetting!
+    bad_state = tmp_path / "corrupt.json"
+    bad_state.write_text("{not-json", encoding="utf-8")
+    with pytest.raises(StateCorruptError):
+        _load_state(bad_state, allow_create=True)
+    assert bad_state.read_text(encoding="utf-8") == "{not-json"  # untouched!
+
+    # CR23: Existing parent dir permissions are NOT changed by _save_state!
+    shared_dir = tmp_path / "shared"
+    shared_dir.mkdir(mode=0o755)
+    os.chmod(shared_dir, 0o755)
+    sf = shared_dir / "state.json"
+    _save_state(sf, {"targets": {}})
+    assert (shared_dir.stat().st_mode & 0o777) == 0o755
+    assert (sf.stat().st_mode & 0o777) == 0o600
+
+    # CR21: Parent directory named 'claude' does not override executable basename 'codex'!
+    assert detect_tool_name({"path": "/opt/claude-tools/bin/codex", "argv0": "codex"}) == "codex"
+
+    # CR31: Non-finite timeout rejected with ValueError / exit 2
+    with pytest.raises(ValueError):
+        wait_for_transcript_activity([], timeout_seconds=float("inf"))
+    p_inf = subprocess.run([sys.executable, str(CLI_BIN), "wait", "--timeout", "inf"], capture_output=True, text=True)
+    assert p_inf.returncode == 2
+    assert json.loads(p_inf.stdout)["error"]["code"] == "USAGE_ERROR"
+
+    # T15 / CR33: --idle-timeout alias accepted alongside --idle-timeout-minutes
+    p_help = subprocess.run([sys.executable, str(CLI_BIN), "scan", "--help"], capture_output=True, text=True)
+    assert p_help.returncode == 0
+    assert "--idle-timeout" in p_help.stdout
+    assert "--idle-timeout-minutes" in p_help.stdout
+

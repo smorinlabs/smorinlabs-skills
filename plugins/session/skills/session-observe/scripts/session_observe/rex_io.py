@@ -17,6 +17,11 @@ TOKEN_REDACT_RE = re.compile(
     r"(?i:api[_-]?key|token|secret|password)\s*[=:]\s*\S{8,})"
 )
 SHELL_NAMES = {"zsh", "-zsh", "bash", "-bash", "fish", "-fish", "sh", "-sh", "tcsh", "-tcsh"}
+AGENT_TOOLS = {"agy", "claude", "codex", "muse", "opencode", "borg1"}
+PERSISTENT_HELPER_RE = re.compile(
+    r"(?:\bmcp\b|mcp[-_]server|node_repl|codex-(?:darwin|linux)|language[-_]server|\blsp\b)",
+    re.I,
+)
 
 
 def now_iso() -> str:
@@ -39,6 +44,16 @@ def safe_anchor_dir() -> str:
     return "/tmp"
 
 
+GIT_ENV_ISOLATE_KEYS = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+)
+
+
 def run_cmd(
     argv: list[str],
     *,
@@ -47,10 +62,15 @@ def run_cmd(
 ) -> tuple[int, str, str]:
     """Run a command from a safe anchor directory unless an explicit existing cwd is passed."""
     effective_cwd = cwd if (cwd and os.path.isdir(cwd)) else safe_anchor_dir()
+    env = None
+    # Isolate git -C calls from inherited GIT_DIR/GIT_WORK_TREE overrides (CR34)
+    if argv and Path(argv[0]).name == "git" and "-C" in argv[1:3]:
+        env = {k: v for k, v in os.environ.items() if k not in GIT_ENV_ISOLATE_KEYS}
     try:
         proc = subprocess.run(
             argv,
             cwd=effective_cwd,
+            env=env,
             capture_output=True,
             text=True,
             errors="replace",
@@ -157,17 +177,32 @@ def send_key(session_id: str, block_id: str, key: str, timeout: int = 10) -> tup
 
 
 def detect_tool_name(proc: dict[str, Any]) -> str:
-    text = " ".join(str(proc.get(k, "")) for k in ("path", "argv0", "name", "script")).lower()
-    for tool in ("claude", "codex", "muse", "opencode", "herdr", "tmux", "borg1"):
-        if tool in text:
-            return tool
-    tokens = [Path(tok.lstrip("-")).name for tok in text.split() if tok]
-    if any(tok == "agy" or tok.startswith("agy-bin") or "antigravity" in tok for tok in tokens):
-        return "agy"
-    for tok in tokens:
-        if tok in SHELL_NAMES or f"-{tok}" in SHELL_NAMES:
+    """Identify agent/tool strictly from executable basenames and argv0, never parent directories (CR21)."""
+    basenames: list[str] = []
+    for k in ("argv0", "name", "path"):
+        val = str(proc.get(k) or "").strip()
+        if not val:
+            continue
+        first_tok = val.split()[0]
+        base = Path(first_tok.lstrip("-")).name.lower()
+        if base:
+            basenames.append(base)
+    script_val = str(proc.get("script") or "").strip()
+    if script_val:
+        script_base = Path(script_val.split()[0]).name.lower()
+        if script_base:
+            basenames.append(script_base)
+
+    for base in basenames:
+        if base == "agy" or base.startswith("agy-bin") or base.startswith("antigravity"):
+            return "agy"
+        for tool in ("claude", "codex", "muse", "opencode", "herdr", "tmux", "borg1"):
+            if base == tool or base.startswith(f"{tool}-") or base.startswith(f"{tool}_"):
+                return tool
+    for base in basenames:
+        if base in SHELL_NAMES or f"-{base}" in SHELL_NAMES:
             return "shell"
-    return tokens[0] if tokens else "unknown"
+    return basenames[0] if basenames else "unknown"
 
 
 def parse_process_rpc(proc: Any) -> dict[str, Any]:
@@ -195,6 +230,68 @@ def parse_process_rpc(proc: Any) -> dict[str, Any]:
         "tool": tool,
         "last_exit": proc.get("last_exit"),
     }
+
+
+def collect_ps_children() -> tuple[bool, dict[int, list[dict[str, Any]]]]:
+    """Build parent->children process map once per scan via ps (T10)."""
+    rc, out, _ = run_cmd(["ps", "-axo", "pid=,ppid=,stat=,command="], timeout=10)
+    if rc != 0:
+        return False, {}
+    by_ppid: dict[int, list[dict[str, Any]]] = {}
+    for line in out.splitlines():
+        m = re.match(r"^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$", line)
+        if not m:
+            continue
+        pid, ppid, stat, cmd = int(m.group(1)), int(m.group(2)), m.group(3), redact(m.group(4))
+        by_ppid.setdefault(ppid, []).append({"pid": pid, "ppid": ppid, "stat": stat, "cmd": cmd})
+    return True, by_ppid
+
+
+def detect_active_work_process(
+    pinfo: dict[str, Any],
+    ps_children: dict[int, list[dict[str, Any]]] | None,
+    *,
+    process_probe_ok: bool = True,
+    ps_ok: bool = True,
+) -> dict[str, Any]:
+    """Derive live command activity from Rex process RPC + OS process tree (T10)."""
+    if not process_probe_ok:
+        return {"probe_ok": False, "active": False, "reason": "Rex process RPC failed"}
+
+    tool = str(pinfo.get("tool") or "unknown")
+    fg_pid = pinfo.get("fg_pid")
+
+    # Non-agent, non-shell foreground process (e.g., quiet pytest/cargo/just/sleep command directly in pane)
+    if fg_pid and tool not in AGENT_TOOLS and tool not in ("shell", "unknown"):
+        return {"probe_ok": True, "active": True, "reason": f"Foreground command running ({tool}, PID {fg_pid})"}
+
+    if not fg_pid:
+        return {"probe_ok": True, "active": False, "reason": ""}
+
+    if not ps_ok or ps_children is None:
+        return {"probe_ok": False, "active": False, "reason": "OS process table (ps) probe failed"}
+
+    # Walk descendants of fg_pid; ignore zombies and persistent MCP/LSP/agent helpers.
+    seen: set[int] = set()
+    stack = list(ps_children.get(fg_pid, []))
+    while stack:
+        child = stack.pop()
+        cpid = child["pid"]
+        if cpid in seen:
+            continue
+        seen.add(cpid)
+        stat = str(child.get("stat") or "")
+        cmd = str(child.get("cmd") or "")
+        if "Z" in stat:
+            continue
+        if not PERSISTENT_HELPER_RE.search(cmd):
+            return {
+                "probe_ok": True,
+                "active": True,
+                "reason": f"Active child command running (PID {cpid}: {cmd[:80]})",
+            }
+        # Even under a helper, skip walking its internal children.
+    return {"probe_ok": True, "active": False, "reason": ""}
 
 
 def check_observer_cwd_hazard(watched_cwds: list[str], observer_cwd: str | None = None) -> dict[str, Any]:
