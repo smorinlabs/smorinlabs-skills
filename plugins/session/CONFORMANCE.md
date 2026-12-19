@@ -5,6 +5,7 @@ This record covers the internal skill helper CLIs shipped inside
 
 1. **`session-inventory`** (`skills/session-agent-list/scripts/session-inventory`)
 2. **`chain-ctl`** (`skills/session-chain/scripts/chain-ctl`)
+3. **`session-observe`** (`skills/session-observe/scripts/session-observe`)
 
 *(Other helper scripts in this plugin — `spinoff-plan`, `session-move`,
 `transcript_digest.py`, and `session-map` scripts — are scoped per-skill.)*
@@ -93,3 +94,43 @@ Interface specification: [skills/session-chain/references/cli-interface.md](skil
 | Date | Standard version | Mode | Result |
 |---|---|---|---|
 | 2026-12-17 | 1.4.14 | plan + review | Interface spec (`references/cli-interface.md`), two-pass adversarial design review, post-build adversarial review (all Critical/Important findings resolved), and isolated offline + contract-faithful Rex regression suite in `tests/test_session_chain.py` |
+
+---
+
+## 3. `session-observe` (`session-observe`)
+
+Accuracy contract: [skills/session-observe/references/accuracy-guarantees.md](skills/session-observe/references/accuracy-guarantees.md).
+
+| | |
+|---|---|
+| **Standard** | CLI Design Standard v1.4.14 |
+| **Profile** | Small-CLI (Appendix A) — 6 subcommands (`resolve`, `scan`, `approve`, `check-done`, `status`, `wait`) |
+| **Tier** | minimal |
+| **Owner** | Steve Morin |
+
+### Applicability
+
+| Axis | Applies | Details / Reason if N/A |
+|---|---|---|
+| Config (§5) | yes | Explicit `--state-file` path in private `0700`/`0600` scratch/state storage outside git repos; atomic temp-file replace |
+| Networked (§10) | yes | Optional read-only batched `gh api graphql` PR verification with finite subprocess timeouts and degraded-probe honesty (`O5`) |
+| Destructive ops (§8) | yes | Never deletes files/worktrees/branches itself; sends Rex keystrokes strictly through `approve` with pre-send fingerprint verification (`O1`), cursor-landing confirmation, caller self-block refusal (`O4`), and hard refusal of `Persist to settings.json` or destructive shell commands (`O2`) |
+| Scripted consumers (R7.2/R7.8) | yes | `allow_abbrev=False` on all parsers; JSON stdout with structured `{"ok": false, "error": {"code", "message", "details"}}` error object; exits `0` ok, `1` runtime, `2` usage, `3` verification/policy refusal |
+| Async / long-running | yes | Bounded event-driven `wait` (`kqueue` on macOS/BSD with portable stat-poll fallback) and bounded per-command timeouts |
+| Streaming / watch | yes | Polling + bounded transcript activity wait (`wait`) |
+| Plugins (R9.11) | no | Self-contained stdlib Python ≥ 3.11 package |
+| Caching / offline (R5.9) | yes | Per-run state file outside repos; read-only `brot.db` opened with `mode=ro`; `--no-gh` / `--no-brot` offline flags |
+| Secrets handled (R5.5/R5.6) | yes | Never accepts secrets on CLI; redacts GitHub/API/Bearer tokens and key/secret assignments across captures, prompts, receipts, and diagnostics |
+
+### Waived SHOULDs
+
+| Rule | Deviation | Rationale | Owner / date |
+|---|---|---|---|
+| R4.4 | No `-v/-q/--debug` ladder | Minimal tier internal skill helper; structured JSON carries full evidence and receipts | Steve Morin / 2026-12-19 |
+| R7.5 | Help carries flags without worked examples | Token-lean help; `SKILL.md` and `references/` hold full workflow examples | Steve Morin / 2026-12-19 |
+
+### Audit history
+
+| Date | Standard version | Mode | Result |
+|---|---|---|---|
+| 2026-12-19 | 1.4.14 | review | Implemented `O1`–`O6` accuracy architecture (`scripts/session_observe/{cli,rex_io,prompts,approve,done,wait}.py`), 26 isolated offline unit & contract tests in `tests/test_session_observe.py`, and live read-only smoke verification against local Rex |
