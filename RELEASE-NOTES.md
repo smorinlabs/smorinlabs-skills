@@ -1,5 +1,30 @@
 # Release Notes
 
+## v0.39.0 — 2026-12-19
+
+### Added
+
+- `session` 0.22.0 -> 0.23.0: new skill `session-chain` for creating, running,
+  monitoring, pausing, resuming, and closing out multi-link serial chains of
+  coding-agent sessions in Rex, backed by `scripts/chain-ctl` with private
+  external state, startup-barrier launches, verifiable check/review/merge
+  receipts, deferred worktree pruning, and verified single-pane tab closeout
+  (#143).
+- `session` 0.23.0 -> 0.24.0: new skill `session-observe` for continuously
+  observing running coding-agent panes in Rex (current session sibling windows
+  by default, subset, `--all`, or `--discover-pending`), approving routine
+  permissions and obvious defaults via `scripts/session-observe` with `O1`–`O6`
+  accuracy guarantees and hybrid policy (Option 1 for shell commands, Option 2
+  conversation-scoped for narrow bookkeeping tools; opt-in live-verified
+  PR/merge approvals), printing exact approval receipts and objective completion
+  evidence in chat, and stopping once all watched work is verified merged and
+  cleaned up (#145).
+
+### Changed
+
+- Repository CI: added `just ci-local` for local macOS/Linux CI parity checks
+  (#144) and updated `astral-sh/setup-uv` to `v10.4.1` (#141).
+
 ## v0.38.1 — 2026-11-29
 
 ### Changed

@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12"
 
 [[package]]
@@ -116,7 +116,7 @@ wheels = [
 
 [[package]]
 name = "smorinlabs-skills"
-version = "0.38.1"
+version = "0.39.0"
 source = { virtual = "." }
 
 [package.dev-dependencies]
