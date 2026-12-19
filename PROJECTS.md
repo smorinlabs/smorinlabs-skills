@@ -2830,3 +2830,23 @@ fallbacks, deferred worktree pruning, and verified single-pane tab closeout.
 - [x] [P79-T02] Tighten neighbor trigger boundaries (`session-spinoff`, `session-handoff`), bump `plugins/session/plugin.meta.toml` (`0.22.0` → `0.23.0`), update `plugins/session/CONFORMANCE.md`, `README.md`, and `docs/skills/session-chain.md`, and regenerate manifests (`just gen`).
 - [x] [P79-TS01] Comprehensive isolated offline + contract-faithful Rex regression suite in `tests/test_session_chain.py` (`48 passed`, synthetic fixtures only, plus live 7-step E2E smoke test through local Rex `0.1.0-preview.14`).
 - [x] [P79-TS02] Repository checks (`1,832 passed, 4 skipped`, `just gen-check`, `just check-names`, `claude plugin validate .`, static privacy/placeholder scans), deep cross-harness verification across Claude Code, Codex, Muse, and Antigravity (`0` errors, `0` deep findings), headless Codex `--dry-run` E2E smoke test (`preview_first_link: P01`, zero writes), and two cross-model adversarial reviews (Design Review #1 + Post-Build Review #2, all Critical/Important findings resolved and `APPROVE`d).
+
+## [x] Project P80: Add session-observe skill to plugins/session (session 0.23.0 → 0.24.0)
+
+**Goal**: Add `session-observe` to `plugins/session` for continuously observing
+running coding-agent panes in Rex (defaulting to all sibling windows in the
+current Rex session, with subset, `--all`, and `--discover-pending` options),
+unblocking routine permission prompts and obvious defaults through an
+`O1`–`O6` fail-closed Python helper (`scripts/session-observe`) with hybrid
+approval policy (Option 1 for shell commands, Option 2 conversation-scoped for
+narrow bookkeeping tools; opt-in verified PR/merge approvals), printing exact
+session/window/command/selection receipts on every approval and objective
+completion evidence on every finished window, and automatically stopping once
+all watched work is verified complete and cleaned up.
+
+### Tests & Tasks
+
+- [x] [P80-T01] Author `plugins/session/skills/session-observe/` (`SKILL.md`, `references/accuracy-guarantees.md`, `references/prompt-patterns.md`, `scripts/session-observe`, `scripts/session_observe/{cli,rex_io,prompts,approve,done,wait}.py`).
+- [x] [P80-T02] Update `plugins/session/plugin.meta.toml` (`0.23.0` → `0.24.0`), `plugins/session/CONFORMANCE.md`, `README.md`, and `docs/skills/session-observe.md`, and regenerate manifests (`just gen`).
+- [x] [P80-TS01] Isolated offline unit & contract suite in `tests/test_session_observe.py` (`26` tests covering CLI contract, `O1` pre-send fingerprint/cursor lock, `O2` hybrid/option1/option2/merge/destructive policies, `O3` fail-closed completion gate, `O4` CWD hazard & self-isolation, `O5` degraded-probe honesty, `O6` receipts & `kqueue` wait) plus live read-only smoke verification against local Rex.
+- [x] [P80-TS02] Full repository `just ci-local` (`gen-check`, `1,859 passed, 4 skipped` in `pytest`, `claude plugin validate .`, `static-checks`), authoring reference-hygiene self-check + standalone destination copy test, dev placements across Claude Code and Codex, cross-tool verification (`claude-code` static + deep `0` findings; `codex` static `0` errors; `agy plugin validate` `10 skills`, `0` warnings on `session-observe`), and headless fresh-session read-only E2E smoke tests on both Claude Code (`resolve` + `scan --monitor-only` across 7 live Rex tabs, zero keys sent) and Codex 0.178.0 (`SKILL.md` + `scripts/session-observe --version` & `scan --help`). Post-merge plan: fast-forward main, repoint dev symlinks, and ship via `skill-harness-release`.
