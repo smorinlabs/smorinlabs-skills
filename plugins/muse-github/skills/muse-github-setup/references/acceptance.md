@@ -20,7 +20,8 @@ Claude Action migration.
 
    Add `--with-fixes` for requested manual fixes. Add `--migrate-opencode` only
    after inspecting the legacy installation. Omitted `--model` preserves an
-   existing policy model; a fresh install defaults to the contributor tier.
+   existing active policy model (and migrates retired `muse-spark-1.3-contributor`
+   to `muse-ember-1.1`); a fresh install defaults to `muse-ember-1.1` (Standard mode).
    `--no-codeowner` replaces `--codeowner` only when ownership is managed
    separately. This is an installer command shape, not a reader task: replace
    every value and resolve the executable before handing it to a human.

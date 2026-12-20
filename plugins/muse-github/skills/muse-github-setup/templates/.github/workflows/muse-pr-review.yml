@@ -61,12 +61,12 @@ jobs:
         env:
           ANTHROPIC_BASE_URL: https://api.meta.ai
           ANTHROPIC_AUTH_TOKEN: ${{ secrets.META_MUSE_CI_API_KEY }}
-          ANTHROPIC_MODEL: muse-spark-1.3-contributor
-          ANTHROPIC_DEFAULT_OPUS_MODEL: muse-spark-1.3-contributor
-          ANTHROPIC_DEFAULT_SONNET_MODEL: muse-spark-1.3-contributor
-          ANTHROPIC_DEFAULT_HAIKU_MODEL: muse-spark-1.3-contributor
-          ANTHROPIC_SMALL_FAST_MODEL: muse-spark-1.3-contributor
-          CLAUDE_CODE_SUBAGENT_MODEL: muse-spark-1.3-contributor
+          ANTHROPIC_MODEL: muse-ember-1.1
+          ANTHROPIC_DEFAULT_OPUS_MODEL: muse-ember-1.1
+          ANTHROPIC_DEFAULT_SONNET_MODEL: muse-ember-1.1
+          ANTHROPIC_DEFAULT_HAIKU_MODEL: muse-ember-1.1
+          ANTHROPIC_SMALL_FAST_MODEL: muse-ember-1.1
+          CLAUDE_CODE_SUBAGENT_MODEL: muse-ember-1.1
           ENABLE_TOOL_SEARCH: "true"
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
         with:

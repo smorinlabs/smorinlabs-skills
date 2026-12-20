@@ -70,12 +70,15 @@ review thread. A top-level `@muse` request can ask for new inline findings.
 
 ## Models and trust
 
-Fresh installation defaults to `muse-spark-1.3-contributor` and repository secret
-`META_MUSE_CI_API_KEY`. Meta may use contributor content for training. Existing
-model/tier and credential-scope choices are preserved. The supported alternatives
-are `muse-spark-1.3` standard tier and `muse-wonder-1.0`; select them deliberately
-with installer `--model`. Private repositories without a prior tier choice need
-an owner decision. No Anthropic key is required.
+Fresh installation defaults to `muse-ember-1.1` (Standard mode; content is not
+used for training) and repository secret `META_MUSE_CI_API_KEY`. Meta retired
+`muse-spark-1.3-contributor` from the Model API on December 16, 2026; existing
+installations using an active model preserve it, while retired contributor
+policies migrate cleanly to `muse-ember-1.1` (or another selected model). The
+other supported Standard-mode models are `muse-spark-1.3` and `muse-wonder-1.0`;
+select or switch models deliberately with installer `--model`. Private
+repositories still require an explicit owner decision on model and billing. No
+Anthropic key is required.
 
 Meta documents Claude Code compatibility; Anthropic does not support non-Claude
 backends. The integration pins the official action revision but still trusts its
