@@ -116,6 +116,29 @@ MENU_HEADER_RE = re.compile(
 MENU_SCAN_TAIL = 48
 MAX_OPTION_WRAP_LINES = 8
 MAX_LAST_OPTION_WRAP_LINES = 6
+MAX_WRAP_VARIANT_FRAGMENTS = 64
+
+
+def _wrap_join_variants(parts: list[str], sep: str = " ") -> list[str]:
+    """Candidate de-wrapped texts for terminal hard-wrapped fragments (fail-closed O2 safety).
+
+    A narrow pane hard-wraps at the column limit, so a token can be split mid-word
+    (``git reset --ha`` / ``rd``). A plain separator join then hides the dangerous token from
+    every safety regex. Safety checks must consider each plausible rejoin: the separator join,
+    the fully tight join, and every single break tight-joined while the others keep the
+    separator. Any variant hitting a safety pattern is treated as a hit.
+    """
+    frags = [p.strip() for p in parts if p and p.strip()]
+    if not frags:
+        return []
+    variants = [sep.join(frags)]
+    if len(frags) > 1:
+        variants.append("".join(frags))
+        if len(frags) <= MAX_WRAP_VARIANT_FRAGMENTS:
+            for i in range(len(frags) - 1):
+                merged = frags[:i] + [frags[i] + frags[i + 1]] + frags[i + 2 :]
+                variants.append(sep.join(merged))
+    return list(dict.fromkeys(variants))
 
 
 def clean_tail_lines(capture_text: str, limit: int = 80) -> list[str]:
@@ -126,12 +149,15 @@ def clean_tail_lines(capture_text: str, limit: int = 80) -> list[str]:
 
 def _build_option(number: int, cursor: str | None, parts: list[str]) -> dict[str, Any]:
     raw_text = " ".join(p.strip() for p in parts if p.strip())
+    safety_texts = _wrap_join_variants(parts) or [raw_text]
     return {
         "number": number,
         "text": redact(raw_text),
         "_raw_text": raw_text,
+        "_safety_texts": safety_texts,
         "selected": cursor is not None,
-        "is_persist_settings": bool(PERSIST_SETTINGS_RE.search(raw_text)),
+        # Fail closed: a mid-word wrap ("Pers" / "ist to settings.json") must still mark persistence.
+        "is_persist_settings": any(PERSIST_SETTINGS_RE.search(t) for t in safety_texts),
         "is_deny": bool(DENY_OPTION_RE.search(raw_text)),
         "is_conversation_scoped": bool(CONVERSATION_SCOPED_RE.search(raw_text)),
         "is_allow": bool(ALLOW_OPTION_RE.search(raw_text)),
@@ -243,6 +269,20 @@ def _extract_requested_subject_raw(
     menu_start_idx: int | None = None,
 ) -> str:
     """Extract the complete raw (unredacted) requested command/tool/question for fingerprinting & checks (T2, CR19)."""
+    subject, _, _ = _extract_requested_subject_parts(
+        lines, kind, options=options, menu_start_idx=menu_start_idx
+    )
+    return subject
+
+
+def _extract_requested_subject_parts(
+    lines: list[str],
+    kind: str,
+    *,
+    options: list[dict[str, Any]] | None = None,
+    menu_start_idx: int | None = None,
+) -> tuple[str, list[str], str]:
+    """Return (raw subject, wrapped fragments, separator) so safety checks can rejoin mid-word wraps."""
     end = menu_start_idx if (menu_start_idx is not None and 0 <= menu_start_idx <= len(lines)) else len(lines)
     search_start = max(0, end - 50)
 
@@ -278,7 +318,7 @@ def _extract_requested_subject_raw(
                     collected.append(nxt.strip())
                 subj = " ".join(p for p in collected if p).strip()
                 if subj:
-                    return subj
+                    return subj, [p for p in collected if p], " "
 
     # 2. Tool name inside joined option text (e.g. "grant permission for 'tool:update_steps' in this conversation")
     if kind == "permission_tool":
@@ -289,14 +329,16 @@ def _extract_requested_subject_raw(
                     continue
                 m_tool = re.search(r"for\s+'([^']+)'\s+in\s+this\s+conversation", opt_raw, re.I)
                 if m_tool:
-                    return m_tool.group(1).strip()
+                    tool = m_tool.group(1).strip()
+                    return tool, [tool], " "
 
         for ln in reversed(lines[search_start:]):
             if "commands that start with" in ln.lower():
                 continue
             m_tool = re.search(r"for\s+'([^']+)'\s+in\s+this\s+conversation", ln, re.I)
             if m_tool:
-                return m_tool.group(1).strip()
+                tool = m_tool.group(1).strip()
+                return tool, [tool], " "
 
     # 3. Claude / Codex / generic prompt lines immediately above the active menu's Option 1
     if menu_start_idx is not None and menu_start_idx > 0:
@@ -309,7 +351,8 @@ def _extract_requested_subject_raw(
             if ln.strip():
                 ctx.append(ln.strip())
         if ctx:
-            return " | ".join(reversed(ctx))
+            ordered = list(reversed(ctx))
+            return " | ".join(ordered), ordered, " | "
 
     tail = lines[-40:]
     for i, ln in enumerate(tail):
@@ -317,10 +360,10 @@ def _extract_requested_subject_raw(
         if m and m.group(2) == "1":
             ctx = [x.strip() for x in tail[max(0, i - 8) : i] if x.strip()]
             if ctx:
-                return " | ".join(ctx)
+                return " | ".join(ctx), ctx, " | "
             break
 
-    return " | ".join(tail[-4:])
+    return " | ".join(tail[-4:]), list(tail[-4:]), " | "
 
 
 def _extract_requested_subject(lines: list[str], kind: str) -> str:
@@ -328,7 +371,22 @@ def _extract_requested_subject(lines: list[str], kind: str) -> str:
 
 
 def _strip_raw_options(options: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [{k: v for k, v in o.items() if k != "_raw_text"} for o in options]
+    """Drop internal (underscore) keys so raw/unredacted text never reaches scan JSON."""
+    return [{k: v for k, v in o.items() if not k.startswith("_")} for o in options]
+
+
+def _safety_variants(sep_variants: list[str], *extra: str) -> list[str]:
+    seen: list[str] = []
+    for t in [*extra, *sep_variants]:
+        if t and t not in seen:
+            seen.append(t)
+    # A " | " context join can also hide a wrapped token; check the plain-space join of those too.
+    for t in list(seen):
+        if " | " in t:
+            alt = t.replace(" | ", " ")
+            if alt not in seen:
+                seen.append(alt)
+    return seen
 
 
 def compute_prompt_fingerprint(kind: str, raw_subject: str, options: list[dict[str, Any]]) -> str:
@@ -436,10 +494,15 @@ def classify_capture(
             kind = "question_open"
             state = "blocked_question_open"
 
-        raw_subj = _extract_requested_subject_raw(
+        raw_subj, subj_parts, subj_sep = _extract_requested_subject_parts(
             lines, kind, options=options, menu_start_idx=start_idx
         )
         excerpt_start = min(max(0, start_idx - 4), max(0, len(lines) - 16))
+        option_safety: list[str] = []
+        for o in options:
+            for t in o.get("_safety_texts") or [o.get("_raw_text") or o["text"]]:
+                if t not in option_safety:
+                    option_safety.append(t)
         return {
             "state": state,
             "prompt_kind": kind,
@@ -447,6 +510,9 @@ def classify_capture(
             "options": _strip_raw_options(options),
             "fingerprint": compute_prompt_fingerprint(kind, raw_subj, options),
             "tail_excerpt": redact("\n".join(lines[excerpt_start:])),
+            # Internal (never serialized): de-wrapped candidates for fail-closed O2 safety checks.
+            "_subject_safety_texts": _safety_variants(_wrap_join_variants(subj_parts, subj_sep), raw_subj),
+            "_option_safety_texts": option_safety,
         }
 
     # 3. Simple [y/N] or "Press enter to confirm" confirmation prompt without numbered list
@@ -513,6 +579,41 @@ def classify_capture(
 
 def _match_patterns(text: str, patterns: list[tuple[str, re.Pattern[str]]]) -> list[str]:
     return [label for label, pat in patterns if pat.search(text)]
+
+
+def _match_patterns_any(texts: list[str], patterns: list[tuple[str, re.Pattern[str]]]) -> list[str]:
+    """Labels of patterns hitting ANY candidate text (fail closed across wrap variants)."""
+    return [label for label, pat in patterns if any(pat.search(t) for t in texts if t)]
+
+
+def subject_safety_texts(classified: dict[str, Any]) -> list[str]:
+    """Display subject plus internal de-wrapped variants, de-duplicated, display subject first."""
+    out: list[str] = []
+    for t in [classified.get("subject") or "", *(classified.get("_subject_safety_texts") or [])]:
+        if t and t not in out:
+            out.append(t)
+    return out or [""]
+
+
+def parse_merge_target(texts: str | list[str]) -> dict[str, Any]:
+    """Consensus gh pr merge target across wrap variants.
+
+    ``ambiguous`` is True when two variants name different non-empty PR numbers, repos, or
+    head commits (e.g. ``gh pr merge 1`` / ``49`` could be PR #1 or PR #149). Callers must
+    hold rather than verify or merge an ambiguous target.
+    """
+    candidates = [texts] if isinstance(texts, str) else list(texts)
+    parsed = [parse_gh_pr_merge_command(t) for t in candidates if t]
+    merges = [p for p in parsed if p["has_merge"]]
+    if not merges:
+        return {"has_merge": False, "pr_number": None, "repo_slug": "", "match_head_commit": "", "ambiguous": False}
+    out: dict[str, Any] = {"has_merge": True, "ambiguous": False}
+    for field, empty in (("pr_number", None), ("repo_slug", ""), ("match_head_commit", "")):
+        values = list(dict.fromkeys(p[field] for p in merges if p[field] not in (None, "")))
+        if len(values) > 1:
+            out["ambiguous"] = True
+        out[field] = values[0] if values else empty
+    return out
 
 
 def parse_gh_pr_merge_command(text: str) -> dict[str, Any]:
@@ -590,13 +691,17 @@ def is_narrow_bookkeeping_tool(subject: str, options: list[dict[str, Any]]) -> b
 
 
 def _verify_merge_gate(
-    text: str,
+    text: str | list[str],
     *,
     allow_merge: bool,
     pr_merge_readiness: dict[str, Any] | None,
 ) -> dict[str, Any] | None:
-    """Return a HOLD dict if text triggers PR/merge/cleanup patterns and fails O2 gates (T3, T5)."""
-    merge_hits = _match_patterns(text, PR_MERGE_PATTERNS)
+    """Return a HOLD dict if text triggers PR/merge/cleanup patterns and fails O2 gates (T3, T5).
+
+    ``text`` may be a list of wrap variants; a pattern hit in any variant counts.
+    """
+    texts = [text] if isinstance(text, str) else [t for t in text if t]
+    merge_hits = _match_patterns_any(texts, PR_MERGE_PATTERNS)
     if not merge_hits:
         return None
     if not allow_merge:
@@ -620,7 +725,15 @@ def _verify_merge_gate(
                 "risk_flags": merge_hits + ["pr_not_ready"],
             }
         # T3: verify the readiness object actually matches the PR/repo/head named in the command!
-        parsed = parse_gh_pr_merge_command(text)
+        parsed = parse_merge_target(texts)
+        if parsed["ambiguous"]:
+            return {
+                "decision": "HOLD",
+                "target_option": None,
+                "target_option_text": "",
+                "reason": "Held gh pr merge: wrapped command names an ambiguous PR/repo/head target",
+                "risk_flags": merge_hits + ["pr_target_ambiguous"],
+            }
         mismatches: list[str] = []
         r_num = pr_merge_readiness.get("pr_number")
         r_repo = str(pr_merge_readiness.get("repo") or "")
@@ -695,9 +808,11 @@ def evaluate_approval_policy(
             "risk_flags": [state],
         }
 
-    # Check destructive patterns across full subject AND option texts (T2).
-    full_text = subject + "\n" + "\n".join(o["text"] for o in options)
-    destructive_hits = _match_patterns(full_text, DESTRUCTIVE_PATTERNS)
+    # Check destructive patterns across the full subject AND option texts (T2), including every
+    # de-wrapped variant so a mid-word narrow-pane wrap cannot hide a dangerous token (T16).
+    subject_texts = subject_safety_texts(classified)
+    option_texts = [o["text"] for o in options] + list(classified.get("_option_safety_texts") or [])
+    destructive_hits = _match_patterns_any(subject_texts + option_texts, DESTRUCTIVE_PATTERNS)
     if destructive_hits:
         return {
             "decision": "HOLD",
@@ -708,8 +823,8 @@ def evaluate_approval_policy(
         }
 
     # Check PR / merge / cleanup patterns on subject (opt-in via --allow-merge + T3 target match).
-    subject_merge_hits = _match_patterns(subject, PR_MERGE_PATTERNS)
-    held_merge = _verify_merge_gate(subject, allow_merge=allow_merge, pr_merge_readiness=pr_merge_readiness)
+    subject_merge_hits = _match_patterns_any(subject_texts, PR_MERGE_PATTERNS)
+    held_merge = _verify_merge_gate(subject_texts, allow_merge=allow_merge, pr_merge_readiness=pr_merge_readiness)
     if held_merge is not None:
         return held_merge
 
