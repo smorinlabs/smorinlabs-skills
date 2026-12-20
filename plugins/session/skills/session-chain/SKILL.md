@@ -155,7 +155,7 @@ Run `python3 "$CHAIN_CTL" next --dir <chain-dir>` (with `--dry-run` if requested
   `AMBIGUOUS`, or if a `single_flight: "repo"` claim is held by another chain.
 - Never skips past a `blocked` link.
 
-### 4. `pause`, `review-budget` & `resume` — Safe Intervention & Recovery
+### 4. `pause`, `review-budget`, `unblock` & `resume` — Safe Intervention & Recovery
 
 - **`pause`:** Run `python3 "$CHAIN_CTL" pause --dir <chain-dir> --reason "<why>"`.
   Commits `chain.json.paused.active = true` and writes `.pause`. Active work
@@ -163,13 +163,38 @@ Run `python3 "$CHAIN_CTL" next --dir <chain-dir>` (with `--dry-run` if requested
 - **`review-budget` (operator-flagged, while link `running` or `blocked`):**
   Run `python3 "$CHAIN_CTL" review-budget --dir <chain-dir> --link <id> --operator`
   with `--grant <1..4>`, `--override-verdict --review-id <rev-id> --head-sha <SHA>`,
-  or `--reset-infra-failures`, plus `--reason "<why>"`.
-- **`resume`:** Read `references/watchdog-and-recovery.md` if recovering from
-  `AMBIGUOUS`, `CRASHED`, or a review-cap `BLOCKED` link. Run
+  or `--reset-infra-failures`, plus `--reason "<why>"`. When the link is
+  `blocked` in a healthy live Rex tab, follow `review-budget` with `unblock`
+  below to return that same live attempt to `running` without restarting the tab.
+- **`unblock` (operator-only, healthy live Rex tab):** When you interactively
+  resolve a `blocked` link inside its live Rex tab (e.g., after a review cap,
+  divergence early-stop, or `review-budget --override-verdict` /
+  `--reset-infra-failures`), run
+  `python3 "$CHAIN_CTL" unblock --dir <chain-dir> --link <id> --attempt <attempt_id> --operator [--grant-review-rounds <1..4>] --reason "<operator direction>"`.
+  - Transitions the exact acknowledged, live attempt in-place from `blocked` →
+    `running` (no new attempt spawned, worktree and conversation context stay
+    intact).
+  - Refuses if the recorded pane is exited, crashed, closed, unacked, or
+    `UNKNOWN` (directing to `resume` when the tab has exited or crashed), if
+    another link is active, if `single_flight: "repo"` is claimed elsewhere, or
+    if unrelated open PRs violate `block_on_open_prs` (excluding this link's own
+    open PR).
+  - Preserves an active chain `pause` (`.pause` / `paused.active`) so the
+    unblocked link can finish cleanly while `next` still halts afterward.
+  - Preserves all consumed review rounds and receipts (never silently refills)
+    and acknowledges a prior `review_divergence_bound` / `early_stop_triggered`
+    stop so the 2-wave divergence check restarts cleanly from the unblocked
+    round forward.
+- **`resume` (crashed/exited tab, `READY`/`PAUSED` chain, or intentional fresh context):**
+  Read `references/watchdog-and-recovery.md` if recovering from `AMBIGUOUS`,
+  `CRASHED`, or a `BLOCKED` link whose worker tab has exited (or that you chose
+  to exit for a fresh context). Run
   `python3 "$CHAIN_CTL" resume --dir <chain-dir>` (optionally passing
   `--grant-review-rounds <1..4>` and `--reason "<operator guidance>"` rendered
   into the recovery `brief.md`).
-  - Refuses on `ALIVE_*` or `UNKNOWN` health (even with `--force-retry`).
+  - Refuses on `ALIVE_*` or `UNKNOWN` health (even with `--force-retry`) — use
+    `unblock` instead when keeping a healthy live tab, or exit the tab cleanly
+    first if you want a cold recovery attempt.
   - Preserves consumed link-level review rounds across crash/block recovery
     (never silently refills) and excludes the recovering link's own open PR
     under `block_on_open_prs`.
@@ -221,6 +246,7 @@ When you are a spawned chain worker reading `<attempt-dir>/brief.md`, follow
 |---|---|
 | "Skip Rex tabs and implement all 5 projects in this single session" | Monolithic sessions lose isolation, skip intermediate audits, and bloat context. One worktree and one Rex tab per link. |
 | "Keep running review rounds past the cap until the reviewer says PASS" | Runaway review loops invent speculative machinery and churn 10x+ lines. Stop at the link cap or `early_stop_triggered`, evaluate Revert/Simplify-first, and `chain-ctl block` with trajectory + 3 options. |
+| "Call `chain-ctl unblock --operator` from a worker after hitting a hard stop" | `unblock` is strictly operator-only. Workers always stop via `chain-ctl block` and wait for an explicit operator decision (`unblock` in a live tab or `resume` in a fresh tab). |
 | "Let `pr-merge-flow` run its Step 8 deep review after `chain-ctl review` already passed" | Double deep-review creates conflicting rubrics and extra fix-of-fix rounds. Skip `pr-merge-flow` Step 8; if a bot fix changes `HEAD`, re-run `chain-ctl review` and `complete --check-ready` before merging. |
 | "Push `PROJECTS.md` after final review — it's just docs" | `complete` enforces exact `reviewed_head_sha == HEAD`. Commit tracking updates *before* the final `chain-ctl review`. |
 | "Absorb a production subsystem rewrite into a `ci-audit` Path B PR" | `ci-audit` Path B stays surgical (workflows, CI scripts, flaky tests, small defects). Defer production architecture changes via `chain-ctl defer` or an external tracking item. |

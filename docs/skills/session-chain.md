@@ -51,8 +51,11 @@ and self-reconciling; and `carry-forward.md` is a derived view regenerated from
   contiguous 7-line verdict parsing, cumulative churn & 2-wave divergence early
   stops, and SHA-256 receipt/prompt/output verification through `closeout`.
   Operators can extend budgets or bind exact receipt overrides via
-  `chain-ctl review-budget` or `resume --grant-review-rounds --reason`, and
-  `status` / `--watchdog` surface `anomalies[]` (`REVIEW_ROUND_HIGH`,
+  `chain-ctl review-budget`, transition an interactively resolved live blocked
+  tab back to `running` in place via `chain-ctl unblock --operator`, or spawn a
+  fresh recovery attempt for an exited/crashed tab via
+  `resume --grant-review-rounds --reason`, and `status` / `--watchdog` surface
+  `anomalies[]` (`REVIEW_ROUND_HIGH`,
   `REVIEW_CAP_REACHED`, `REVIEW_CHURN_HIGH`, `CI_AUDIT_DIFF_HIGH`,
   `REVIEW_DIVERGING`, `REVIEW_EARLY_STOP`, `REVIEWER_DEGRADED`).
 - **Safe tab closeout & crash recovery:** Finished Rex tabs stay open until
