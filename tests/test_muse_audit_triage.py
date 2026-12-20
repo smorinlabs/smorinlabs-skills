@@ -271,6 +271,12 @@ def test_audited_policy_rejects_missing_tooling_and_tier_change(tmp_path):
     unlisted = git(root, 'rev-parse', 'HEAD')
     with pytest.raises(triage.RefusalError, match='different model'):
         triage.validate_audited_policy(root, unlisted, 'muse-ember-1.1', 'org')
+    (managed / 'policy.json').write_text(json.dumps({'schema_version': 2, 'organization': 'org', 'model': ['muse-spark-1.3-contributor']}))
+    git(root, 'add', '.')
+    git(root, 'commit', '-qm', 'unhashable historic model')
+    unhashable = git(root, 'rev-parse', 'HEAD')
+    with pytest.raises(triage.RefusalError, match='different model'):
+        triage.validate_audited_policy(root, unhashable, 'muse-ember-1.1', 'org')
 
 
 def test_guard_loading_does_not_write_bytecode_into_trusted_checkout(tmp_path, monkeypatch):
