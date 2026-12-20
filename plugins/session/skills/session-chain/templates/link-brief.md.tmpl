@@ -1,0 +1,50 @@
+# Link Brief — `${LINK_ID}`: ${LINK_TITLE}
+
+- **Chain:** `${CHAIN_ID}` (`${CHAIN_DIR}`)
+- **Static chain contract:** `${CHAIN_MD}`
+- **Attempt:** `${ATTEMPT_ID}` (#${ATTEMPT_NUM})
+- **Kind:** `${LINK_KIND}` (`conditional=${CONDITIONAL}`, `allow_no_change=${ALLOW_NO_CHANGE}`, `tag_policy=${TAG_POLICY}`)
+- **Worktree:** `${WORKTREE}`
+- **Branch:** `${BRANCH}` (base: `origin/${DEFAULT_BRANCH}`)
+- **Protocol reference:** `${SKILL_DIR}/references/link-protocols.md`
+
+${RECOVERY_NOTE}
+
+## Step 0 — Acknowledge Immediately (Required)
+
+Run this first so kickoff verification succeeds (completion requires acknowledgement):
+
+```sh
+${ACK_CMD}
+```
+
+## Step 1 — Orient & Deferred Prune
+
+1. Read `${CHAIN_MD}` and `${SKILL_DIR}/references/link-protocols.md` (section for `${LINK_KIND}`).
+2. Safely prune any prior completed worktrees whose agents have exited:
+   ```sh
+   ${PRUNE_CMD}
+   ```
+3. Inspect scope pointers and open carry-forward items below.
+
+## Scope
+
+${SCOPE_LIST}
+
+## Open Carry-Forward Items Targeting `${LINK_ID}` (or `any`)
+
+${CARRY_FORWARD_LIST}
+
+${CF_ACTION_BLOCK}
+
+## Verification, Review & Completion
+
+${ACTION_COMMANDS}
+
+## Hard Stop (Preserve Worktree, Do Not Advance)
+
+Append a concise quoted blocker reason to:
+
+```sh
+${BLOCK_PREFIX} "Describe the blocker clearly"
+```

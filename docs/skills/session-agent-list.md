@@ -42,7 +42,7 @@ open", "what other sessions touched this repo", "find the session where I did
 X", "show my Codex sessions", "list my Muse sessions", "what's running
 right now", or any ask for a resume command for a past session. NOT orientation inside the current session (`session-recap`), not
 active-stream progress (`session-status`), not cleanup (`session-loose-ends`),
-not writing handoffs (`session-handoff`), and not building or updating a saved
+not writing handoffs (`session-handoff`), not auditing all open Rex sessions and windows into numbered close/clean/merge buckets ([session-sweep](session-sweep.md)), and not building or updating a saved
 HTML project/session map ([session-map](session-map.md)).
 **Arguments:** `[query] [--tool <name>] [--live] [--compact|--exec|--ledger]`
 — an optional free-text/time/repo filter, a tool filter (`claude`, `codex`,

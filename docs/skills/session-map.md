@@ -12,7 +12,9 @@ assessment. Rendering the saved inventory can rebuild the page without
 inspecting any source session or project.
 
 **Triggers on:** “map my sessions”, “build a project and session dashboard”,
-“update the session map”, and “regenerate the map from its inventory”. For an
+“update the session map”, and “regenerate the map from its inventory”. For
+triaging all open Rex sessions and windows into numbered close/clean/merge
+action buckets, use [session-sweep](session-sweep.md). For an
 immediate text listing, use [session-agent-list](session-agent-list.md). For
 returning to one conversation, use [session-recap](session-recap.md).
 

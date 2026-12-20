@@ -2815,7 +2815,62 @@ live processes via `session-agent-list` (`session-inventory` `0.4.0`) and
 - [x] [P78-TS02] Repository checks (`1,784 passed, 4 skipped`, `just gen-check`, `just check-names`) and deep cross-harness skill verification across Claude Code, Codex, Muse, Antigravity, and `borg1` (`0` errors; `borg1 2.2.0` static + deep passed with `0` findings across all 8 session skills).
 
 
-## [x] Project P79: Add feature-harness plugin and project-harness feature integration (feature-harness 0.1.0, project-harness 0.3.0 → 0.4.0)
+## [x] Project P79: Add session-chain skill to plugins/session (session 0.22.0 → 0.23.0)
+
+**Goal**: Add `session-chain` to `plugins/session` for creating, running,
+monitoring, pausing, resuming, and closing out multi-link serial chains of
+coding-agent sessions in Rex, backed by a deterministic stdlib Python ≥ 3.12
+controller (`scripts/chain-ctl`), lean external state, startup-barrier
+launches, verifiable check and merge receipts, cross-model read-only review
+fallbacks, deferred worktree pruning, and verified single-pane tab closeout.
+
+### Tests & Tasks
+
+- [x] [P79-T01] Author `plugins/session/skills/session-chain/` (`SKILL.md`, `scripts/chain-ctl`, `references/cli-interface.md`, `references/link-protocols.md`, `references/watchdog-and-recovery.md`, `templates/CHAIN.md.tmpl`, `templates/link-brief.md.tmpl`).
+- [x] [P79-T02] Tighten neighbor trigger boundaries (`session-spinoff`, `session-handoff`), bump `plugins/session/plugin.meta.toml` (`0.22.0` → `0.23.0`), update `plugins/session/CONFORMANCE.md`, `README.md`, and `docs/skills/session-chain.md`, and regenerate manifests (`just gen`).
+- [x] [P79-TS01] Comprehensive isolated offline + contract-faithful Rex regression suite in `tests/test_session_chain.py` (`48 passed`, synthetic fixtures only, plus live 7-step E2E smoke test through local Rex `0.1.0-preview.14`).
+- [x] [P79-TS02] Repository checks (`1,832 passed, 4 skipped`, `just gen-check`, `just check-names`, `claude plugin validate .`, static privacy/placeholder scans), deep cross-harness verification across Claude Code, Codex, Muse, and Antigravity (`0` errors, `0` deep findings), headless Codex `--dry-run` E2E smoke test (`preview_first_link: P01`, zero writes), and two cross-model adversarial reviews (Design Review #1 + Post-Build Review #2, all Critical/Important findings resolved and `APPROVE`d).
+
+## [x] Project P80: Add session-observe skill to plugins/session (session 0.23.0 → 0.24.0)
+
+**Goal**: Add `session-observe` to `plugins/session` for continuously observing
+running coding-agent panes in Rex (defaulting to all sibling windows in the
+current Rex session, with subset, `--all`, and `--discover-pending` options),
+unblocking routine permission prompts and obvious defaults through an
+`O1`–`O6` fail-closed Python helper (`scripts/session-observe`) with hybrid
+approval policy (Option 1 for shell commands, Option 2 conversation-scoped for
+narrow bookkeeping tools; opt-in verified PR/merge approvals), printing exact
+session/window/command/selection receipts on every approval and objective
+completion evidence on every finished window, and automatically stopping once
+all watched work is verified complete and cleaned up.
+
+### Tests & Tasks
+
+- [x] [P80-T01] Author `plugins/session/skills/session-observe/` (`SKILL.md`, `references/accuracy-guarantees.md`, `references/prompt-patterns.md`, `scripts/session-observe`, `scripts/session_observe/{cli,rex_io,prompts,approve,done,wait}.py`).
+- [x] [P80-T02] Update `plugins/session/plugin.meta.toml` (`0.23.0` → `0.24.0`), `plugins/session/CONFORMANCE.md`, `README.md`, and `docs/skills/session-observe.md`, and regenerate manifests (`just gen`).
+- [x] [P80-TS01] Isolated offline unit & contract suite in `tests/test_session_observe.py` (`26` tests covering CLI contract, `O1` pre-send fingerprint/cursor lock, `O2` hybrid/option1/option2/merge/destructive policies, `O3` fail-closed completion gate, `O4` CWD hazard & self-isolation, `O5` degraded-probe honesty, `O6` receipts & `kqueue` wait) plus live read-only smoke verification against local Rex.
+- [x] [P80-TS02] Full repository `just ci-local` (`gen-check`, `1,859 passed, 4 skipped` in `pytest`, `claude plugin validate .`, `static-checks`), authoring reference-hygiene self-check + standalone destination copy test, dev placements across Claude Code and Codex, cross-tool verification (`claude-code` static + deep `0` findings; `codex` static `0` errors; `agy plugin validate` `10 skills`, `0` warnings on `session-observe`), and headless fresh-session read-only E2E smoke tests on both Claude Code (`resolve` + `scan --monitor-only` across 7 live Rex tabs, zero keys sent) and Codex 0.178.0 (`SKILL.md` + `scripts/session-observe --version` & `scan --help`). Post-merge plan: fast-forward main, repoint dev symlinks, and ship via `skill-harness-release`.
+
+
+## [x] Project P81: Add session-sweep skill to plugins/session (session 0.24.0 → 0.25.0)
+
+**Goal**: Add `session-sweep` to `plugins/session` for auditing all open Rex
+sessions, windows, and hosted coding-agent panes into verified, globally
+numbered 6-bucket action tables and executing user-selected closes, cleanups,
+or merges by number — powered by a deterministic read-only stdlib Python
+collector (`scripts/session-sweep`), lightweight repo-clustered semantic-only
+subagents that never duplicate git/GitHub/`brot` probes, and six hard
+fail-closed accuracy guarantees (`G1`–`G6`).
+
+### Tests & Tasks
+
+- [x] [P81-T01] Author `plugins/session/skills/session-sweep/` (`SKILL.md`, `references/accuracy-guarantees.md`, `references/subagent-brief.md`, `references/execution-actions.md`, `scripts/session-sweep`, `scripts/session_sweep/{collect,verify,fresh,cli}.py`).
+- [x] [P81-T02] Carve neighbor trigger boundaries (`session-agent-list`, `session-map`, `session-loose-ends` + their `docs/skills/` pages, plus cross-link to `session-observe`), write `docs/skills/session-sweep.md`, update `plugins/session/plugin.meta.toml` (`0.24.0` → `0.25.0`), `plugins/session/CONFORMANCE.md` (§4), and `README.md`, and regenerate manifests (`just gen`).
+- [x] [P81-TS01] Isolated offline unit & contract suite in `tests/test_session_sweep.py` (`18` tests covering CLI contract, Tier-0 rules, repo clustering, accuracy guarantees `G1`–`G6`, freshness drift detection, and `.patch` backup creation) plus live read-only smoke test against local Rex (`19` sessions, `38` windows, `15/15` GraphQL repos, `86` `brot.db` records).
+- [x] [P81-TS02] Full repository `just ci-local` (`gen-check`, `pytest`, `claude plugin validate .`, `static-checks`), authoring reference-hygiene self-check, dev placements across Claude Code and Codex, and `skill-quality` gate on `session-sweep` plus all 3 touched neighbors.
+
+
+## [x] Project P82: Add feature-harness plugin and project-harness feature integration (feature-harness 0.1.0, project-harness 0.3.0 → 0.4.0)
 
 **Goal**: Add a sibling `feature-harness` plugin for tracking a product's living
 functional contract (`FEATURES.md` + `features/F<NN>-<slug>.md`) focused on
@@ -2827,8 +2882,8 @@ opportunistically via schema-gated plain-text typed IDs.
 
 ### Tests & Tasks
 
-- [x] [P79-T01] Author `plugins/feature-harness/` (`plugin.meta.toml`, templates, `feature-researcher`, `_conventions.md`, `_bootstrap.md`, `feature-catalog`, `feature-add`, `feature-refine`, `feature-audit` + deterministic stdlib `validate_features.py`, and positive/negative trigger evals).
-- [x] [P79-T02] Update `plugins/project-harness/` (`0.3.0` → `0.4.0`) with schema-gated plain-text `**Features:**` references in slot 10 (`references-block.md`, `project-refine`, `project-next`, `project-audit`, `project-auditor`, `using-project-harness`, `bootstrap.md`, and templates).
-- [x] [P79-T03] Add per-skill docs (`docs/skills/feature-*.md`), refresh `docs/skills/project-*.md`, update `README.md`, and regenerate platform manifests (`just gen`).
-- [x] [P79-TS01] Add `tests/test_feature_harness.py` covering minimal contracts, per-feature `Not applicable`/`N/A` and repo-level `unused_fields` opt-outs, orthogonal lifecycle states, splits/merges/cycles, partial story retirement, decoupled project completion, schema gating, branch ID collisions, template destination hygiene, and `session-map` non-regression.
-- [x] [P79-TS02] Repository checks (`1,792 passed, 4 skipped`, `just gen-check`, `just check-names`, `claude plugin validate .`, `agy plugin validate`, static path/placeholder/parity checks), deep cross-harness load verification across Claude Code, Codex, Muse, Antigravity, and `borg1` (`0` errors across all 8 new and updated skills), and headless Codex E2E smoke test creating a valid minimal + opted-out `FEATURES.md` catalog (`0` validator errors).
+- [x] [P82-T01] Author `plugins/feature-harness/` (`plugin.meta.toml`, templates, `feature-researcher`, `_conventions.md`, `_bootstrap.md`, `feature-catalog`, `feature-add`, `feature-refine`, `feature-audit` + deterministic stdlib `validate_features.py`, and positive/negative trigger evals).
+- [x] [P82-T02] Update `plugins/project-harness/` (`0.3.0` → `0.4.0`) with schema-gated plain-text `**Features:**` references in slot 10 (`references-block.md`, `project-refine`, `project-next`, `project-audit`, `project-auditor`, `using-project-harness`, `bootstrap.md`, and templates).
+- [x] [P82-T03] Add per-skill docs (`docs/skills/feature-*.md`), refresh `docs/skills/project-*.md`, update `README.md`, and regenerate platform manifests (`just gen`).
+- [x] [P82-TS01] Add `tests/test_feature_harness.py` covering minimal contracts, per-feature `Not applicable`/`N/A` and repo-level `unused_fields` opt-outs, orthogonal lifecycle states, splits/merges/cycles, partial story retirement, decoupled project completion, schema gating, branch ID collisions, template destination hygiene, and `session-map` non-regression.
+- [x] [P82-TS02] Repository checks (`just ci-local`, `just check-names`, `agy plugin validate`), deep cross-harness load verification across Claude Code, Codex, Muse, Antigravity, and `borg1`, and headless Codex E2E smoke test.
