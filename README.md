@@ -162,7 +162,7 @@ always-on digest users keep in their global instructions.
 
 ### session
 
-Ten session tools — orient, sweep, hand off, glance, find, map, spin off, move, chain, and observe.
+Eleven session tools — orient, sweep, hand off, glance, find, map, spin off, move, chain, observe, and fleet-triage.
 
 | Skill | Does | Details |
 |---|---|---|
@@ -176,6 +176,7 @@ Ten session tools — orient, sweep, hand off, glance, find, map, spin off, move
 | `session-move` | Moves a Rex window (a tab in the Rex app) from one Rex session to another on the same computer. Rex cannot move a window between sessions, so the skill recreates it: the same agent (Claude Code, Codex, Muse, Antigravity, or borg1), the same conversation resumed by ID, the same working directory, and the same window name. The new window waits until the old agent has exited before it resumes, so two copies never write one transcript, and it falls back to a shell prompt when the agent exits. Refuses, with the reason, a window on another computer, a multi-pane window, or another window's agent that is mid-turn. | [docs/skills/session-move.md](docs/skills/session-move.md) |
 | `session-chain` | Creates, runs, monitors, pauses, resumes, and closes out a multi-link serial chain of coding-agent sessions in Rex, where each non-closeout link (`implement`, `ci-audit`, `adversarial-review`, `validate`, `hardening`, or `custom`) runs in its own git worktree from `origin/<default-branch>` and `closeout` runs in the chain directory. Keeps chain state in a private external XDG directory with bounded locking, 2-phase startup-barrier launches, observational kickoff + worker `ack`, outcome-specific check/review/merge receipts, read-only cross-model review fallbacks, deferred worktree pruning, and verified single-pane tab closeout. | [docs/skills/session-chain.md](docs/skills/session-chain.md) |
 | `session-observe` | Continuously observes running coding-agent panes in Rex (current session's sibling windows by default, a subset, all sessions, or pending sessions), unblocks routine permissions and obvious defaults via a pre-send fingerprint-locked CLI with hybrid policy (Option 1 for shell commands, Option 2 conversation-scoped for narrow bookkeeping tools; opt-in verified PR/merge approvals), prints session/window/command/selection receipts on every approval and objective completion evidence on every finished window, and stops automatically once all watched work is verified complete and cleaned up (`O1`–`O6`). | [docs/skills/session-observe.md](docs/skills/session-observe.md) |
+| `session-sweep` | Audits every open Rex session, window, and hosted coding-agent pane in one deterministic read-only pass (Rex RPCs, process/socket anomalies, transcript bindings via `session-inventory`, deduplicated git/worktree/mtime/`ls-remote` state, batched GitHub GraphQL PRs, and global read-only `brot.db` records), enforces six fail-closed accuracy guarantees (`G1`–`G6`) over lightweight repo-clustered semantic auditors, renders globally numbered 6-bucket action tables (splitting merges into ready-now vs. rebase/review-fix), and executes user-selected closes, cleanups, or merges after live fingerprint freshness checks. | [docs/skills/session-sweep.md](docs/skills/session-sweep.md) |
 
 ### clear-technical-communication
 

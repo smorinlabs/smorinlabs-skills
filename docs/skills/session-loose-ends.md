@@ -33,7 +33,9 @@ ignore), or 🔵 continue.
 
 **Triggers on:** "any loose ends?", "anything to clean up?", "what's dangling
 here?", "tie this off", returning to a thread wanting only the actionable
-state. Not "catch me up" (that's `session-recap`, which stays read-only).
+state. Not "catch me up" (that's `session-recap`, which stays read-only) and
+not auditing all open Rex sessions and windows across the machine
+([session-sweep](session-sweep.md)).
 **Arguments:** none.
 
 ## Install

@@ -6,6 +6,7 @@ This record covers the internal skill helper CLIs shipped inside
 1. **`session-inventory`** (`skills/session-agent-list/scripts/session-inventory`)
 2. **`chain-ctl`** (`skills/session-chain/scripts/chain-ctl`)
 3. **`session-observe`** (`skills/session-observe/scripts/session-observe`)
+4. **`session-sweep`** (`skills/session-sweep/scripts/session-sweep`)
 
 *(Other helper scripts in this plugin — `spinoff-plan`, `session-move`,
 `transcript_digest.py`, and `session-map` scripts — are scoped per-skill.)*
@@ -134,3 +135,41 @@ Accuracy contract: [skills/session-observe/references/accuracy-guarantees.md](sk
 | Date | Standard version | Mode | Result |
 |---|---|---|---|
 | 2026-12-19 | 1.4.14 | review | Implemented `O1`–`O6` accuracy architecture (`scripts/session_observe/{cli,rex_io,prompts,approve,done,wait}.py`), 26 isolated offline unit & contract tests in `tests/test_session_observe.py`, and live read-only smoke verification against local Rex |
+
+---
+
+## 4. `session-sweep` (`session-sweep`)
+
+| | |
+|---|---|
+| **Standard** | CLI Design Standard v1.4.14 |
+| **Profile** | Small-CLI (Appendix A) — 6 subcommands (`collect`, `clusters`, `verify`, `render-tables`, `check-fresh`, `backup-dirty`) |
+| **Tier** | minimal |
+| **Owner** | Steve Morin |
+
+### Applicability
+
+| Axis | Applies | Details / Reason if N/A |
+|---|---|---|
+| Config (§5) | no | no config file; reads tool locations from standard env vars (`HOME`, `XDG_DATA_HOME`, `ANTIGRAVITY_APP_DATA_DIR`, `REX_BLOCK`) and writes only to caller-supplied `--out-dir` |
+| Networked (§10) | yes | read-only `git ls-remote --heads origin` and batched `gh api graphql` with bounded timeouts; degrades explicitly (`probes.github.status = "degraded"`) without silent green |
+| Destructive ops (§8) | no | `collect`, `clusters`, `verify`, `render-tables`, and `check-fresh` are strictly read-only (`--autostart=false`, `sqlite3 mode=ro`); `backup-dirty` only creates `.patch` backups in `--out-dir` |
+| Scripted consumers (R7.2/R7.8) | yes | `allow_abbrev=False`; structured JSON on stdout (and `-o md\|json` on `render-tables`), structured `{"ok": false, "error": {"code", "message"}}` error schema on exits `1` and `2` |
+| Async / long-running | no | bounded parallel read-only collection (seconds-scale) |
+| Streaming / watch | no | one-shot snapshots only |
+| Plugins (R9.11) | no | self-contained stdlib Python ≥ 3.11 package |
+| Caching / offline (R5.9) | yes | persists `sweep-facts.json`, `cluster_*.json`, and `verified.json` fingerprints into caller-specified scratch directory |
+| Secrets handled (R5.5/R5.6) | yes | never reads credential stores; redacts obvious token patterns (`gh*_`, `sk-`, `Bearer`) from captured scrollback and transcript excerpts |
+
+### Waived SHOULDs
+
+| Rule | Deviation | Rationale | Owner / date |
+|---|---|---|---|
+| R4.4 | No `-v/-q/--debug` ladder | minimal tier internal skill helper; structured JSON carries probe status and diagnostics | Steve Morin / 2026-12-19 |
+| R7.5 | Help omits worked examples | token-lean help; skill body and references carry the end-to-end workflow | Steve Morin / 2026-12-19 |
+
+### Audit history
+
+| Date | Standard version | Mode | Result |
+|---|---|---|---|
+| 2026-12-19 | 1.4.14 | plan + review | Implemented stdlib Python ≥ 3.11 helper (`collect`, `clusters`, `verify`, `render-tables`, `check-fresh`, `backup-dirty`), 18 isolated offline tests in `tests/test_session_sweep.py` covering CLI contract and hard accuracy guarantees `G1`–`G6`, plus live read-only smoke test against local Rex (`19` sessions, `38` windows, `15/15` repos via batched GraphQL, `86` global `brot.db` objects) |
