@@ -1251,6 +1251,77 @@ esc to cancel               auto · Gemini Neon · xhigh
 """
     assert classify_capture(auto_running)["state"] == "running"
 
+    # Confirmed active child process stays running even if another agent raises "needs you"
+    # without a local menu, modal nav bar, or blocked program state
+    child_running = """\
+Running integration suite...
+esc to cancel             ⚑ 1 needs you · alt+[ agents
+"""
+    assert classify_capture(child_running, program_state="working", has_active_child=True)["state"] == "running"
+    # Local modal navigation bar or Rex blocked state still escalates even with a background child
+    assert classify_capture(unparsed_modal, program_state="working", has_active_child=True)["state"] == "blocked_question_open"
+    assert classify_capture(child_running, program_state="blocked", has_active_child=True)["state"] == "blocked_question_open"
+
+
+def test_numbered_heredoc_inside_destructive_command_still_held() -> None:
+    heredoc_before = """\
+Requesting permission for:
+   git reset --hard HEAD && cat <<'EOF'
+1. Example item
+line 2
+line 3
+line 4
+line 5
+line 6
+line 7
+line 8
+line 9
+EOF
+Run this command?
+> 1. Yes, run command
+  2. No, cancel
+"""
+    cl1 = classify_capture(heredoc_before)
+    assert cl1["state"] == "blocked_permission_cmd"
+    assert "git reset --hard HEAD" in cl1["subject"]
+    assert evaluate_approval_policy(cl1)["decision"] == "HOLD"
+
+    heredoc_after = """\
+Requesting permission for:
+   cat <<'EOF' > notes.txt
+1. First note
+2. Second note
+EOF
+&& rm -rf ./build
+Run this command?
+> 1. Yes, run command
+  2. No, cancel
+"""
+    cl2 = classify_capture(heredoc_after)
+    assert cl2["state"] == "blocked_permission_cmd"
+    assert "rm -rf ./build" in cl2["subject"]
+    assert evaluate_approval_policy(cl2)["decision"] == "HOLD"
+
+    # Earlier prompt separated by a completed turn bullet must not bleed into a subsequent tool prompt
+    prior_and_tool = """\
+Requesting permission for:
+   echo earlier-command
+Run this command?
+> 1. Yes, run command
+  2. No, cancel
+● Ran 1 command (echo earlier-command)
+Tool
+tool:manage_task
+Grant requested permission?
+> 1. Yes, grant permission
+  2. Yes, and always grant permission for
+'tool:manage_task' in this conversation
+  3. No, deny permission
+"""
+    cl3 = classify_capture(prior_and_tool)
+    assert cl3["state"] == "blocked_permission_tool"
+    assert cl3["subject"] == "tool:manage_task"
+
 
 def test_wrapped_recommended_tag_and_stale_scrollback_list_rejection() -> None:
     wrapped_rec = """\

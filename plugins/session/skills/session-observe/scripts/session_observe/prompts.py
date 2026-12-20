@@ -91,6 +91,19 @@ MENU_FOOTER_RE = re.compile(
     re.I,
 )
 
+# Transcript action bullets emitted between completed turns/prompts.
+ACTIVITY_BULLET_RE = re.compile(
+    r"^\s*[○●]\s+(?:Thought|Ran|Read|Edited|Explored|Checked|Wrote)\b",
+    re.I,
+)
+
+# Standalone prompt cue lines immediately above a permission menu.
+PROMPT_CUE_STOP_RE = re.compile(
+    r"^\s*(?:Run\s+this\s+command\?|Grant\s+requested\s+permission\?|"
+    r"Allow\s+this\b|Do\s+you\s+want\s+to\b)",
+    re.I,
+)
+
 # Prompt cues / transcript action headers that sit above Option 1 (never wrapped option text).
 MENU_HEADER_RE = re.compile(
     r"^\s*(?:Requesting\s+permission\s+for:|Run\s+this\s+command\?|Grant\s+requested\s+permission\?|"
@@ -233,12 +246,19 @@ def _extract_requested_subject_raw(
     end = menu_start_idx if (menu_start_idx is not None and 0 <= menu_start_idx <= len(lines)) else len(lines)
     search_start = max(0, end - 50)
 
-    # 1. Antigravity / generic "Requesting permission for:" block above the active menu
+    # 1. Antigravity / generic "Requesting permission for:" block above the active menu.
+    # Do not stop on arbitrary numbered lines (e.g. heredoc content inside a shell command);
+    # only stop when crossing a completed turn bullet or a second (earlier) prompt cue.
+    seen_cue = False
     for i in range(end - 1, search_start - 1, -1):
         ln = lines[i]
-        if MENU_OPTION_RE.match(ln):
-            # Stop before crossing an earlier menu in scrollback.
+        if ACTIVITY_BULLET_RE.match(ln):
             break
+        if PROMPT_CUE_STOP_RE.match(ln):
+            if seen_cue:
+                break
+            seen_cue = True
+            continue
         if "Requesting permission for:" in ln:
             after = ln.split("Requesting permission for:", 1)[1].strip()
             collected: list[str] = [after] if after else []
@@ -251,7 +271,7 @@ def _extract_requested_subject_raw(
                         "Allow this",
                         "Do you want to",
                     )
-                ) or MENU_OPTION_RE.match(nxt):
+                ) or (menu_start_idx is None and MENU_OPTION_RE.match(nxt)):
                     break
                 collected.append(nxt.strip())
             subj = " ".join(p for p in collected if p).strip()
@@ -279,7 +299,7 @@ def _extract_requested_subject_raw(
     if menu_start_idx is not None and menu_start_idx > 0:
         ctx: list[str] = []
         for ln in reversed(lines[max(0, menu_start_idx - 8) : menu_start_idx]):
-            if MENU_OPTION_RE.match(ln):
+            if ACTIVITY_BULLET_RE.match(ln):
                 break
             if ln.strip():
                 ctx.append(ln.strip())
@@ -371,9 +391,15 @@ def classify_capture(
     if menu_is_active:
         start_idx = menu_meta.get("start_idx", max(0, len(lines) - 14))
         cue_start = start_idx
+        cue_seen = False
         for i in range(start_idx - 1, max(-1, start_idx - 13), -1):
-            if MENU_OPTION_RE.match(lines[i]):
+            ln = lines[i]
+            if ACTIVITY_BULLET_RE.match(ln):
                 break
+            if PROMPT_CUE_STOP_RE.match(ln):
+                if cue_seen:
+                    break
+                cue_seen = True
             cue_start = i
         cue_text = "\n".join(lines[cue_start:])
         # Distinguish command permission, tool permission, trust dialog, and question menus.
@@ -436,8 +462,11 @@ def classify_capture(
             "tail_excerpt": redact("\n".join(lines[-10:])),
         }
 
-    # 4. Blocked without recognized menu (e.g. open-ended agent question with "needs you" or modal nav)
-    if (has_needs_you or has_modal_nav) and not has_running_chrome:
+    # 4. Blocked without recognized menu (e.g. open-ended agent question with "needs you" or modal nav).
+    # Preserve running state for confirmed active child work when there is no local modal/blocked evidence
+    # (another agent in the session can raise the shared "⚑ N needs you" badge).
+    has_local_modal = has_modal_nav or pstate == "blocked"
+    if (has_local_modal or (has_needs_you and not has_active_child)) and not has_running_chrome:
         subj = redact(" | ".join(lines[-5:])[:300])
         return {
             "state": "blocked_question_open",
