@@ -21,40 +21,92 @@ kind-specific rules below.
    - Record any out-of-scope defects found for a later link via `chain-ctl defer --to <future-todo-id|any>`.
    - Disposition every open carry-forward item targeting this link via `chain-ctl resolve`.
    - If packaging context for a PR or follow-up, use `session-handoff --inline` — never write uncommitted handoff files into the worktree.
-4. **Review & Merge (code-changing links):**
-   - Commit clean, scoped changes on the link branch.
-   - Run cross-model review via `chain-ctl review --dir <dir> --link <id> --attempt <attempt_id> --prompt-file <file>`.
-   - Fix valid Critical/Important findings and re-verify (if `HEAD` changes after review, re-run `chain-ctl review` so `reviewed_head_sha == HEAD`).
-   - Push explicitly (`git push -u origin <branch>`), open PR, drive review/CI to merge (delegating to `pr-merge-flow` / `ci-fix` when available).
+4. **Bounded Convergence Review & Merge (code-changing links):**
+   - Commit clean, scoped changes — **including tracking updates** (`PROJECTS.md`, `projects/*.md`, changelog) — *before* your final `chain-ctl review` so `reviewed_head_sha == HEAD` remains exact.
+   - Follow the **Phase 4 Bounded Convergence Loop** below using `chain-ctl review --dir <dir> --link <id> --attempt <attempt_id> --prompt-file <file>`.
+   - Run `chain-ctl complete --dir <dir> --link <id> --attempt <attempt_id> --outcome merged --check-ready` **before** merging the PR so unreviewed bot-fix commits never merge.
+   - Push explicitly (`git push -u origin <branch>`), open the PR, and drive review/CI to merge (delegating to `pr-merge-flow` / `ci-fix` when available — **skipping `pr-merge-flow` Step 8 deep review**).
 5. **Complete & Advance:**
    - Run `chain-ctl complete` with the exact outcome and `--attempt <attempt_id>`.
    - **Only after `complete` exits `0`**, run `chain-ctl next --dir <dir>`.
    - **Zero post-spawn mutation:** Once `next` returns, stop immediately. Do not edit `CHAIN.md`, `chain.json`, or `carry-forward.md`, and do not delete your own worktree.
 
+## Phase 4 — Bounded Convergence Loop (Authoritative Protocol)
+
+This section is the single authoritative review-triage and convergence protocol for all chain links. When sibling skills `pr-merge-flow` (`references/triage.md`, `references/convergence.md`) and `ci-fix` (`references/validation-contract.md`) are installed, apply their full evidence and validation procedures; the rules below also stand alone when `session-chain` is used without sibling skills.
+
+### Controller-Injected Envelope & Budget
+
+- Every `chain-ctl review` call automatically wraps your `--prompt-file` inside the controller-owned Review Contract Envelope (`templates/review-prompt.md.tmpl`), attaching `changed-files.txt`, bounded `diff.patch`, and (on Round 2+) `prior-review.md` so both `claude` (`Read,Glob,Grep`) and `codex` inspect identical evidence.
+- Round 1 audits `base_sha..HEAD` (or merged prior links for `adversarial-review` when `HEAD == base_sha`). Round 2+ automatically switches to **delta mode** (`prev_reviewed_sha..HEAD`), verifying closure of prior blockers and catching regressions only.
+- Budgets are enforced **link-wide** across attempts (defaults: `4` rounds for `implement`/`hardening`/`custom`, `3` rounds for `ci-audit`/`validate`/`adversarial-review`; crash/block recovery does not silently refill consumed rounds). Inspect the effective envelope without mutating state via `chain-ctl review --dry-run`.
+
+### Two-Stage Triage (Verify Before Coding)
+
+1. **Stage 1 — Establish Evidence (Verify Before Believing):**
+   - Restate each reviewer finding as a checkable claim at a specific revision (`file:line` and concrete failure mechanism).
+   - Reproduce with the smallest useful test, command, or input. When local execution is impossible, trace the code path directly and record that limitation explicitly.
+   - Classify each finding:
+     - **Confirmed:** Evidence reproduces or proves the failure under the chain's settled Threat Model.
+     - **Refuted:** Evidence contradicts the claim, or the claim conflicts with an explicit repo convention or Threat Model non-goal.
+     - **Unresolved:** Reproduction was inconclusive (failure to reproduce alone is *unresolved*, never *refuted* — surface clearly rather than silently dismissing).
+2. **Stage 2 — Scope & Value Classification (Confirmed Findings Only):**
+   - **Fix** — Small, in-scope bug above the **Value Floor** (*"Would a maintainer, holding the repo's conventions, ask for this change unprompted?"* — always includes any required CI gate failure even if labeled Minor). Apply the minimal patch, rerun the reproducer, and confirm the intended tests actually executed (never accept a vacuous pass).
+     - **Repair Strategy — Revert / Simplify First:** Whenever a finding targets **review-added code**, first evaluate whether **deleting or simplifying the speculative fix to a fail-closed invariant** closes the entire finding class more cheaply than extending it. Never introduce a speculative persistence store, retry queue, background thread, or auto-reconnect subsystem inside review fixes.
+   - **Defer** — Valid, out-of-scope hardening, pre-existing defect, or work owned by another link.
+     - Target a later link in this chain via `chain-ctl defer --to <future-todo-id|any>`, **or** move out-of-chain redesigns to a real tracked artifact (`PROJECTS.md` / GitHub issue per repo conventions), citing the artifact in `<attempt-dir>/report.md` (and resolving any open carry-forward item with `chain-ctl resolve --disposition external --ref <artifact-or-url>`).
+     - Never pollute `carry-forward.md` with Minor style nits.
+   - **Decline** — Below the Value Floor (arbitrary style/naming preferences, test-only coverage polish when production code has zero blockers, or arguable upside with high blast radius). Record a 1-line rationale in `<attempt-dir>/report.md`.
+   - **Escalate (`chain-ctl block --code spec_departure`)** — Architectural redesign, breaking contract/wire change, or any unauthorized edit inside a fenced `Out of Scope` file/boundary. Never absorb silently and never waive.
+
+### Three Hard Rules & Early-Stop Bound
+
+- **Measure convergence in same-reviewer findings received** — never in fixes chosen. Switching fallback reviewers (e.g., `claude` → `codex`) does not count as a same-reviewer trend.
+- **Arrival round never changes class:** A genuine ship-breaking Critical in Round 4 is still a fix (or escalation); a Minor style nit in Round 1 is still a decline.
+- **Stop and `chain-ctl block`** as soon as **either**:
+  - `completed_rounds >= max_review_rounds` (`--code review_round_cap_exceeded`), **or**
+  - `convergence.early_stop_triggered == true` — two successive completed rounds tripped a divergence signal (`same_reviewer_not_decreasing`, `majority_on_review_added_code`, `cumulative_churn_high`, or `ci_audit_diff_high`) without `PASS` (`--code review_divergence_bound`).
+- **Required Cap / Early-Stop Check-In Format (`<attempt-dir>/report.md`):**
+  1. **Trajectory:** copy `convergence.trajectory` (round-by-round reviewer, counts, diff size, cumulative churn ratio).
+  2. **Stopping question:** answer *"Is the design still being questioned, or only the churn?"*
+  3. **Three concrete operator options:**
+     - **Option A — Defer residue & ship:** list exact findings to defer/track externally and the receipt/head SHA for `review-budget --override-verdict`.
+     - **Option B — Revert/simplify review-added machinery & run 1 capped round:** state exactly what review-added code will be removed before requesting `--grant-review-rounds 1`.
+     - **Option C — Reset scope / redesign:** split or re-scope the link cleanly.
+  4. Leave the worktree and any open PR intact, call `chain-ctl block --code <reason_code> --reason "<summary>"`, and stop.
+
+### Pre-Merge Gate & `pr-merge-flow` Coordination
+
+- **Commit tracking updates before final review:** Never push `PROJECTS.md` or `projects/*.md` edits *after* `chain-ctl review`; `complete` requires exact `reviewed_head_sha == HEAD`.
+- **Pre-merge eligibility check:** Always run `chain-ctl complete --dir <dir> --link <id> --attempt <attempt_id> --outcome merged --check-ready` **before** merging the PR. It verifies `ack`, cleared review verdict, receipt/prompt/output SHA-256 integrity, exact `HEAD`, and zero unresolved carry-forward items before any irreversible merge.
+- **Skip double deep review in `pr-merge-flow`:** When delegating PR merge to `pr-merge-flow`, **skip `pr-merge-flow` Step 8 deep review** (even if local config sets `deep-review: always`) because `chain-ctl review` already performed the independent cross-model audit. Keep bot-thread triage, CI gates, and `--match-head-commit`.
+- **Bot-fix commits during PR merge:** If `pr-merge-flow` pushes a commit fixing a PR bot or CI failure, `HEAD` changes. Re-run `chain-ctl review` and `chain-ctl complete --check-ready` on the new `HEAD` **before** merging. If the link review budget is exhausted, leave the PR open and call `chain-ctl block --code review_round_cap_exceeded` (`chain-ctl resume` safely excludes the recovering link's own open PR under `block_on_open_prs`).
+
 ## Per-Kind Protocols
 
 | Kind | Default Conditional | Allowed Outcomes | Protocol Focus |
 |---|---|---|---|
-| `implement` | `false` | `merged` | Implement scoped feature/project, unit+integration tests, cross-model review, PR + merge. |
-| `hardening` | `false` | `merged` | Targeted security, edge-case, or reliability fixes with regression tests, cross-model review, PR + merge. |
-| `ci-audit` | `true` | `path_a_clean`, `merged` | Measure CI workflow/hook durations, check flakiness, lint/test gaps, and recent failures via `chain-ctl check`. Follow **Path A** if clean, **Path B** if concrete defects/speedups found. |
-| `adversarial-review` | `true` | `path_a_clean`, `merged` | Run read-only cross-model audit (`chain-ctl review`) over recent merged links' combined diff/surface + bounded verification (`chain-ctl check`). Follow **Path A** if zero Critical/Important findings, **Path B** to fix and merge findings. |
-| `validate` | `false` (`allow_no_change: true`) | `verified_no_change`, `merged` | Run end-to-end validation, benchmarks, or smoke checks via `chain-ctl check`. Record `VERDICT: NO_CHANGE` if green with no repo edits needed, or fix & merge if regressions arise. |
-| `custom` | configurable | `merged`, (`path_a_clean` / `verified_no_change` if enabled) | Execute custom scope documented in `CHAIN.md` and `brief.md`. |
-| `closeout` | `false` | `closed_out` (exclusively via `chain-ctl closeout`) | Runs in `<chain-dir>`. Verifies all prior receipts, resolves/escalates remaining `any` carry-forward items, runs `chain-ctl closeout` (with `--close-tabs` only when operator-confirmed), and presents a concise chain summary. |
+| `implement` | `false` | `merged` | Implement scoped feature/project, unit+integration tests, bounded cross-model review (default cap `4`), PR + merge. |
+| `hardening` | `false` | `merged` | Targeted security, edge-case, or reliability fixes with regression tests, bounded cross-model review (default cap `4`), PR + merge. |
+| `ci-audit` | `true` | `path_a_clean`, `merged` | Measure CI workflow/hook durations, check flakiness, lint/test gaps, and recent failures via `chain-ctl check`. Follow **Path A** if clean, **Path B** if concrete defects/speedups found (default review cap `3`; keep Path B surgical under `ci_audit_diff_warn_lines`, default `1500` lines — defer production subsystem rewrites outside the audit PR). |
+| `adversarial-review` | `true` | `path_a_clean`, `merged` | Run read-only cross-model audit (`chain-ctl review`) over recent merged links' combined diff (`audit_links` or prior `merged` links) + bounded verification (`chain-ctl check`, default review cap `3`). Follow **Path A** ONLY when `chain-ctl review` establishes `VERDICT: PASS` (zero Critical/Important/Escalated) and checks pass; follow **Path B** to fix and merge findings. |
+| `validate` | `false` (`allow_no_change: true`) | `verified_no_change`, `merged` | Run end-to-end validation, benchmarks, or smoke checks via `chain-ctl check`. Record `VERDICT: NO_CHANGE` if green with no repo edits needed, or fix & merge if regressions arise (default review cap `3`). |
+| `custom` | configurable | `merged`, (`path_a_clean` / `verified_no_change` if enabled) | Execute custom scope documented in `CHAIN.md` and `brief.md` (default review cap `4`). |
+| `closeout` | `false` | `closed_out` (exclusively via `chain-ctl closeout`) | Runs in `<chain-dir>`. Revalidates all prior check and review clearance digests, resolves/escalates remaining `any` carry-forward items (`fixed`, `external --ref`, or `dropped`), runs `chain-ctl closeout` (with `--close-tabs` only when operator-confirmed), and presents a concise chain summary. |
 
 ## Conditional Path A vs. Path B
 
-- **Cross-model review required on `merged` (when reviewers configured):** `chain-ctl complete --outcome merged` requires both `chain-ctl ack` and a passing `chain-ctl review` receipt bound to the exact attempt and worktree `HEAD` SHA whenever `reviewers[]` is non-empty. A failed repeat review clears `reviewed_head_sha` so stale reviews cannot slip through.
+- **Cleared cross-model review required on `merged` and `adversarial-review` `path_a_clean` (when reviewers configured):** `chain-ctl complete` requires `chain-ctl ack` and a verified `chain-ctl review` receipt bound to the exact attempt and expected commit (`HEAD` for `merged`, `base_sha` for `adversarial-review` `path_a_clean`) with `VERDICT: PASS`, `CRITICAL: 0`, `IMPORTANT: 0`, `ESCALATED: 0`, `COVERAGE: COMPLETE` (or an exact receipt-bound owner override via `chain-ctl review-budget --override-verdict`). Malformed, contradictory, partial, or `FAIL` outputs never establish clearance; a failed repeat review clears `reviewed_head_sha` and any prior override.
 - **Path A (clean — zero repo changes):**
-  1. Execute required checks through `chain-ctl check --dir <dir> --link <id> --attempt <attempt_id> --name <label> -- <cmd...>` so a controller-registered passing receipt + SHA-256 digest is recorded in `chain.json` bound to `attempt_id` and `base_sha`. (For `adversarial-review` links, also run `chain-ctl review` on `base_sha`.)
+  1. Execute required checks through `chain-ctl check --dir <dir> --link <id> --attempt <attempt_id> --name <label> -- <cmd...>` so a controller-registered passing receipt + SHA-256 digest is recorded in `chain.json` bound to `attempt_id` and `base_sha`. (For `adversarial-review` links, also run `chain-ctl review` on `base_sha` and confirm `VERDICT: PASS`.)
   2. Write measured evidence to `<attempt-dir>/report.md` containing **exactly one standalone line** `VERDICT: PATH_A_CLEAN` (or `VERDICT: NO_CHANGE` for `verified_no_change`).
   3. Keep worktree clean (`HEAD == base_sha`, zero untracked/dirty files). Open **no PR**, make **no version bump**, create **no tag**.
   4. Run `chain-ctl complete --outcome path_a_clean` (or `verified_no_change`), then `chain-ctl next`.
 - **Path B (defects or actionable improvements found):**
-  1. Fix the findings in the worktree, add regression tests, run `chain-ctl review` and verification checks.
-  2. Push (`git push -u origin <branch>`), open PR, merge cleanly.
-  3. Run `chain-ctl complete --outcome merged --pr <N>`, then `chain-ctl next`.
+  1. Keep fixes strictly within scope (and for `ci-audit`, strictly surgical under `ci_audit_diff_warn_lines` — defer large production refactors via `chain-ctl defer` or an external tracking item).
+  2. Add regression tests, commit tracking updates, run `chain-ctl review` to `PASS`, and run `chain-ctl complete --outcome merged --check-ready`.
+  3. Push (`git push -u origin <branch>`), open PR, merge cleanly (skipping `pr-merge-flow` Step 8 deep review; re-running `review` + `--check-ready` if bot-fixes move `HEAD`).
+  4. Run `chain-ctl complete --outcome merged --pr <N>`, then `chain-ctl next`.
 
 ## Tag Collision Recovery (`versioning != "none"`)
 
@@ -76,9 +128,12 @@ If another parallel chain publishes `<candidate>` first and `git push` rejects:
 
 | Condition | Action |
 |---|---|
-| Single **reviewer** provider hits auth expiry, quota, or weekly cap | Automatic fallthrough inside `chain-ctl review` to the next allowlisted reviewer |
-| **All** configured reviewers in `reviewers[]` fail | **Hard stop** (`chain-ctl block`) — never ship unreviewed code silently |
-| **Worker** live-API test/service hits `401`/`403`, quota/spend limit, or persistent `429` | **Hard stop** (`chain-ctl block`) immediately — zero retry hammering |
-| Unrecoverable build/test failure after 3 bounded fix attempts | **Hard stop** (`chain-ctl block`), keep worktree intact |
-| Sign-Off Gate hits unapproved spec fork or breaking change | **Hard stop** (`chain-ctl block`), state options clearly in `report.md` |
-| `pr-merge-flow` escalates an architectural thread or hits convergence limit | **Hard stop** (`chain-ctl block`), leave PR & worktree for owner |
+| Single **reviewer** provider hits auth expiry, quota, or weekly cap | Automatic fallthrough inside `chain-ctl review` to the next allowlisted reviewer (surfaces `REVIEWER_DEGRADED` in `status` after 2 consecutive failures) |
+| **All** configured reviewers fail with persistent auth/quota error | **Hard stop immediately** (`chain-ctl block --code review_infra_failure`) — `chain-ctl review` refuses retries until repaired and reset via `review-budget --operator --reset-infra-failures` |
+| **All** configured reviewers fail with transient timeout/exec errors | Bounded retries (`max_transient_review_retries`, default `2`), then **hard stop** (`chain-ctl block --code review_infra_failure`) |
+| Link review budget exhausted (`completed_rounds >= max_review_rounds`) | **Hard stop** (`chain-ctl block --code review_round_cap_exceeded`) with trajectory, stopping question, and 3 concrete options in `report.md` |
+| Two successive rounds trip divergence signals (`early_stop_triggered`) | **Hard stop** (`chain-ctl block --code review_divergence_bound`) with trajectory, stopping question, and 3 concrete options in `report.md` |
+| **Worker** live-API test/service hits `401`/`403`, quota/spend limit, or persistent `429` | **Hard stop** (`chain-ctl block --code other`) immediately — zero retry hammering |
+| Unrecoverable build/test failure after 3 bounded fix attempts | **Hard stop** (`chain-ctl block --code build_failure`), keep worktree intact |
+| Sign-Off Gate or reviewer hits unapproved spec fork, architectural redesign, or fenced `out_of_scope` edit | **Hard stop** (`chain-ctl block --code spec_departure`), state options clearly in `report.md` |
+| `pr-merge-flow` escalates an architectural thread or hits convergence limit | **Hard stop** (`chain-ctl block --code pr_escalation`), leave PR & worktree for owner |

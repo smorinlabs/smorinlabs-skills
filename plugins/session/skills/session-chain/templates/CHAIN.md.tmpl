@@ -18,7 +18,12 @@ ${GOAL}
 - **Worker agent:** `${AGENT}` (CLI folder trust: `${TRUST_MODE}`, yolo: `${YOLO_MODE}`)
 - **Concurrency:** `single_flight=${SINGLE_FLIGHT}`
 - **Versioning:** `${VERSIONING}`
-- **Skill protocols:** `${SKILL_DIR}/references/link-protocols.md`
+- **Review convergence budgets:** `${MAX_REV_IMPL}` rounds (`implement`/`hardening`/`custom`), `${MAX_REV_AUDIT}` rounds (`ci-audit`/`validate`/`adversarial-review`); churn warn `${CHURN_WARN_RATIO}x`; `ci-audit` Path B warn `${CI_AUDIT_WARN_LINES}` lines
+- **Skill protocols (authoritative convergence & triage rules):** `${SKILL_DIR}/references/link-protocols.md`
+
+## Threat Model & Non-Goals
+
+${THREAT_MODEL}
 
 ## Standing Rules
 
@@ -26,8 +31,8 @@ ${GOAL}
 2. **Never delete your own worktree.** Link N+1's Orient step or `closeout` prunes prior completed worktrees once your agent has exited cleanly and written its exit marker.
 3. **Pass immutable attempt identity on every mutation.** Pass `--link <id> --attempt <attempt_id>` to `ack`, `check`, `review`, `complete`, and `block`; pass `--from <id> --attempt <attempt_id>` to `defer`; pass `--by <id> --attempt <attempt_id>` to `resolve`.
 4. **Explicit push destination.** Worktrees are created with `--no-track`. First push must name the feature branch explicitly: `git push -u origin <branch>`.
-5. **Carry-forward discipline.** Disposition every open item in `${CHAIN_DIR}/carry-forward.md` targeting your link via `chain-ctl resolve` before calling `complete`.
-6. **Hard stops.** Call `chain-ctl block` and leave your worktree intact on unapproved spec departures, 3 failed bounded test-fix loops, worker live-API auth/quota failures, or when all configured reviewers fail.
+5. **Carry-forward discipline.** Disposition every open item in `${CHAIN_DIR}/carry-forward.md` targeting your link via `chain-ctl resolve` (`fixed`, `deferred`, `external --ref <artifact>`, or `dropped`) before calling `complete`.
+6. **Hard stops.** Call `chain-ctl block --code <reason_code>` and leave your worktree intact on unapproved spec or fenced-boundary departures, review round cap or 2-wave divergence early stop, 3 failed bounded test-fix loops, worker live-API auth/quota failures, or persistent/capped reviewer infrastructure failures.
 
 ## Owner Pre-Approvals
 

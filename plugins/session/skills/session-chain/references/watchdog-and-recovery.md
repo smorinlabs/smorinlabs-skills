@@ -46,27 +46,40 @@ cron) that runs:
 python3 <skill-dir>/scripts/chain-ctl status --dir <chain-dir> -o json
 ```
 
-Alert **only** on state transitions or anomalies:
+Alert **only** on state transitions or deduplicated anomalies:
 - `state == "READY"` and `ready_alert == true` (`ready_seconds >= ready_alert_minutes * 60`)
 - `state in ("BLOCKED", "AMBIGUOUS", "COMPLETE")`
 - Any active link with `health in ("STALLED_PROMPT", "STALLED_SILENT", "UNACKED_IDLE", "CRASHED")`
 - Any active link with `health == "UNKNOWN"` on **2 consecutive** polls
+- Any new entry in top-level `anomalies[]` (deduplicate alerts on the 4-tuple `(link_id, attempt_id, code, round)` so each round/condition alerts once):
+  - `REVIEW_ROUND_HIGH` (`review_rounds >= max(2, max_review_rounds - 1)` without `PASS`)
+  - `REVIEW_CAP_REACHED` (link hit its review round budget without `PASS`)
+  - `REVIEW_CHURN_HIGH` (`cumulative_churn_ratio >= review_churn_warn_ratio`)
+  - `CI_AUDIT_DIFF_HIGH` (`ci-audit` Path B branch reached `ci_audit_diff_warn_lines`)
+  - `REVIEW_DIVERGING` (same-reviewer blockers non-decreasing or majority of blockers targeting review-added code)
+  - `REVIEW_EARLY_STOP` (2 successive rounds tripped divergence signals without `PASS`)
+  - `REVIEWER_DEGRADED` (a configured primary/fallback reviewer failed ≥ 2 consecutive review calls, e.g., expired OAuth silently falling back to another CLI; excludes skipped same-agent-family reviewers)
 
 Stop the recurring watchdog automatically once `state in ("COMPLETE", "BLOCKED")`.
 Register at most one active watchdog per chain via `chain-ctl watchdog --dir <dir> --scheduler <name> --ref <job-id>` (and `--clear` on completion) to avoid duplicate monitors.
+**Re-arming after `BLOCKED` recovery:** When you resolve a `BLOCKED` link and call `chain-ctl resume --dir <dir>`, clear the prior stopped watchdog (`chain-ctl watchdog --dir <dir> --clear`) and register a fresh recurring watchdog if you still want automated monitoring during the rest of the chain.
 
-## Crash & Reboot Recovery Playbook
+## Crash, Cap & Reboot Recovery Playbook
 
-1. **Inspect first:** Run `chain-ctl status --dir <chain-dir> -o text`.
+1. **Inspect first:** Run `chain-ctl status --dir <chain-dir> -o text` (or `-o json`) to inspect state, `REV` rounds (`completed/cap`), `blocker_code`, and `anomalies[]`.
 2. **If `PAUSED` or `READY`:** Run `chain-ctl resume --dir <chain-dir>` to clear pause (fail-closed) and advance.
-3. **If `RUNNING` with `CRASHED` health (or `BLOCKED` after fixing the cause):**
-   - Run `chain-ctl resume --dir <chain-dir>`.
+3. **If `RUNNING` with `CRASHED` health (or `BLOCKED` after resolving the cause):**
+   - Review budgets are tracked **link-wide** across attempts — running plain `chain-ctl resume` preserves consumed review rounds (never silently refills) and cleanly excludes the recovering link's own open PR when `block_on_open_prs: true` (while still refusing unrelated open PRs).
+   - **While link is still `running` (paused asking operator):** Use `chain-ctl review-budget --dir <dir> --link <id> --operator` with `--grant <1..4>`, `--override-verdict --review-id <rev-id> --head-sha <SHA>`, or `--reset-infra-failures`, plus `--reason "<why>"`.
+   - **After link exited / called `block`:** Run `chain-ctl resume --dir <dir>` (adding `--grant-review-rounds <1..4>` if you authorize more review rounds, and `--reason "<operator recovery direction>"` to inject explicit guidance into the new attempt's `brief.md`). If shipping with an owner verdict override instead of another review round, run `chain-ctl review-budget --dir <dir> --link <id> --operator --override-verdict --review-id <rev-id> --head-sha <SHA> --reason "<why>"` before or after resuming.
    - `resume` verifies worktree ownership/branch, preserves all existing commits and uncommitted edits in place (never resets or recreates the branch), allocates a fresh `attempt_id`, and relaunches with recovery instructions in `brief.md`.
-   - If `attempt >= max_attempts`, inspect why it failed repeatedly before passing `--force-retry`.
-4. **If `AMBIGUOUS`:**
+   - If `attempt >= max_attempts`, inspect why it failed repeatedly before passing `--force-retry` (`--force-retry` overrides `max_attempts` only — it never refills review budget or overrides `UNKNOWN` health).
+4. **If `REVIEWER_DEGRADED` or `review_infra_failure`:**
+   - Re-authenticate or fix quota for the degraded reviewer CLI, verify with `chain-ctl preflight --dir <dir> --probe-auth`, and (if the active attempt is still `running`) clear the infra gate via `chain-ctl review-budget --dir <dir> --link <id> --operator --reset-infra-failures --reason "re-authenticated <cli>"`.
+5. **If `AMBIGUOUS`:**
    - Check `rex session list --json` and `rex window list -s <session_id> --json`.
    - Confirm no duplicate worker tab is running (close any abandoned unreleased wrapper tab if present), then run `chain-ctl block --dir <dir> --link <id> --operator --reconciled-no-worker --reason "reconciled ambiguous launch"` followed by `chain-ctl resume --dir <dir>`.
-5. **Stale local repository claim (`single_flight == "repo"`):**
+6. **Stale local repository claim (`single_flight == "repo"`):**
    - Repository claims live under `${XDG_DATA_HOME:-$HOME/.local/share}/session-chain/_claims/` and apply to the local machine only.
    - If another chain crashed while holding the claim, run `chain-ctl claim-release --dir <dir>` (which verifies the owning attempt is terminal or `CRASHED` before releasing).
 

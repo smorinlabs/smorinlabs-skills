@@ -33,22 +33,36 @@ and self-reconciling; and `carry-forward.md` is a derived view regenerated from
   Link N+1's Orient step or `closeout` removes prior worktrees only after
   verifying the agent exited, zero processes occupy the worktree, the branch
   tip is unchanged, and no dirty or unexpected ignored files exist.
-- **Outcome-specific verification:** Merged links verify PR identity, REST
-  `merged: true`, matching head SHA, and remote default-branch reachability.
-  Clean conditional links (`path_a_clean`, `verified_no_change`) require a
-  controller-executed `chain-ctl check` receipt bound to `attempt_id` and
-  `base_sha` plus a structured verdict in `report.md`.
-- **Cross-model read-only review ladder:** `chain-ctl review` scrubs ambient
-  credential overrides (such as `ANTHROPIC_API_KEY`), passes explicit read-only
-  flags, preserves separate outputs per review invocation, rejects empty or
-  auth-error banners even on exit `0`, and falls through cleanly across
-  allowlisted reviewer CLIs.
+- **Outcome-specific verification & pre-merge check:** Merged links verify PR
+  identity, REST `merged: true`, matching head SHA, remote default-branch
+  reachability, and cleared cross-model review integrity; `complete --check-ready`
+  validates all merge preconditions read-only *before* `gh pr merge` so
+  unreviewed bot-fix commits never merge. Clean conditional links
+  (`path_a_clean`, `verified_no_change`) require a controller-executed
+  `chain-ctl check` receipt bound to `attempt_id` and `base_sha`, a structured
+  verdict in `report.md`, and (for `adversarial-review` `path_a_clean`) a
+  cleared `VERDICT: PASS` review on `base_sha`.
+- **Bounded cross-model review convergence:** `chain-ctl review` enforces
+  atomic `pending_review` reservations, link-wide round budgets (default `4`
+  for `implement`/`hardening`/`custom`, `3` for `ci-audit`/`validate`/
+  `adversarial-review`), controller-generated diff artifacts
+  (`changed-files.txt`, bounded `diff.patch`, Round 2+ `prior-review.md`), an
+  always-on Review Contract Envelope wrapping untrusted worker notes, strict
+  contiguous 7-line verdict parsing, cumulative churn & 2-wave divergence early
+  stops, and SHA-256 receipt/prompt/output verification through `closeout`.
+  Operators can extend budgets or bind exact receipt overrides via
+  `chain-ctl review-budget` or `resume --grant-review-rounds --reason`, and
+  `status` / `--watchdog` surface `anomalies[]` (`REVIEW_ROUND_HIGH`,
+  `REVIEW_CAP_REACHED`, `REVIEW_CHURN_HIGH`, `CI_AUDIT_DIFF_HIGH`,
+  `REVIEW_DIVERGING`, `REVIEW_EARLY_STOP`, `REVIEWER_DEGRADED`).
 - **Safe tab closeout & crash recovery:** Finished Rex tabs stay open until
   `closeout` (or opt-in `--auto-close-prev`). Automatic tab closure enforces
   single-pane, verified-idle, and caller-identity checks (refusing split panes
   or Codex's unreliable inherited `REX_BLOCK`). Failed Rex queries always
   produce `UNKNOWN` health — never false `CRASHED` — and recovery reuses the
-  preserved worktree without discarding commits or uncommitted edits.
+  preserved worktree without discarding commits or uncommitted edits, preserves
+  consumed review rounds across attempts, and excludes the recovering link's
+  own open PR under `block_on_open_prs`.
 
 **Triggers on:** "create a chain", "run these projects as a chain", "chain
 these in Rex", "check chain status", "pause the chain", "resume the chain", or
