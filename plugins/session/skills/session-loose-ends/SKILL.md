@@ -126,7 +126,7 @@ axis that matters: did anyone agree to it, and who has to move next.
    | Scratch file / patch backing a PR | that PR read back as `merged=true`; until then the file may be the only copy of content not yet upstream |
    | Scratch file backing nothing | immediately — no dependent, no wait |
    | Background job / browser tab | the work it was opened for is complete |
-   | brot object still `active` for a merged PR, or for a branch or worktree already gone from Git | the PR read back as `merged=true`, **and** the `brot reconcile --open-only --dry-run -o json` change set is non-empty and touches only that object |
+   | brot object still `active` for a merged PR, or for a branch or worktree already gone from Git | the PR read back as `merged=true`, **and** the `brot reconcile --open-only --dry-run -o json` change set, read after any adoption, is non-empty and touches only the objects its row names |
 
    **Verifying `merged=true` is a probe, not an assumption.** Read it back
    REST-first — GraphQL (`gh pr view` / `gh pr list`) rate-limits on this
@@ -181,9 +181,13 @@ axis that matters: did anyone agree to it, and who has to move next.
    row, never under "clean all recommended". A merged PR's brot object, or a
    tracked branch or worktree already gone from Git, that is still `active`
    gets a 🧹 row for `brot reconcile --open-only` instead of
-   `brot object clean` (release condition in the table above). Reconcile
-   acts only on this session's objects, so an orphaned one first needs its
-   own adopt consent; before that, its dry-run change set is empty. The
+   `brot object clean` (release condition in the table above). One
+   reconcile run covers all such objects of this session, so they share one
+   row that names each of them. Reconcile acts only on this session's
+   objects, so an orphan's change set stays empty until it is adopted: once
+   its PR reads back `merged=true`, offer the orphan with
+   `brot object adopt <obj>` as the row's first step, and check the rest of
+   the release condition on the change set read after that adoption. The
    dry-run change set is the evidence, and an empty one is reported as a
    no-op, not run.
 
@@ -311,8 +315,11 @@ axis that matters: did anyone agree to it, and who has to move next.
    a raw Git delete. When the user explicitly asks to override a named
    refusal on a named item, show that refusal, then run `brot object clean
    <obj> --force-agent --override <key> --reason "<the user's request>"`
-   plus the item's consent flags; a key brot marks as never overridable
-   stays a blocker. Close out with
+   plus the item's consent flags with `--dry-run -o json` first and show
+   its plan, including any gitignored-content warning. Run it for real only
+   if that plan reveals no further refusal and no effect the user has not
+   seen; otherwise it goes back to the user. A key brot marks as never
+   overridable stays a blocker. Close out with
    **every ID accounted for** — cleaned, kept, skipped, or handed off:
 
    | ID | Finding | Decision | Result |

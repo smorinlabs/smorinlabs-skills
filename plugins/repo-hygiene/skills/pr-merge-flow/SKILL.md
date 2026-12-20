@@ -393,8 +393,8 @@ the guard. No check or owner hold is bypassed.
   user > repo CLAUDE.md/AGENTS.md > GitHub settings > default `--merge`.
   Preserve authorized `delete-branch` preferences. When `command -v brot`
   succeeds and step 9's read-only `brot status --repo` lookup, run before the
-  merge, matches the PR's local branch or the worktree that holds it, or
-  leaves their tracking unknown (as step 9 defines it), merge without
+  merge, matches the PR's local branch, its remote branch, or the worktree
+  that holds the branch, or leaves their tracking unknown (as step 9 defines it), merge without
   `--delete-branch`, and report that the deletion moves to step 9.
   `gh pr merge --delete-branch` deletes them with `git worktree remove` and
   `git branch -D`, outside brot's checks and backup. Respect the required merge
@@ -574,11 +574,12 @@ authorization, "PR cleanup", and `--auto` never cover it.
 
 `gh pr merge` normally closes the PR's object itself. If `brot status` still
 lists it as `active`, or lists a branch the merge's `delete-branch` removed,
-add one C item for `brot reconcile --open-only`. Reconcile acts only on
-current-session objects, so an orphaned object first needs its own adopt
-consent (table above); before that, its change set is empty. Show the
-`--dry-run -o json` change set as evidence. The item runs only if every
-change maps to it; an empty change set is reported as a no-op, not run.
+add one C item for `brot reconcile --open-only` that names every such
+object. Reconcile acts only on current-session objects, so an orphaned object
+first needs its own adopt consent (table above); before that, its change set
+is empty. Show the `--dry-run -o json` change set as evidence. The item runs
+only if every change touches an object it names; an empty change set is
+reported as a no-op, not run.
 
 Typical needs-cleanup findings, with the Git command for untracked items:
 
@@ -625,15 +626,19 @@ For tracked items, selecting the C ID is the explicit user approval that
 item depends on that item: brot refuses to delete a checked-out branch, so
 the branch's survey-time dry run shows that refusal as the dependency, not as
 a blocker. Immediately before executing, after any dependency or adopt step,
-re-run `brot object clean <obj> --dry-run -o json`; a plan that differs from
-the one shown is a changed target. Any other brot refusal is a blocker like a
+re-run the item's own dry run (`brot object clean <obj> --dry-run -o json`,
+or `brot reconcile --open-only --dry-run -o json` for a reconcile item); a
+plan or change set that differs from the one shown is a changed target. Any other brot refusal is a blocker like a
 `-d` refusal: report it and the remedy it names. Never answer a refusal on
 your own with a force or override flag (`--force`, `--override`,
 `--force-agent`), never with `--mode hard`, and never with a raw Git delete.
 When the user explicitly asks to override a named refusal on a named item,
 show that refusal, then run `brot object clean <obj> --force-agent --override
-<key> --reason "<the user's request>"` plus the item's consent flags; a key
-brot marks as never overridable stays a blocker. `brot sweep` is a broad command:
+<key> --reason "<the user's request>"` plus the item's consent flags with
+`--dry-run -o json` first and show its plan, including any gitignored-content
+warning. Run it for real only if that plan reveals no further refusal and no
+effect the user has not seen; otherwise it goes back to the user. A key brot
+marks as never overridable stays a blocker. `brot sweep` is a broad command:
 use it only when its `--dry-run` set is shown in full and every entry maps to
 a selected C ID.
 
