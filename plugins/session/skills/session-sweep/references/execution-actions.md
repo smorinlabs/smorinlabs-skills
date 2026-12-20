@@ -34,12 +34,12 @@ Before any mutation, run:
    "$SWEEP_CLI" backup-dirty --out-dir "$SWEEP_DIR" --worktree "<path>"
    "$SWEEP_CLI" backup-dirty --out-dir "$SWEEP_DIR" --stash-repo "<repo>" --stash-ref "stash@{0}"
    ```
-   Confirm non-empty patch backup before proceeding.
+   `backup-dirty` writes unique `0600` binary `.patch` diffs (handling unborn branches via git's empty tree and `--binary --include-untracked` for stashes) plus a companion `0600` `.tar.gz` archive containing actual untracked file contents when untracked files exist. Confirm the backup artifacts exist and cover all tracked + untracked changes before proceeding.
 2. **Close target Rex windows first** so no running agent holds a CWD handle on worktrees about to be removed. Kill any session that reaches `0` windows.
 3. **Verify stuck child pollers exited:** If `anomalies` recorded long-running child pollers (`stuck_poller`), check `ps -p <pid>` after closing the window; only terminate reparented orphans matching the verified command.
 4. **Remove worktrees and branches cleanly:**
    - Clean worktree: `git -C <repo> worktree remove <worktree>` (use `--force` only after step 1 backup and user selection).
-   - Merged branch: prefer `git -C <repo> branch -d <branch>`. Use `-D` only when the branch's PR was verified `CLOSED`/`MERGED`/superseded and the local default branch hasn't fetched it yet.
+   - Merged branch: prefer `git -C <repo> branch -d <branch>`. Use `-D` only when the branch's PR was verified `MERGED` (e.g., squash/rebase merge whose commits aren't reachable from local `main` yet), OR after verifying zero unpushed local commits exist beyond a closed/superseded PR's head (if unpushed local commits exist on a `CLOSED`/unmerged PR branch, save a backup bundle/patch and obtain explicit user confirmation before force-deleting).
    - Remote branch: delete via `git -C <repo> push origin --delete <branch>` only when the PR is verified `MERGED`.
    - Fast-forward the main checkout only when it is clean and checked out to the default branch (`git -C <repo> fetch origin --prune && git -C <repo> merge --ff-only origin/<default>`).
    - Run `git -C <repo> worktree prune` per cleaned repo.
@@ -47,13 +47,14 @@ Before any mutation, run:
 
 ## Bucket 2 — Only merging left
 
-Delegate every PR to `pr-merge-flow` (`mode: merge`, honoring each repository's merge settings — never `--squash` when `allow_squash_merge: false`).
+Delegate every existing PR to `pr-merge-flow` (`mode: merge`, honoring each repository's merge settings — never `--squash` when `allow_squash_merge: false`).
 
 1. **Isolate checkouts:** Work exclusively inside each PR's own linked worktree. Never touch a primary checkout occupied by another active session.
-2. **Parallelize independent PRs; serialize coupled PRs:**
+2. **Handle `2b` (`ONLY_MERGING_PREP`) items without a PR yet:** When `merge_prep_reasons` reports no open PR yet (local commits or uncommitted work on a feature branch), inspect the branch inside its isolated worktree, commit/push any verified ready changes, open the PR with `gh pr create` (or pause and report back to the user if commit scope or PR framing needs a decision), and only then delegate the created PR to `pr-merge-flow`.
+3. **Parallelize independent PRs; serialize coupled PRs:**
    - PRs in different repositories or non-overlapping non-migration branches run safely in parallel.
    - PRs listed in `collisions.migration_collisions` (or stacked in the same repo) must merge sequentially so each subsequent PR rebases onto the updated `origin/<default>` with cumulative schema constraints and clean migration numbering.
-3. **Post-merge cleanup stays gated:** Present `pr-merge-flow`'s mandatory inline C-numbered post-merge cleanup survey (including worktrees, local/remote branches, and Rex tabs) for explicit confirmation rather than silently deleting them.
+4. **Post-merge cleanup stays gated:** Present `pr-merge-flow`'s mandatory inline C-numbered post-merge cleanup survey (including worktrees, local/remote branches, and Rex tabs) for explicit confirmation rather than silently deleting them.
 
 ## Bucket 4 — Blocked on questions
 

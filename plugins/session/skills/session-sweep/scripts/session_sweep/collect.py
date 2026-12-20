@@ -32,6 +32,15 @@ TOKEN_REDACT_RE = re.compile(r"(?:gh[opsu]_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20
 USER_REQUEST_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL)
 SHELL_NAMES = {"zsh", "-zsh", "bash", "-bash", "fish", "-fish", "sh", "-sh", "tcsh", "-tcsh"}
 POLLER_RE = re.compile(r"\b(?:sleep\s+\d+|until\s+|while\s+true|watch\s+)\b")
+GIT_ENV_SCRUB_KEYS = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+)
+MAX_UNTRACKED_HASH_BYTES = 2 * 1024 * 1024  # 2 MiB cap per untracked file for dirty_hash
 
 
 def now_iso() -> str:
@@ -42,6 +51,11 @@ def redact(text: str) -> str:
     return TOKEN_REDACT_RE.sub("[REDACTED]", text)
 
 
+def clean_git_env() -> dict[str, str]:
+    """Scrub inherited git repo-selector env vars so git -C always targets its path."""
+    return {k: v for k, v in os.environ.items() if k not in GIT_ENV_SCRUB_KEYS}
+
+
 def mine_existing_git_dirs(text: str, *, limit: int = 8) -> list[str]:
     """Extract existing local git directory paths mentioned in scrollback or transcript text."""
     found: list[str] = []
@@ -49,13 +63,9 @@ def mine_existing_git_dirs(text: str, *, limit: int = 8) -> list[str]:
     home = str(Path.home())
     for m in LOCAL_DIR_RE.finditer(text):
         raw = m.group(1).rstrip(".,;:)]}'\"")
-        if raw.startswith("~/"):
-            cand = os.path.join(home, raw[2:])
-        else:
-            cand = raw
+        cand = os.path.join(home, raw[2:]) if raw.startswith("~/") else raw
         if cand in seen or cand in ("/", home, "/tmp", "/var", "/etc", "/usr", "/opt"):
             continue
-        # Only inspect concrete directories that contain a .git entry (repo root or worktree).
         if os.path.isdir(cand) and os.path.exists(os.path.join(cand, ".git")):
             real = os.path.realpath(cand)
             if real not in seen:
@@ -70,11 +80,19 @@ def strip_ansi(text: str) -> str:
     return ANSI_RE.sub("", text)
 
 
-def run_cmd(argv: list[str], *, cwd: str | None = None, timeout: int = 20) -> tuple[int, str, str]:
+def run_cmd(
+    argv: list[str],
+    *,
+    cwd: str | None = None,
+    timeout: int = 20,
+    scrub_git_env: bool = False,
+) -> tuple[int, str, str]:
     try:
+        env = clean_git_env() if scrub_git_env else None
         proc = subprocess.run(
             argv,
             cwd=cwd,
+            env=env,
             capture_output=True,
             text=True,
             errors="replace",
@@ -83,6 +101,27 @@ def run_cmd(argv: list[str], *, cwd: str | None = None, timeout: int = 20) -> tu
         return proc.returncode, proc.stdout, proc.stderr
     except (OSError, subprocess.TimeoutExpired) as exc:
         return 127, "", str(exc)
+
+
+def run_cmd_bytes(
+    argv: list[str],
+    *,
+    cwd: str | None = None,
+    timeout: int = 20,
+    scrub_git_env: bool = False,
+) -> tuple[int, bytes, bytes]:
+    try:
+        env = clean_git_env() if scrub_git_env else None
+        proc = subprocess.run(
+            argv,
+            cwd=cwd,
+            env=env,
+            capture_output=True,
+            timeout=timeout,
+        )
+        return proc.returncode, proc.stdout, proc.stderr
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return 127, b"", str(exc).encode("utf-8", errors="replace")
 
 
 def parse_etime_seconds(etime: str) -> int:
@@ -131,12 +170,10 @@ def detect_unsent_prompt_draft(capture_text: str) -> str | None:
         if not m:
             continue
         candidate = m.group(1).strip()
-        # Ignore obvious TUI chrome / hints / markdown blockquotes far above bottom.
         if idx < max(0, len(lines) - 10):
             continue
         if candidate.lower().startswith(("type ", "ask ", "enter ", "press ", "?", "your steps")):
             continue
-        # Look for box-drawing border near prompt line (agent TUI input box).
         window_slice = "\n".join(lines[max(0, idx - 2) : min(len(lines), idx + 3)])
         if any(ch in window_slice for ch in ("─", "━", "╭", "╰", "│")) or line.lstrip().startswith("❯"):
             return redact(candidate[:200])
@@ -264,6 +301,8 @@ def parse_transcript_summary(
             "path": path_str,
             "size_bytes": st.st_size,
             "mtime": mtime_iso,
+            "mtime_ns": st.st_mtime_ns,
+            "ino": st.st_ino,
             "age_seconds": round(age_s, 1),
             "last_turn_at": last_ts or mtime_iso,
             "last_role": last_role,
@@ -289,8 +328,8 @@ def filter_agy_uuids(uuids: list[str], agy_brain_dir: Path | None = None) -> lis
     return real if real else uuids
 
 
-def _collect_ps_table() -> dict[int, dict[str, Any]]:
-    rc, out, _ = run_cmd(["ps", "-axo", "pid=,ppid=,pgid=,tty=,stat=,etime=,command="], timeout=10)
+def _collect_ps_table(timeout: int = 10) -> dict[int, dict[str, Any]]:
+    rc, out, _ = run_cmd(["ps", "-axo", "pid=,ppid=,pgid=,tty=,stat=,etime=,command="], timeout=timeout)
     if rc != 0:
         return {}
     table: dict[int, dict[str, Any]] = {}
@@ -312,12 +351,11 @@ def _collect_ps_table() -> dict[int, dict[str, Any]]:
     return table
 
 
-def _collect_lsof_for_pids(pids: set[int]) -> tuple[dict[int, list[str]], dict[int, list[str]]]:
-    """Return (session_files_by_pid, listening_sockets_by_pid)."""
+def _collect_lsof_for_pids(pids: set[int], timeout: int = 15) -> tuple[dict[int, list[str]], dict[int, list[str]]]:
     if not pids:
         return {}, {}
     pid_arg = ",".join(str(p) for p in sorted(pids))
-    rc, out, _ = run_cmd(["lsof", "-n", "-P", "-p", pid_arg], timeout=15)
+    rc, out, _ = run_cmd(["lsof", "-n", "-P", "-p", pid_arg], timeout=timeout)
     files_by_pid: dict[int, list[str]] = {}
     listen_by_pid: dict[int, list[str]] = {}
     if rc != 0 and not out:
@@ -347,20 +385,24 @@ def _load_pid_registries() -> tuple[dict[int, dict[str, Any]], dict[int, dict[st
     if cdir.is_dir():
         for p in cdir.glob("*.json"):
             try:
-                d = json.loads(p.read_text())
+                d = json.loads(p.read_text(encoding="utf-8"))
+                if not isinstance(d, dict):
+                    continue
                 pid = int(d.get("pid") or p.stem)
                 claude_map[pid] = d
-            except (OSError, ValueError):
+            except (OSError, ValueError, TypeError):
                 continue
     borg1_map: dict[int, dict[str, Any]] = {}
     bdir = Path.home() / ".borg1" / "run"
     if bdir.is_dir():
         for p in bdir.glob("*.json"):
             try:
-                d = json.loads(p.read_text())
+                d = json.loads(p.read_text(encoding="utf-8"))
+                if not isinstance(d, dict):
+                    continue
                 pid = int(d.get("pid") or p.stem)
                 borg1_map[pid] = d
-            except (OSError, ValueError):
+            except (OSError, ValueError, TypeError):
                 continue
     return claude_map, borg1_map
 
@@ -384,15 +426,15 @@ def _descendant_pids(root_pids: list[int], ps_table: dict[int, dict[str, Any]]) 
     return seen
 
 
-def _inspect_herdr_counts() -> dict[str, Any] | None:
+def _inspect_herdr_counts(timeout: int = 10) -> dict[str, Any] | None:
     exe = shutil.which("herdr")
     if not exe:
         return None
-    rc, out, err = run_cmd([exe, "status"], timeout=10)
+    rc, out, err = run_cmd([exe, "status"], timeout=timeout)
     if rc != 0:
         return {"status": "degraded", "error": (err or out)[:200]}
-    rc_w, out_w, _ = run_cmd([exe, "workspace", "list"], timeout=10)
-    rc_a, out_a, _ = run_cmd([exe, "agent", "list"], timeout=10)
+    rc_w, out_w, _ = run_cmd([exe, "workspace", "list"], timeout=timeout)
+    rc_a, out_a, _ = run_cmd([exe, "agent", "list"], timeout=timeout)
     return {
         "status": "ok",
         "status_excerpt": "\n".join(out.splitlines()[:10]),
@@ -401,35 +443,142 @@ def _inspect_herdr_counts() -> dict[str, Any] | None:
     }
 
 
-def inspect_git_dir(path_str: str) -> dict[str, Any]:
-    """Read-only git & worktree inspection for one directory."""
+def _compute_content_dirty_hash(
+    path_str: str,
+    toplevel: str,
+    dirty_lines: list[str],
+    *,
+    has_head: bool,
+    timeout: int = 15,
+) -> tuple[str | None, bool]:
+    """Compute content-sensitive fingerprint over tracked diffs and untracked file bytes."""
+    h = hashlib.sha256()
+    h.update("\n".join(dirty_lines).encode("utf-8"))
+    if not dirty_lines:
+        return h.hexdigest()[:16], True
+
+    complete = True
+    if has_head:
+        rc_d, diff_bytes, _ = run_cmd_bytes(
+            ["git", "--no-optional-locks", "-C", toplevel, "diff", "--binary", "HEAD"],
+            timeout=timeout,
+            scrub_git_env=True,
+        )
+        if rc_d != 0:
+            return None, False
+        h.update(b"\x00DIFF_HEAD\x00")
+        h.update(diff_bytes)
+    else:
+        for extra_args in (["diff", "--binary", "--cached"], ["diff", "--binary"]):
+            rc_d, diff_bytes, _ = run_cmd_bytes(
+                ["git", "--no-optional-locks", "-C", toplevel, *extra_args],
+                timeout=timeout,
+                scrub_git_env=True,
+            )
+            if rc_d != 0:
+                return None, False
+            h.update(b"\x00DIFF_UNBORN\x00")
+            h.update(diff_bytes)
+
+    rc_u, unt_bytes, _ = run_cmd_bytes(
+        ["git", "--no-optional-locks", "-C", toplevel, "ls-files", "--others", "--exclude-standard", "-z"],
+        timeout=timeout,
+        scrub_git_env=True,
+    )
+    if rc_u != 0:
+        return None, False
+    for raw_rel in sorted(p for p in unt_bytes.split(b"\x00") if p):
+        rel = raw_rel.decode("utf-8", errors="surrogateescape")
+        full = os.path.join(toplevel, rel)
+        h.update(b"\x00UNTRACKED\x00")
+        h.update(raw_rel)
+        try:
+            st = os.lstat(full)
+            h.update(f":{st.st_mode}:{st.st_size}:{st.st_mtime_ns}:".encode("ascii"))
+            if os.path.islink(full):
+                h.update(os.readlink(full).encode("utf-8", errors="surrogateescape"))
+            elif os.path.isfile(full):
+                if st.st_size <= MAX_UNTRACKED_HASH_BYTES:
+                    with open(full, "rb") as fh:
+                        h.update(fh.read())
+                else:
+                    complete = False
+        except OSError:
+            complete = False
+            h.update(b":UNREADABLE")
+
+    return h.hexdigest()[:16], complete
+
+
+def inspect_git_dir(path_str: str, *, timeout: int = 15) -> dict[str, Any]:
+    """Read-only, env-isolated git & worktree inspection for one directory."""
     info: dict[str, Any] = {
         "path": path_str,
         "exists": os.path.isdir(path_str),
         "is_git": False,
+        "status_ok": False,
     }
     if not info["exists"]:
         return info
+
     rc, out, _ = run_cmd(
-        ["git", "-C", path_str, "rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir", "--abbrev-ref", "HEAD", "HEAD"],
-        timeout=10,
+        ["git", "--no-optional-locks", "-C", path_str, "rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir"],
+        timeout=timeout,
+        scrub_git_env=True,
     )
     if rc != 0:
         return info
     lines = out.strip().splitlines()
-    if len(lines) < 5:
+    if len(lines) < 3:
         return info
     toplevel = os.path.realpath(lines[0])
     git_dir = os.path.realpath(os.path.join(path_str, lines[1]))
     common_dir = os.path.realpath(os.path.join(path_str, lines[2]))
-    branch = lines[3]
-    head_oid = lines[4]
     is_worktree = git_dir != common_dir
 
-    rc_st, out_st, _ = run_cmd(["git", "-C", path_str, "status", "--porcelain=v2", "--branch"], timeout=10)
-    headers = [l for l in out_st.splitlines() if l.startswith("#")]
-    dirty_lines = [l for l in out_st.splitlines() if not l.startswith("#")]
-    dirty_hash = hashlib.sha256("\n".join(dirty_lines).encode("utf-8")).hexdigest()[:16]
+    # Read branch name and commit OID separately (git --abbrev-ref applies to all subsequent args).
+    rc_br, out_br, _ = run_cmd(
+        ["git", "--no-optional-locks", "-C", path_str, "symbolic-ref", "--short", "HEAD"],
+        timeout=timeout,
+        scrub_git_env=True,
+    )
+    if rc_br == 0 and out_br.strip():
+        branch = out_br.strip()
+    else:
+        rc_ab, out_ab, _ = run_cmd(
+            ["git", "--no-optional-locks", "-C", path_str, "rev-parse", "--abbrev-ref", "HEAD"],
+            timeout=timeout,
+            scrub_git_env=True,
+        )
+        branch = out_ab.strip() if rc_ab == 0 and out_ab.strip() else "HEAD"
+
+    rc_oid, out_oid, _ = run_cmd(
+        ["git", "--no-optional-locks", "-C", path_str, "rev-parse", "--verify", "HEAD^{commit}"],
+        timeout=timeout,
+        scrub_git_env=True,
+    )
+    has_head = rc_oid == 0 and bool(out_oid.strip())
+    head_oid = out_oid.strip() if has_head else ""
+
+    rc_st, out_st, err_st = run_cmd(
+        ["git", "--no-optional-locks", "-C", path_str, "status", "--porcelain=v2", "--branch"],
+        timeout=timeout,
+        scrub_git_env=True,
+    )
+    status_ok = rc_st == 0
+    if status_ok:
+        headers = [l for l in out_st.splitlines() if l.startswith("#")]
+        dirty_lines = [l for l in out_st.splitlines() if not l.startswith("#")]
+        dirty_hash, dirty_fp_complete = _compute_content_dirty_hash(
+            path_str, toplevel, dirty_lines, has_head=has_head, timeout=timeout
+        )
+        if dirty_hash is None:
+            status_ok = False
+    else:
+        headers = []
+        dirty_lines = []
+        dirty_hash = None
+        dirty_fp_complete = False
 
     dirty_files: list[dict[str, Any]] = []
     migration_files: list[str] = []
@@ -456,35 +605,63 @@ def inspect_git_dir(path_str: str) -> dict[str, Any]:
 
     # Determine default branch & ahead/behind without mutating refs
     default_ref = ""
-    rc_sym, out_sym, _ = run_cmd(["git", "-C", path_str, "symbolic-ref", "refs/remotes/origin/HEAD"], timeout=5)
+    rc_sym, out_sym, _ = run_cmd(
+        ["git", "--no-optional-locks", "-C", path_str, "symbolic-ref", "refs/remotes/origin/HEAD"],
+        timeout=timeout,
+        scrub_git_env=True,
+    )
     if rc_sym == 0 and out_sym.strip():
         default_ref = out_sym.strip().replace("refs/remotes/", "")
     else:
         for cand in ("origin/main", "origin/master"):
-            rc_c, _, _ = run_cmd(["git", "-C", path_str, "rev-parse", "--verify", cand], timeout=5)
+            rc_c, _, _ = run_cmd(
+                ["git", "--no-optional-locks", "-C", path_str, "rev-parse", "--verify", cand],
+                timeout=timeout,
+                scrub_git_env=True,
+            )
             if rc_c == 0:
                 default_ref = cand
                 break
 
     ahead, behind = 0, 0
     is_ancestor = False
-    if default_ref:
-        rc_ab, out_ab, _ = run_cmd(["git", "-C", path_str, "rev-list", "--left-right", "--count", f"{default_ref}...HEAD"], timeout=10)
-        if rc_ab == 0 and len(out_ab.strip().split()) == 2:
-            behind, ahead = (int(x) for x in out_ab.strip().split())
-        rc_anc, _, _ = run_cmd(["git", "-C", path_str, "merge-base", "--is-ancestor", "HEAD", default_ref], timeout=5)
+    if default_ref and has_head:
+        rc_ab2, out_ab2, _ = run_cmd(
+            ["git", "--no-optional-locks", "-C", path_str, "rev-list", "--left-right", "--count", f"{default_ref}...HEAD"],
+            timeout=timeout,
+            scrub_git_env=True,
+        )
+        if rc_ab2 == 0 and len(out_ab2.strip().split()) == 2:
+            behind, ahead = (int(x) for x in out_ab2.strip().split())
+        rc_anc, _, _ = run_cmd(
+            ["git", "--no-optional-locks", "-C", path_str, "merge-base", "--is-ancestor", "HEAD", default_ref],
+            timeout=timeout,
+            scrub_git_env=True,
+        )
         is_ancestor = rc_anc == 0
         if ahead > 0:
-            rc_mf, out_mf, _ = run_cmd(["git", "-C", path_str, "diff", "--name-only", f"{default_ref}...HEAD"], timeout=10)
+            rc_mf, out_mf, _ = run_cmd(
+                ["git", "--no-optional-locks", "-C", path_str, "diff", "--name-only", f"{default_ref}...HEAD"],
+                timeout=timeout,
+                scrub_git_env=True,
+            )
             if rc_mf == 0:
                 for fn in out_mf.splitlines():
                     if MIGRATION_PATH_RE.search(fn) and fn not in migration_files:
                         migration_files.append(fn)
 
-    rc_sh, out_sh, _ = run_cmd(["git", "-C", path_str, "stash", "list"], timeout=5)
+    rc_sh, out_sh, _ = run_cmd(
+        ["git", "--no-optional-locks", "-C", path_str, "stash", "list"],
+        timeout=timeout,
+        scrub_git_env=True,
+    )
     stashes = [l for l in out_sh.splitlines() if l.strip()] if rc_sh == 0 else []
 
-    rc_rem, out_rem, _ = run_cmd(["git", "-C", path_str, "remote", "get-url", "origin"], timeout=5)
+    rc_rem, out_rem, _ = run_cmd(
+        ["git", "--no-optional-locks", "-C", path_str, "remote", "get-url", "origin"],
+        timeout=timeout,
+        scrub_git_env=True,
+    )
     origin_url = out_rem.strip() if rc_rem == 0 else ""
     gh_slug = ""
     m_gh = GH_REMOTE_RE.search(origin_url)
@@ -494,17 +671,21 @@ def inspect_git_dir(path_str: str) -> dict[str, Any]:
     info.update(
         {
             "is_git": True,
+            "status_ok": status_ok,
+            "status_error": "" if status_ok else (err_st.strip()[:200] or "git status/diff failed"),
             "toplevel": toplevel,
             "git_common_dir": common_dir,
             "is_worktree": is_worktree,
             "branch": branch,
+            "has_head": has_head,
             "head_oid": head_oid,
             "default_ref": default_ref,
             "ahead": ahead,
             "behind": behind,
             "is_ancestor_of_origin_default": is_ancestor,
-            "dirty_count": len(dirty_lines),
+            "dirty_count": len(dirty_lines) if status_ok else None,
             "dirty_hash": dirty_hash,
+            "dirty_fingerprint_complete": dirty_fp_complete,
             "dirty_files": dirty_files[:30],
             "status_headers": headers,
             "stash_count": len(stashes),
@@ -516,9 +697,13 @@ def inspect_git_dir(path_str: str) -> dict[str, Any]:
     return info
 
 
-def collect_repo_shared_git(common_dir: str, toplevel: str) -> dict[str, Any]:
+def collect_repo_shared_git(common_dir: str, toplevel: str, *, timeout: int = 20) -> dict[str, Any]:
     """Repo-level read-only git facts (worktree list + ls-remote heads)."""
-    rc_wt, out_wt, _ = run_cmd(["git", "-C", toplevel, "worktree", "list", "--porcelain"], timeout=10)
+    rc_wt, out_wt, _ = run_cmd(
+        ["git", "--no-optional-locks", "-C", toplevel, "worktree", "list", "--porcelain"],
+        timeout=timeout,
+        scrub_git_env=True,
+    )
     worktrees: list[dict[str, str]] = []
     cur: dict[str, str] = {}
     for line in out_wt.splitlines():
@@ -532,7 +717,11 @@ def collect_repo_shared_git(common_dir: str, toplevel: str) -> dict[str, Any]:
     if cur:
         worktrees.append(cur)
 
-    rc_ls, out_ls, err_ls = run_cmd(["git", "-C", toplevel, "ls-remote", "--heads", "origin"], timeout=15)
+    rc_ls, out_ls, err_ls = run_cmd(
+        ["git", "--no-optional-locks", "-C", toplevel, "ls-remote", "--heads", "origin"],
+        timeout=timeout,
+        scrub_git_env=True,
+    )
     remote_heads: dict[str, str] = {}
     ls_ok = rc_ls == 0
     if ls_ok:
@@ -555,11 +744,15 @@ GH_REPO_PRS_QUERY = """
 query($owner:String!, $repo:String!) {
   repository(owner:$owner, name:$repo) {
     pullRequests(first:40, orderBy:{field:UPDATED_AT, direction:DESC}) {
+      pageInfo { hasNextPage }
       nodes {
         number title state isDraft url headRefName headRefOid baseRefName
+        isCrossRepository
+        headRepository { nameWithOwner }
         mergeable mergeStateStatus reviewDecision updatedAt mergedAt closedAt
-        files(first:50) { nodes { path } }
+        files(first:50) { pageInfo { hasNextPage } nodes { path } }
         reviewThreads(first:50) {
+          pageInfo { hasNextPage }
           nodes { isResolved isOutdated path line }
         }
         commits(last:1) {
@@ -568,6 +761,7 @@ query($owner:String!, $repo:String!) {
               statusCheckRollup {
                 state
                 contexts(first:40) {
+                  pageInfo { hasNextPage }
                   nodes {
                     __typename
                     ... on CheckRun { name status conclusion }
@@ -584,16 +778,54 @@ query($owner:String!, $repo:String!) {
 }
 """
 
+GH_SINGLE_PR_QUERY = """
+query($owner:String!, $repo:String!, $num:Int!) {
+  repository(owner:$owner, name:$repo) {
+    pullRequest(number:$num) {
+      number title state isDraft url headRefName headRefOid baseRefName
+      isCrossRepository
+      headRepository { nameWithOwner }
+      mergeable mergeStateStatus reviewDecision updatedAt mergedAt closedAt
+      files(first:50) { pageInfo { hasNextPage } nodes { path } }
+      reviewThreads(first:50) {
+        pageInfo { hasNextPage }
+        nodes { isResolved isOutdated path line }
+      }
+      commits(last:1) {
+        nodes {
+          commit {
+            statusCheckRollup {
+              state
+              contexts(first:40) {
+                pageInfo { hasNextPage }
+                nodes {
+                  __typename
+                  ... on CheckRun { name status conclusion }
+                  ... on StatusContext { context state }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+
 
 def _summarize_gh_pr_node(node: dict[str, Any], repo_slug: str) -> dict[str, Any]:
-    threads = (node.get("reviewThreads") or {}).get("nodes") or []
+    rt_obj = node.get("reviewThreads") or {}
+    threads = rt_obj.get("nodes") or []
     unresolved = [t for t in threads if not t.get("isResolved")]
-    files = [f.get("path", "") for f in ((node.get("files") or {}).get("nodes") or []) if f.get("path")]
+    files_obj = node.get("files") or {}
+    files = [f.get("path", "") for f in (files_obj.get("nodes") or []) if f.get("path")]
     mig_files = [f for f in files if MIGRATION_PATH_RE.search(f)]
-    rollup_nodes = ((node.get("commits") or {}).get("nodes") or [])
+    rollup_nodes = (node.get("commits") or {}).get("nodes") or []
     rollup = ((rollup_nodes[-1].get("commit") or {}).get("statusCheckRollup") or {}) if rollup_nodes else {}
     rollup_state = rollup.get("state") or ""
-    contexts = (rollup.get("contexts") or {}).get("nodes") or []
+    ctx_obj = rollup.get("contexts") or {}
+    contexts = ctx_obj.get("nodes") or []
     checks: dict[str, int] = {}
     failing_checks: list[str] = []
     pending_checks: list[str] = []
@@ -610,6 +842,18 @@ def _summarize_gh_pr_node(node: dict[str, Any], repo_slug: str) -> dict[str, Any
             failing_checks.append(name)
         elif concl_u in ("PENDING", "IN_PROGRESS", "QUEUED", "EXPECTED"):
             pending_checks.append(name)
+
+    incomplete_reasons: list[str] = []
+    if (rt_obj.get("pageInfo") or {}).get("hasNextPage"):
+        incomplete_reasons.append("reviewThreads truncated (>50)")
+    if (files_obj.get("pageInfo") or {}).get("hasNextPage"):
+        incomplete_reasons.append("files truncated (>50)")
+    if (ctx_obj.get("pageInfo") or {}).get("hasNextPage"):
+        incomplete_reasons.append("status checks truncated (>40)")
+
+    head_repo = ((node.get("headRepository") or {}).get("nameWithOwner")) or ""
+    is_cross_repo = bool(node.get("isCrossRepository")) or (bool(head_repo) and head_repo.lower() != repo_slug.lower())
+
     return {
         "repo": repo_slug,
         "number": node.get("number"),
@@ -619,6 +863,8 @@ def _summarize_gh_pr_node(node: dict[str, Any], repo_slug: str) -> dict[str, Any
         "url": node.get("url", ""),
         "headRefName": node.get("headRefName", ""),
         "headRefOid": node.get("headRefOid", ""),
+        "headRepository": head_repo,
+        "isCrossRepository": is_cross_repo,
         "baseRefName": node.get("baseRefName", ""),
         "mergeable": node.get("mergeable", ""),
         "mergeStateStatus": node.get("mergeStateStatus", ""),
@@ -636,32 +882,43 @@ def _summarize_gh_pr_node(node: dict[str, Any], repo_slug: str) -> dict[str, Any
         "failing_checks": failing_checks,
         "pending_checks": pending_checks,
         "migration_files": sorted(set(mig_files)),
+        "incomplete_evidence": bool(incomplete_reasons),
+        "incomplete_reasons": incomplete_reasons,
     }
 
 
-def collect_github_prs(repo_slugs: set[str], extra_pr_refs: set[str]) -> tuple[dict[str, list[dict[str, Any]]], dict[str, Any]]:
-    """Batch-collect GitHub PR state via GraphQL (one query per repo + alias query for mined refs)."""
+def collect_github_prs(
+    repo_slugs: set[str],
+    extra_pr_refs: set[str],
+    *,
+    inspected_branches_by_repo: dict[str, set[str]] | None = None,
+    timeout: int = 25,
+) -> tuple[dict[str, list[dict[str, Any]]], dict[str, Any]]:
+    """Batch-collect GitHub PR state via GraphQL (one query per repo + targeted lookups)."""
     if not shutil.which("gh"):
-        return {}, {"status": "degraded", "reason": "gh CLI not found on PATH"}
+        return {}, {"status": "degraded", "reason": "gh CLI not found on PATH", "errors": {}}
     prs_by_repo: dict[str, list[dict[str, Any]]] = {}
     errors: dict[str, str] = {}
+    truncated_repos: set[str] = set()
 
-    def fetch_repo(slug: str) -> tuple[str, list[dict[str, Any]] | None, str]:
+    def fetch_repo(slug: str) -> tuple[str, list[dict[str, Any]] | None, bool, str]:
         owner, _, repo = slug.partition("/")
         if not owner or not repo:
-            return slug, None, "invalid repo slug"
+            return slug, None, False, "invalid repo slug"
         rc, out, err = run_cmd(
             ["gh", "api", "graphql", "-f", f"query={GH_REPO_PRS_QUERY}", "-F", f"owner={owner}", "-F", f"repo={repo}"],
-            timeout=25,
+            timeout=timeout,
         )
         if rc != 0:
-            return slug, None, (err or out).strip()[:300]
+            return slug, None, False, (err or out).strip()[:300]
         try:
             data = json.loads(out)
-            nodes = (((data.get("data") or {}).get("repository") or {}).get("pullRequests") or {}).get("nodes") or []
-            return slug, [_summarize_gh_pr_node(n, slug) for n in nodes if isinstance(n, dict)], ""
+            pr_conn = ((data.get("data") or {}).get("repository") or {}).get("pullRequests") or {}
+            nodes = pr_conn.get("nodes") or []
+            has_more = bool((pr_conn.get("pageInfo") or {}).get("hasNextPage"))
+            return slug, [_summarize_gh_pr_node(n, slug) for n in nodes if isinstance(n, dict)], has_more, ""
         except ValueError as exc:
-            return slug, None, str(exc)
+            return slug, None, False, str(exc)
 
     all_slugs = set(repo_slugs)
     for ref in extra_pr_refs:
@@ -670,52 +927,118 @@ def collect_github_prs(repo_slugs: set[str], extra_pr_refs: set[str]) -> tuple[d
             all_slugs.add(slug)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
-        for slug, items, err in ex.map(fetch_repo, sorted(all_slugs)):
+        for slug, items, has_more, err in ex.map(fetch_repo, sorted(all_slugs)):
             if items is not None:
                 prs_by_repo[slug] = items
+                if has_more:
+                    truncated_repos.add(slug)
             else:
                 errors[slug] = err
 
-    # Fetch any specifically referenced PR number that fell outside the 40 most recent in its repo.
+    def fetch_single_pr_graphql(slug: str, num: int) -> dict[str, Any] | None:
+        owner, _, repo = slug.partition("/")
+        rc, out, _ = run_cmd(
+            [
+                "gh",
+                "api",
+                "graphql",
+                "-f",
+                f"query={GH_SINGLE_PR_QUERY}",
+                "-F",
+                f"owner={owner}",
+                "-F",
+                f"repo={repo}",
+                "-F",
+                f"num={num}",
+            ],
+            timeout=timeout,
+        )
+        if rc != 0 or not out.strip():
+            return None
+        try:
+            node = ((json.loads(out).get("data") or {}).get("repository") or {}).get("pullRequest")
+            return _summarize_gh_pr_node(node, slug) if isinstance(node, dict) else None
+        except ValueError:
+            return None
+
     seen_refs = {f"{slug}#{pr['number']}" for slug, plist in prs_by_repo.items() for pr in plist}
-    missing = sorted(r for r in extra_pr_refs if r not in seen_refs)
-    if missing:
-        for ref in missing[:20]:
-            slug, _, num_s = ref.partition("#")
+
+    # For truncated repos (>40 PRs), query open PRs for any inspected non-default branch without a known open PR.
+    if inspected_branches_by_repo:
+        for slug in sorted(truncated_repos):
             if slug in errors:
                 continue
-            rc, out, err = run_cmd(
-                [
-                    "gh",
-                    "pr",
-                    "view",
-                    num_s,
-                    "-R",
-                    slug,
-                    "--json",
-                    "number,title,state,isDraft,url,headRefName,headRefOid,baseRefName,mergeable,mergeStateStatus,reviewDecision,updatedAt,mergedAt,closedAt",
-                ],
-                timeout=15,
-            )
-            if rc == 0 and out.strip():
+            seen_open_branches = {
+                pr.get("headRefName")
+                for pr in prs_by_repo.get(slug, [])
+                if pr.get("state") == "OPEN" and not pr.get("isCrossRepository")
+            }
+            for br in sorted(inspected_branches_by_repo.get(slug, set())):
+                if not br or br in ("main", "master", "HEAD") or br in seen_open_branches:
+                    continue
+                rc, out, err = run_cmd(
+                    ["gh", "pr", "list", "-R", slug, "--state", "open", "--head", br, "--json", "number"],
+                    timeout=timeout,
+                )
+                if rc != 0:
+                    errors[slug] = f"branch PR lookup failed for {br}: {(err or out).strip()[:160]}"
+                    continue
                 try:
-                    d = json.loads(out)
-                    d["repo"] = slug
-                    d.setdefault("unresolved_thread_count", 0)
-                    d.setdefault("unresolved_threads", [])
-                    d.setdefault("checks_rollup_state", "")
-                    d.setdefault("checks_summary", {})
-                    d.setdefault("failing_checks", [])
-                    d.setdefault("pending_checks", [])
-                    d.setdefault("migration_files", [])
-                    prs_by_repo.setdefault(slug, []).append(d)
+                    found = json.loads(out) if out.strip() else []
                 except ValueError:
-                    pass
+                    errors[slug] = f"invalid JSON from branch PR lookup for {br}"
+                    continue
+                for row in found:
+                    num = row.get("number")
+                    if num is None or f"{slug}#{num}" in seen_refs:
+                        continue
+                    pr_obj = fetch_single_pr_graphql(slug, int(num))
+                    if pr_obj:
+                        prs_by_repo.setdefault(slug, []).append(pr_obj)
+                        seen_refs.add(f"{slug}#{num}")
+                    else:
+                        errors[slug] = f"failed GraphQL lookup for {slug}#{num}"
+
+    # Fetch any specifically referenced PR number that fell outside the 40 most recent via GraphQL.
+    missing = sorted(r for r in extra_pr_refs if r not in seen_refs)
+    if len(missing) > 20:
+        for extra_ref in missing[20:]:
+            eslug, _, _ = extra_ref.partition("#")
+            if eslug and eslug not in errors:
+                errors[eslug] = f"referenced PR lookup cap exceeded (skipped {extra_ref})"
+    for ref in missing[:20]:
+        slug, _, num_s = ref.partition("#")
+        if slug in errors or not num_s.isdigit():
+            continue
+        pr_obj = fetch_single_pr_graphql(slug, int(num_s))
+        if pr_obj:
+            prs_by_repo.setdefault(slug, []).append(pr_obj)
+            seen_refs.add(ref)
+        else:
+            # Never fabricate zero blockers on fallback; mark incomplete_evidence explicitly.
+            prs_by_repo.setdefault(slug, []).append(
+                {
+                    "repo": slug,
+                    "number": int(num_s),
+                    "state": "UNKNOWN",
+                    "incomplete_evidence": True,
+                    "incomplete_reasons": ["GraphQL lookup failed for referenced PR"],
+                    "unresolved_thread_count": None,
+                    "unresolved_threads": [],
+                    "checks_rollup_state": "",
+                    "checks_summary": {},
+                    "failing_checks": [],
+                    "pending_checks": [],
+                    "migration_files": [],
+                }
+            )
+            errors[slug] = f"GraphQL lookup failed for {ref}"
 
     probe = {
         "status": "ok" if not errors else ("degraded" if prs_by_repo else "error"),
         "repos_queried": len(all_slugs),
         "repos_ok": len(prs_by_repo),
+        "truncated_repos": sorted(truncated_repos),
         "errors": errors,
     }
     return prs_by_repo, probe
@@ -742,11 +1065,21 @@ def collect_brot_db(brot_db_path: Path | None = None) -> tuple[list[dict[str, An
         objs: list[dict[str, Any]] = []
         for r in rows:
             lkey = r["locator_key"] or ""
-            # Check on-disk existence for worktrees to distinguish live vs stale brot records
             exists_on_disk: bool | None = None
+            wt_real: str | None = None
+            repo_git_real: str | None = None
+            branch_name: str | None = None
             if lkey.startswith("worktree:"):
-                wt_path = lkey[len("worktree:") :].split("?", 1)[0]
-                exists_on_disk = os.path.isdir(wt_path)
+                wt_part, _, rest = lkey[len("worktree:") :].partition("?")
+                wt_real = os.path.realpath(wt_part) if wt_part else None
+                exists_on_disk = os.path.isdir(wt_part)
+                if rest.startswith("repo="):
+                    repo_git_real = os.path.realpath(rest[len("repo=") :])
+            elif lkey.startswith("branch:"):
+                repo_part, _, ref_part = lkey[len("branch:") :].partition("#")
+                repo_git_real = os.path.realpath(repo_part) if repo_part else None
+                if ref_part.startswith("refs/heads/"):
+                    branch_name = ref_part[len("refs/heads/") :]
             objs.append(
                 {
                     "id": r["id"],
@@ -756,6 +1089,9 @@ def collect_brot_db(brot_db_path: Path | None = None) -> tuple[list[dict[str, An
                     "status": r["status"],
                     "orphaned": bool(r["orphaned"]),
                     "exists_on_disk": exists_on_disk,
+                    "worktree_path": wt_real,
+                    "repo_git_dir": repo_git_real,
+                    "branch_name": branch_name,
                 }
             )
         con.close()
@@ -768,6 +1104,9 @@ def compute_collisions_and_churn(
     windows: list[dict[str, Any]],
     git_by_path: dict[str, dict[str, Any]],
     prs_by_repo: dict[str, list[dict[str, Any]]],
+    *,
+    external_wt_owners: dict[str, list[str]] | None = None,
+    external_cwd_owners: dict[str, list[str]] | None = None,
 ) -> dict[str, Any]:
     """Deterministically detect cross-window hazards and active churn."""
     cwd_owners: dict[str, list[int]] = {}
@@ -775,28 +1114,41 @@ def compute_collisions_and_churn(
     for w in windows:
         idx = w["index"]
         seen_cwd: set[str] = set()
+        seen_wt: set[str] = set()
         for b in w["blocks"]:
             c = b.get("cwd") or ""
             if c and c not in seen_cwd:
                 seen_cwd.add(c)
                 cwd_owners.setdefault(c, []).append(idx)
-                gi = git_by_path.get(c)
-                if gi and gi.get("is_worktree"):
-                    wt_owners.setdefault(gi["toplevel"], []).append(idx)
+            gi = git_by_path.get(c)
+            if gi and gi.get("is_worktree") and gi.get("toplevel"):
+                tl = gi["toplevel"]
+                if tl not in seen_wt:
+                    seen_wt.add(tl)
+                    wt_owners.setdefault(tl, []).append(idx)
 
-    shared_cwds = {c: idxs for c, idxs in cwd_owners.items() if len(idxs) > 1}
-    shared_worktrees = {wt: idxs for wt, idxs in wt_owners.items() if len(idxs) > 1}
+    shared_cwds: dict[str, list[Any]] = {}
+    for c, idxs in cwd_owners.items():
+        ext = (external_cwd_owners or {}).get(c, [])
+        if len(idxs) + len(ext) > 1:
+            shared_cwds[c] = [*idxs, *ext]
+
+    shared_worktrees: dict[str, list[Any]] = {}
+    for wt, idxs in wt_owners.items():
+        ext = (external_wt_owners or {}).get(wt, [])
+        if len(idxs) + len(ext) > 1:
+            shared_worktrees[wt] = [*idxs, *ext]
 
     dirty_shared_checkouts: list[dict[str, Any]] = []
-    for c, idxs in shared_cwds.items():
+    for c, owners in shared_cwds.items():
         gi = git_by_path.get(c)
-        if gi and gi.get("is_git") and gi.get("dirty_count", 0) > 0:
+        if gi and gi.get("is_git") and (gi.get("dirty_count") or 0) > 0:
             dirty_shared_checkouts.append(
                 {
                     "cwd": c,
-                    "window_indices": idxs,
+                    "window_indices": owners,
                     "dirty_count": gi["dirty_count"],
-                    "dirty_sample": gi["dirty_files"][:8],
+                    "dirty_sample": gi.get("dirty_files", [])[:8],
                 }
             )
 
@@ -857,16 +1209,16 @@ def classify_tier0(
             "rule": "SELF_WINDOW",
             "reason": "Current session-sweep analysis window",
         }
+    if window.get("rex_degraded"):
+        return None
     if len(blocks) == 1:
         b = blocks[0]
-        # Exited one-shot command block (no foreground/child process, empty CWD, last_exit set)
         if b.get("fg_pid") is None and b.get("ch_pid") is None and not b.get("cwd") and b.get("last_exit") is not None:
             return {
                 "bucket": "SAFE_TO_CLOSE",
                 "rule": "EXITED_ONESHOT",
                 "reason": f"Exited one-shot command block (exit_code={b['last_exit'].get('exit_code')})",
             }
-        # Unused blank shell with zero commands run and no local side effects
         if b.get("tool") == "shell" and b.get("blank_shell") and not b.get("anomalies") and not brot_by_window:
             gi = git_by_path.get(b.get("cwd") or "")
             if not gi or not gi.get("is_worktree"):
@@ -875,7 +1227,6 @@ def classify_tier0(
                     "rule": "BLANK_SHELL",
                     "reason": "Idle shell tab with zero commands executed",
                 }
-        # Actively streaming transcript right now (< 60s old) + live non-shell agent process
         ts = b.get("transcript_summary") or {}
         if (
             b.get("tool") not in ("shell", "unknown")
@@ -894,25 +1245,69 @@ def classify_tier0(
 
 
 def build_clusters(facts: dict[str, Any], *, max_per_cluster: int = 12) -> list[dict[str, Any]]:
-    """Shard windows by repo/project cluster into compact Evidence Packets for semantic subagents."""
+    """Shard windows into repo-connected components so any shared repo stays in one cluster."""
     git_by_path = facts.get("git_by_path") or {}
     repo_shared = facts.get("repo_shared") or {}
     prs_by_repo = facts.get("prs_by_repo") or {}
     windows = facts.get("windows") or []
 
-    groups: dict[str, list[dict[str, Any]]] = {}
-    for w in windows:
-        cluster_key = ""
-        for b in w["blocks"]:
-            gi = git_by_path.get(b.get("cwd") or "")
-            if gi and gi.get("is_git") and gi.get("git_common_dir"):
-                cluster_key = f"repo:{Path(gi['git_common_dir']).parent.name}:{gi['git_common_dir']}"
-                break
-        if not cluster_key:
-            cluster_key = f"session:{w['session_label']}"
-        groups.setdefault(cluster_key, []).append(w)
+    # Union-find over windows sharing ANY git_common_dir across ANY of their panes.
+    parent: dict[int, int] = {int(w["index"]): int(w["index"]) for w in windows}
 
-    # Pack small single-window groups together while keeping same-repo windows strictly together.
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a: int, b: int) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    repo_to_first_win: dict[str, int] = {}
+    win_repos: dict[int, list[str]] = {}
+    for w in windows:
+        idx = int(w["index"])
+        repos: list[str] = []
+        for b in w["blocks"]:
+            for path_cand in [b.get("cwd") or "", *(b.get("mined_dirs") or [])]:
+                gi = git_by_path.get(path_cand)
+                if gi and gi.get("is_git") and gi.get("git_common_dir"):
+                    cdir = gi["git_common_dir"]
+                    if cdir not in repos:
+                        repos.append(cdir)
+                    if cdir in repo_to_first_win:
+                        union(repo_to_first_win[cdir], idx)
+                    else:
+                        repo_to_first_win[cdir] = idx
+        win_repos[idx] = repos
+
+    # Group non-git windows by session label
+    sess_to_first_win: dict[str, int] = {}
+    for w in windows:
+        idx = int(w["index"])
+        if not win_repos[idx]:
+            sl = w["session_label"]
+            if sl in sess_to_first_win:
+                union(sess_to_first_win[sl], idx)
+            else:
+                sess_to_first_win[sl] = idx
+
+    components: dict[int, list[dict[str, Any]]] = {}
+    for w in windows:
+        components.setdefault(find(int(w["index"])), []).append(w)
+
+    groups: list[tuple[str, list[dict[str, Any]]]] = []
+    for root_idx, comp in components.items():
+        all_repos = sorted({r for w in comp for r in win_repos[int(w["index"])]})
+        if all_repos:
+            key = f"repo:{Path(all_repos[0]).parent.name}:{all_repos[0]}"
+        else:
+            key = f"session:{comp[0]['session_label']}"
+        groups.append((key, comp))
+    groups.sort(key=lambda kv: (kv[0], kv[1][0]["index"]))
+
     clusters: list[dict[str, Any]] = []
     current_batch: list[dict[str, Any]] = []
     current_keys: list[str] = []
@@ -922,16 +1317,12 @@ def build_clusters(facts: dict[str, Any], *, max_per_cluster: int = 12) -> list[
         if not current_batch:
             return
         cid = len(clusters) + 1
-        touched_repos: set[str] = set()
         compact_windows: list[dict[str, Any]] = []
         for w in current_batch:
             w_prs: list[dict[str, Any]] = []
             compact_blocks = []
             for b in w["blocks"]:
                 gi = git_by_path.get(b.get("cwd") or "")
-                slug = gi.get("github_slug", "") if gi else ""
-                if slug:
-                    touched_repos.add(slug)
                 mined_git = [
                     git_by_path[d]
                     for d in (b.get("mined_dirs") or [])
@@ -973,6 +1364,7 @@ def build_clusters(facts: dict[str, Any], *, max_per_cluster: int = 12) -> list[
                     "index": w["index"],
                     "session_label": w["session_label"],
                     "window_label": w["window_label"],
+                    "rex_degraded": w.get("rex_degraded", False),
                     "tier0": w.get("tier0"),
                     "brot_objects": w.get("brot_objects", []),
                     "related_prs": w_prs,
@@ -993,8 +1385,7 @@ def build_clusters(facts: dict[str, Any], *, max_per_cluster: int = 12) -> list[
         current_batch = []
         current_keys = []
 
-    for key in sorted(groups.keys()):
-        g = groups[key]
+    for key, g in groups:
         if current_batch and len(current_batch) + len(g) > max_per_cluster:
             flush()
         current_batch.extend(g)
@@ -1020,41 +1411,116 @@ def collect_fleet(
     rex_prefix = [rex_exe, "--autostart=false"]
 
     probes: dict[str, Any] = {}
-    rc_who, out_who, _ = run_cmd(rex_prefix + ["whoami", "--json"], timeout=10)
+    rc_who, out_who, _ = run_cmd(rex_prefix + ["whoami", "--json"], timeout=timeout)
     whoami = json.loads(out_who) if rc_who == 0 and out_who.strip() else {}
     self_block_id = os.environ.get("REX_BLOCK") or whoami.get("block_id")
 
-    rc_ls, out_ls, err_ls = run_cmd(rex_prefix + ["ls", "--json"], timeout=15)
+    rc_ls, out_ls, err_ls = run_cmd(rex_prefix + ["ls", "--json"], timeout=timeout)
     if rc_ls != 0:
         raise RuntimeError(f"rex ls failed: {(err_ls or out_ls).strip()[:300]}")
     ls_data = json.loads(out_ls)
-    raw_sessions = ls_data.get("sessions", ls_data) if isinstance(ls_data, dict) else ls_data
-    if session_filters:
-        fset = set(session_filters)
-        raw_sessions = [
-            s for s in raw_sessions if s.get("session_id") in fset or s.get("label") in fset
-        ]
-    probes["rex"] = {"status": "ok", "session_count": len(raw_sessions)}
+    all_sessions = ls_data.get("sessions", ls_data) if isinstance(ls_data, dict) else ls_data
+    fset = set(session_filters) if session_filters else None
 
-    # 1. Inspect every Rex session's windows & blocks in parallel.
+    # 1. Inspect ALL Rex sessions first (so --session filtering never hides external checkout owners).
+    rex_errors: list[str] = []
+
     def inspect_session(s: dict[str, Any]) -> dict[str, Any]:
         sid = s.get("session_id") or s.get("id")
         slabel = s.get("label") or s.get("name") or sid
-        _, ow, _ = run_cmd(rex_prefix + ["window", "ls", "-s", sid, "--json"], timeout=timeout)
-        _, ob, _ = run_cmd(rex_prefix + ["block", "ls", "-s", sid, "--json"], timeout=timeout)
-        wdata = json.loads(ow) if ow.strip() else {}
-        bdata = json.loads(ob) if ob.strip() else {}
-        wlist = wdata if isinstance(wdata, list) else wdata.get("windows", [])
-        blist = bdata if isinstance(bdata, list) else bdata.get("blocks", [])
-        return {"session_id": sid, "session_label": slabel, "windows": wlist, "blocks": blist}
+        in_scope = True if fset is None else (sid in fset or slabel in fset)
+        rc_w, ow, ew = run_cmd(rex_prefix + ["window", "ls", "-s", sid, "--json"], timeout=timeout)
+        rc_b, ob, eb = run_cmd(rex_prefix + ["block", "ls", "-s", sid, "--json"], timeout=timeout)
+        wlist: list[dict[str, Any]] = []
+        blist: list[dict[str, Any]] = []
+        errs: list[str] = []
+        windows_ok = False
+        blocks_ok = False
+        if rc_w == 0 and ow.strip():
+            try:
+                wd = json.loads(ow)
+                wlist = wd if isinstance(wd, list) else wd.get("windows", [])
+                windows_ok = True
+            except ValueError as exc:
+                errs.append(f"window ls invalid JSON for {slabel}: {exc}")
+        else:
+            errs.append(f"window ls failed for {slabel}: {(ew or ow).strip()[:160]}")
+        if rc_b == 0 and ob.strip():
+            try:
+                bd = json.loads(ob)
+                blist = bd if isinstance(bd, list) else bd.get("blocks", [])
+                blocks_ok = True
+            except ValueError as exc:
+                errs.append(f"block ls invalid JSON for {slabel}: {exc}")
+        else:
+            errs.append(f"block ls failed for {slabel}: {(eb or ob).strip()[:160]}")
+        return {
+            "session_id": sid,
+            "session_label": slabel,
+            "in_scope": in_scope,
+            "windows": wlist,
+            "blocks": blist,
+            "errors": errs,
+            "windows_ok": windows_ok,
+            "blocks_ok": blocks_ok,
+        }
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=12) as ex:
-        sess_details = list(ex.map(inspect_session, raw_sessions))
+        sess_details = list(ex.map(inspect_session, all_sessions))
 
-    # 2. Fetch block RPCs (process, program_status, title) & bounded capture in parallel.
-    block_tasks: list[tuple[str, str, dict[str, Any], dict[str, Any]]] = []
     for sd in sess_details:
+        rex_errors.extend(sd["errors"])
+
+    probes["rex"] = {
+        "status": "ok" if not rex_errors else "degraded",
+        "session_count_total": len(all_sessions),
+        "session_count": sum(1 for sd in sess_details if sd["in_scope"]),
+        "degraded_sessions": [sd["session_id"] for sd in sess_details if sd["errors"]],
+        "errors": rex_errors,
+    }
+
+    # For out-of-scope sessions (when --session is set), inspect only lightweight process/cwd for ownership protection.
+    external_cwd_owners: dict[str, list[str]] = {}
+    external_wt_owners: dict[str, list[str]] = {}
+    ext_tasks: list[tuple[str, str, str]] = []
+    if fset is not None:
+        for sd in sess_details:
+            if not sd["in_scope"]:
+                for b in sd["blocks"]:
+                    ext_tasks.append((sd["session_id"], sd["session_label"], b["block_id"]))
+
+    def fetch_ext_cwd(task: tuple[str, str, str]) -> tuple[str, str]:
+        sid, slabel, bid = task
+        rc, out, _ = run_cmd(rex_prefix + ["block", "call", "-s", sid, "-b", bid, "process"], timeout=timeout)
+        if rc == 0 and out.strip():
+            try:
+                proc = json.loads(out)
+                fg = proc.get("foreground") or proc.get("child") or {}
+                cwd = fg.get("cwd") or ""
+                return slabel, cwd
+            except ValueError:
+                pass
+        return slabel, ""
+
+    ext_cwds_to_inspect: set[str] = set()
+    if ext_tasks:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=12) as ex:
+            for slabel, cwd in ex.map(fetch_ext_cwd, ext_tasks):
+                if cwd:
+                    tag = f"external:{slabel}"
+                    if tag not in external_cwd_owners.setdefault(cwd, []):
+                        external_cwd_owners[cwd].append(tag)
+                    ext_cwds_to_inspect.add(cwd)
+
+    # 2. Fetch full block RPCs + bounded capture for in-scope sessions.
+    block_tasks: list[tuple[str, str, dict[str, Any], dict[str, Any]]] = []
+    in_scope_windows_meta: list[tuple[str, str, dict[str, Any], bool]] = []
+    for sd in sess_details:
+        if not sd["in_scope"]:
+            continue
         wmap = {w["window_id"]: w for w in sd["windows"]}
+        for w in sd["windows"]:
+            in_scope_windows_meta.append((sd["session_id"], sd["session_label"], w, not sd["blocks_ok"]))
         for b in sd["blocks"]:
             block_tasks.append((sd["session_id"], sd["session_label"], wmap.get(b.get("window_id"), {}), b))
 
@@ -1062,15 +1528,18 @@ def collect_fleet(
         sid, slabel, winfo, bsum = task
         bid = bsum["block_id"]
         rpc: dict[str, Any] = {}
+        rpc_errors: list[str] = []
         for method in ("process", "program_status", "title"):
             rc, out, err = run_cmd(rex_prefix + ["block", "call", "-s", sid, "-b", bid, method], timeout=timeout)
             if rc == 0 and out.strip():
                 try:
                     rpc[method] = json.loads(out)
                 except ValueError:
-                    rpc[method] = {"raw": out.strip()}
+                    rpc[method] = {"error": "invalid JSON"}
+                    rpc_errors.append(f"{method}: invalid JSON")
             else:
-                rpc[method] = {"error": err.strip()[:200]}
+                rpc[method] = {"error": (err or out).strip()[:200]}
+                rpc_errors.append(f"{method}: {(err or out).strip()[:120]}")
         rc_c, out_c, err_c = run_cmd(
             rex_prefix + ["capture", "-s", sid, "-b", bid, "--trim", "--unwrap"], timeout=timeout
         )
@@ -1088,6 +1557,7 @@ def collect_fleet(
             "block_id": bid,
             "block_label": bsum.get("label") or "",
             "rpc": rpc,
+            "rpc_errors": rpc_errors,
             "scrollback_tail": tail_text,
             "unsent_draft": detect_unsent_prompt_draft(cap_raw),
             "blank_shell": is_blank_shell_capture(cap_raw),
@@ -1098,8 +1568,8 @@ def collect_fleet(
     with concurrent.futures.ThreadPoolExecutor(max_workers=16) as ex:
         raw_blocks = list(ex.map(fetch_block, block_tasks))
 
-    # 3. Collect ps table, PID registries, and sibling session-inventory in parallel.
-    ps_table = _collect_ps_table()
+    # 3. Collect ps table, PID registries, and sibling session-inventory.
+    ps_table = _collect_ps_table(timeout=timeout)
     claude_pids, borg1_pids = _load_pid_registries()
 
     inv_script = resolve_inventory_script()
@@ -1107,7 +1577,7 @@ def collect_fleet(
     if inv_script:
         rc_i, out_i, err_i = run_cmd(
             [sys.executable, str(inv_script), "list", "--json", "--include-subagents", "--since", "60d"],
-            timeout=90,
+            timeout=timeout,
         )
         if rc_i in (0, 1) and out_i.strip():
             try:
@@ -1124,7 +1594,6 @@ def collect_fleet(
     else:
         probes["session_inventory"] = {"status": "absent", "reason": "session-inventory helper not found"}
 
-    # Gather all PIDs + descendants for one lsof pass
     all_pids: set[int] = set()
     block_pids_map: dict[str, list[int]] = {}
     for b in raw_blocks:
@@ -1140,12 +1609,12 @@ def collect_fleet(
         block_pids_map[b["block_id"]] = desc
         all_pids.update(desc)
 
-    lsof_files, lsof_listen = _collect_lsof_for_pids(all_pids)
+    lsof_files, lsof_listen = _collect_lsof_for_pids(all_pids, timeout=timeout)
     herdr_info: dict[str, Any] | None = None
 
-    # 4. Enrich every block with exact tool, CWD, agent session, transcript summary, and anomalies.
+    # 4. Enrich every block.
     all_mined_prs: set[str] = set()
-    cwds_to_inspect: set[str] = set()
+    cwds_to_inspect: set[str] = set(ext_cwds_to_inspect)
     enriched_blocks: list[dict[str, Any]] = []
 
     for b in raw_blocks:
@@ -1164,7 +1633,6 @@ def collect_fleet(
         pstat = pstat_recs[-1] if pstat_recs else {}
         title = (b["rpc"].get("title") or {}).get("title", "")
 
-        # Match agent session IDs across descendants
         desc = block_pids_map.get(b["block_id"], [])
         raw_ids: list[str] = []
         anomalies: list[dict[str, Any]] = []
@@ -1187,7 +1655,6 @@ def collect_fleet(
                 for m in re.finditer(pat, cmd):
                     raw_ids.append(m.group(1))
             for fn in lsof_files.get(p, []):
-                # Skip crash log filenames explicitly
                 if Path(fn).name.startswith("crash_"):
                     continue
                 for m in UUID_RE.finditer(fn):
@@ -1199,7 +1666,7 @@ def collect_fleet(
 
         if tool == "herdr":
             if herdr_info is None:
-                herdr_info = _inspect_herdr_counts()
+                herdr_info = _inspect_herdr_counts(timeout=timeout)
             anomalies.append({"kind": "nested_multiplexer", "tool": "herdr", "details": herdr_info})
         elif tool == "tmux":
             anomalies.append({"kind": "nested_multiplexer", "tool": "tmux"})
@@ -1208,7 +1675,6 @@ def collect_fleet(
         if tool == "agy":
             uniq_ids = filter_agy_uuids(uniq_ids)
 
-        # Pick best transcript path from session-inventory or direct agy brain lookup
         transcript_path: str | None = None
         for uid in uniq_ids:
             if uid in inv_by_id and inv_by_id[uid].get("transcript"):
@@ -1253,6 +1719,7 @@ def collect_fleet(
                 "program_state": pstat.get("state", ""),
                 "program_msg": redact(str(pstat.get("msg", "")))[:200],
                 "program_updated_at": pstat.get("updated_at", ""),
+                "rpc_errors": b["rpc_errors"],
                 "matched_agent_ids": uniq_ids,
                 "transcript_summary": tsum,
                 "scrollback_tail": b["scrollback_tail"],
@@ -1264,30 +1731,46 @@ def collect_fleet(
             }
         )
 
-    # 5. Deduplicated git & worktree inspection across all CWDs.
+    # 5. Deduplicated git & worktree inspection across all CWDs (including external sessions).
     git_by_path: dict[str, dict[str, Any]] = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=12) as ex:
-        for gi in ex.map(inspect_git_dir, sorted(cwds_to_inspect)):
+        for gi in ex.map(lambda p: inspect_git_dir(p, timeout=timeout), sorted(cwds_to_inspect)):
             git_by_path[gi["path"]] = gi
+
+    for ext_cwd, ext_tags in external_cwd_owners.items():
+        gi = git_by_path.get(ext_cwd)
+        if gi and gi.get("is_worktree") and gi.get("toplevel"):
+            for tag in ext_tags:
+                if tag not in external_wt_owners.setdefault(gi["toplevel"], []):
+                    external_wt_owners[gi["toplevel"]].append(tag)
 
     repo_roots: dict[str, str] = {}
     github_slugs: set[str] = set()
+    inspected_branches_by_repo: dict[str, set[str]] = {}
     for gi in git_by_path.values():
         if gi.get("is_git"):
             repo_roots.setdefault(gi["git_common_dir"], gi["toplevel"])
-            if gi.get("github_slug"):
-                github_slugs.add(gi["github_slug"])
+            slug = gi.get("github_slug", "")
+            if slug:
+                github_slugs.add(slug)
+                if gi.get("branch"):
+                    inspected_branches_by_repo.setdefault(slug, set()).add(gi["branch"])
 
     repo_shared: dict[str, dict[str, Any]] = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
-        for rs in ex.map(lambda kv: collect_repo_shared_git(kv[0], kv[1]), repo_roots.items()):
+        for rs in ex.map(lambda kv: collect_repo_shared_git(kv[0], kv[1], timeout=timeout), repo_roots.items()):
             repo_shared[rs["git_common_dir"]] = rs
 
     # 6. Batched GitHub GraphQL PR collection.
     if use_gh:
-        prs_by_repo, gh_probe = collect_github_prs(github_slugs, all_mined_prs)
+        prs_by_repo, gh_probe = collect_github_prs(
+            github_slugs,
+            all_mined_prs,
+            inspected_branches_by_repo=inspected_branches_by_repo,
+            timeout=timeout,
+        )
     else:
-        prs_by_repo, gh_probe = {}, {"status": "skipped", "reason": "--no-gh"}
+        prs_by_repo, gh_probe = {}, {"status": "skipped", "reason": "--no-gh", "errors": {}}
     probes["github"] = gh_probe
 
     # 7. Global read-only brot.db lookup.
@@ -1297,64 +1780,92 @@ def collect_fleet(
         brot_objects, brot_probe = [], {"status": "skipped", "reason": "--no-brot"}
     probes["brot"] = brot_probe
 
-    # 8. Group blocks into globally numbered windows (#1..#N) and join PRs + brot + Tier 0.
-    by_sess: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    # 8. Build authoritative window list (from window ls + any blocks) so failed block ls never drops windows.
+    blocks_by_win: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for b in enriched_blocks:
-        by_sess.setdefault((b["session_id"], b["session_label"]), []).append(b)
+        blocks_by_win.setdefault((b["session_id"], b["window_id"]), []).append(b)
 
     windows: list[dict[str, Any]] = []
+    seen_win_keys: set[tuple[str, str]] = set()
     widx = 0
-    for (sid, slabel), sblocks in by_sess.items():
-        by_win: dict[tuple[str, str], list[dict[str, Any]]] = {}
-        for b in sblocks:
-            by_win.setdefault((b["window_id"], b["window_label"]), []).append(b)
-        for (wid, wlabel), wblocks in by_win.items():
-            widx += 1
-            related_prs: set[str] = set()
-            matched_brot: list[dict[str, Any]] = []
-            for b in wblocks:
-                related_prs.update(b["mined_prs"])
-                gi = git_by_path.get(b["cwd"])
-                if gi and gi.get("is_git"):
-                    slug = gi.get("github_slug", "")
-                    br = gi.get("branch", "")
-                    if slug and br:
-                        for pr in prs_by_repo.get(slug, []):
-                            if pr.get("headRefName") == br:
-                                related_prs.add(f"{slug}#{pr['number']}")
-                    for bo in brot_objects:
-                        lk = bo["locator_key"]
-                        if (b["cwd"] and f"worktree:{b['cwd']}" in lk) or (br and br not in ("main", "master") and lk.endswith(f"#refs/heads/{br}")):
-                            if bo not in matched_brot:
-                                matched_brot.append(bo)
 
-            win_obj: dict[str, Any] = {
-                "index": widx,
-                "session_id": sid,
-                "session_label": slabel,
-                "window_id": wid,
-                "window_label": wlabel,
-                "blocks": wblocks,
-                "related_pr_refs": sorted(related_prs),
-                "brot_objects": matched_brot,
-            }
-            win_obj["tier0"] = classify_tier0(
-                win_obj,
-                self_block_id=self_block_id,
-                git_by_path=git_by_path,
-                brot_by_window=matched_brot,
-            )
-            windows.append(win_obj)
+    def add_window(sid: str, slabel: str, wid: str, wlabel: str, wblocks: list[dict[str, Any]], degraded: bool) -> None:
+        nonlocal widx
+        widx += 1
+        related_prs: set[str] = set()
+        matched_brot: list[dict[str, Any]] = []
+        block_rpc_degraded = degraded or not wblocks or any(bool(b.get("rpc_errors")) for b in wblocks)
+        for b in wblocks:
+            related_prs.update(b["mined_prs"])
+            gi = git_by_path.get(b["cwd"])
+            if gi and gi.get("is_git"):
+                slug = gi.get("github_slug", "")
+                br = gi.get("branch", "")
+                tl_real = os.path.realpath(gi["toplevel"])
+                cdir_real = os.path.realpath(gi["git_common_dir"])
+                if slug and br:
+                    for pr in prs_by_repo.get(slug, []):
+                        if pr.get("headRefName") == br and not pr.get("isCrossRepository"):
+                            related_prs.add(f"{slug}#{pr['number']}")
+                for bo in brot_objects:
+                    matched = False
+                    if bo.get("worktree_path") and bo["worktree_path"] == tl_real:
+                        matched = True
+                    elif (
+                        bo.get("repo_git_dir") == cdir_real
+                        and bo.get("branch_name")
+                        and br not in ("main", "master", "HEAD")
+                        and bo["branch_name"] == br
+                    ):
+                        matched = True
+                    if matched and bo not in matched_brot:
+                        matched_brot.append(bo)
 
-    collisions = compute_collisions_and_churn(windows, git_by_path, prs_by_repo)
+        win_obj: dict[str, Any] = {
+            "index": widx,
+            "session_id": sid,
+            "session_label": slabel,
+            "window_id": wid,
+            "window_label": wlabel,
+            "rex_degraded": block_rpc_degraded,
+            "blocks": wblocks,
+            "related_pr_refs": sorted(related_prs),
+            "brot_objects": matched_brot,
+        }
+        win_obj["tier0"] = classify_tier0(
+            win_obj,
+            self_block_id=self_block_id,
+            git_by_path=git_by_path,
+            brot_by_window=matched_brot,
+        )
+        windows.append(win_obj)
 
-    facts: dict[str, Any] = {
+    for sid, slabel, winfo, blocks_failed in in_scope_windows_meta:
+        wid = winfo["window_id"]
+        wlabel = winfo.get("label") or wid
+        seen_win_keys.add((sid, wid))
+        add_window(sid, slabel, wid, wlabel, blocks_by_win.get((sid, wid), []), blocks_failed)
+
+    degraded_sess_ids = {sd["session_id"] for sd in sess_details if sd["errors"]}
+    for (sid, wid), wblocks in blocks_by_win.items():
+        if (sid, wid) not in seen_win_keys:
+            add_window(sid, wblocks[0]["session_label"], wid, wblocks[0]["window_label"], wblocks, sid in degraded_sess_ids)
+
+    collisions = compute_collisions_and_churn(
+        windows,
+        git_by_path,
+        prs_by_repo,
+        external_wt_owners=external_wt_owners,
+        external_cwd_owners=external_cwd_owners,
+    )
+
+    return {
         "schema_version": 1,
         "collected_at": collected_at,
         "self_block_id": self_block_id,
         "probes": probes,
         "summary": {
-            "session_count": len(raw_sessions),
+            "session_count": probes["rex"]["session_count"],
             "window_count": len(windows),
             "block_count": len(enriched_blocks),
             "tier0_settled": sum(1 for w in windows if w.get("tier0")),
@@ -1368,4 +1879,3 @@ def collect_fleet(
         "brot_active_objects": brot_objects,
         "collisions": collisions,
     }
-    return facts

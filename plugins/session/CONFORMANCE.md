@@ -153,12 +153,12 @@ Accuracy contract: [skills/session-observe/references/accuracy-guarantees.md](sk
 |---|---|---|
 | Config (§5) | no | no config file; reads tool locations from standard env vars (`HOME`, `XDG_DATA_HOME`, `ANTIGRAVITY_APP_DATA_DIR`, `REX_BLOCK`) and writes only to caller-supplied `--out-dir` |
 | Networked (§10) | yes | read-only `git ls-remote --heads origin` and batched `gh api graphql` with bounded timeouts; degrades explicitly (`probes.github.status = "degraded"`) without silent green |
-| Destructive ops (§8) | no | `collect`, `clusters`, `verify`, `render-tables`, and `check-fresh` are strictly read-only (`--autostart=false`, `sqlite3 mode=ro`); `backup-dirty` only creates `.patch` backups in `--out-dir` |
-| Scripted consumers (R7.2/R7.8) | yes | `allow_abbrev=False`; structured JSON on stdout (and `-o md\|json` on `render-tables`), structured `{"ok": false, "error": {"code", "message"}}` error schema on exits `1` and `2` |
+| Destructive ops (§8) | no | `collect`, `clusters`, `verify`, `render-tables`, and `check-fresh` are strictly read-only (`--autostart=false`, `git --no-optional-locks`, `sqlite3 mode=ro`); `backup-dirty` only creates unique `0600` binary `.patch` and untracked `.tar.gz` backups in `0700` `--out-dir` |
+| Scripted consumers (R7.2/R7.8) | yes | `allow_abbrev=False`; structured JSON on stdout (and `-o md\|json` on `render-tables`). Usage and runtime failures emit `{"ok": false, "error": {"code", "message"}}` on exits `2` and `1`; domain verification/drift gates (`verify --strict`, `check-fresh`) exit `1` with domain payloads (`{"ok": false, "violations": [...]}` or `{"ok": false, "safe_to_act": [...], "drifted": [...], "missing_indices": [...]}`) |
 | Async / long-running | no | bounded parallel read-only collection (seconds-scale) |
 | Streaming / watch | no | one-shot snapshots only |
 | Plugins (R9.11) | no | self-contained stdlib Python ≥ 3.11 package |
-| Caching / offline (R5.9) | yes | persists `sweep-facts.json`, `cluster_*.json`, and `verified.json` fingerprints into caller-specified scratch directory |
+| Caching / offline (R5.9) | yes | persists `sweep-facts.json`, `cluster_*.json`, and `verified.json` fingerprints into caller-specified `0700` scratch directory as `0600` files (`CWE-732`) |
 | Secrets handled (R5.5/R5.6) | yes | never reads credential stores; redacts obvious token patterns (`gh*_`, `sk-`, `Bearer`) from captured scrollback and transcript excerpts |
 
 ### Waived SHOULDs
@@ -172,4 +172,4 @@ Accuracy contract: [skills/session-observe/references/accuracy-guarantees.md](sk
 
 | Date | Standard version | Mode | Result |
 |---|---|---|---|
-| 2026-12-19 | 1.4.14 | plan + review | Implemented stdlib Python ≥ 3.11 helper (`collect`, `clusters`, `verify`, `render-tables`, `check-fresh`, `backup-dirty`), 18 isolated offline tests in `tests/test_session_sweep.py` covering CLI contract and hard accuracy guarantees `G1`–`G6`, plus live read-only smoke test against local Rex (`19` sessions, `38` windows, `15/15` repos via batched GraphQL, `86` global `brot.db` objects) |
+| 2026-12-19 | 1.4.14 | plan + review | Implemented stdlib Python ≥ 3.11 helper (`collect`, `clusters`, `verify`, `render-tables`, `check-fresh`, `backup-dirty`), 26 isolated offline tests in `tests/test_session_sweep.py` covering CLI contract, hardening invariants, and hard accuracy guarantees `G1`–`G6`, plus live read-only smoke test against local Rex |

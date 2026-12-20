@@ -1,19 +1,67 @@
 """Pre-action freshness gate, reversible patch backup, and Markdown renderer."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import secrets
 import shutil
-import subprocess
+import tarfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .collect import inspect_git_dir, run_cmd
+from .collect import GH_SINGLE_PR_QUERY, _summarize_gh_pr_node, inspect_git_dir, run_cmd, run_cmd_bytes
+
+EMPTY_TREE_OID = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 
-def check_fresh(verified: dict[str, Any], indices: list[int]) -> dict[str, Any]:
-    """Guarantee G6: Re-verify live Rex, transcript, git, and PR fingerprints before acting."""
+def write_private_file(path: Path, data: bytes | str) -> None:
+    """Create or replace file with mode 0600 (CWE-732 protection)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(path.parent, 0o700)
+    except OSError:
+        pass
+    raw = data.encode("utf-8") if isinstance(data, str) else data
+    tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.write(fd, raw)
+    finally:
+        os.close(fd)
+    os.replace(tmp, path)
+
+
+def _create_unique_private_file(out_dir: Path, stem: str, suffix: str) -> Path:
+    """Atomically reserve a unique 0600 filename (never overwrites prior backups)."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(out_dir, 0o700)
+    except OSError:
+        pass
+    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
+    for _ in range(16):
+        tok = secrets.token_hex(3)
+        cand = out_dir / f"{stem}_{ts}_{tok}{suffix}"
+        try:
+            fd = os.open(str(cand), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            os.close(fd)
+            return cand
+        except FileExistsError:
+            continue
+    raise RuntimeError(f"Could not allocate unique backup filename under {out_dir}")
+
+
+def check_fresh(
+    verified: dict[str, Any],
+    indices: list[int],
+    *,
+    require_rex: bool = True,
+    require_gh: bool = True,
+    timeout: int = 15,
+) -> dict[str, Any]:
+    """Guarantee G6: Fail-closed live fingerprint recheck before Phase 2 execution."""
     rex_exe = shutil.which("rex")
     rex_prefix = [rex_exe, "--autostart=false"] if rex_exe else None
     gh_exe = shutil.which("gh")
@@ -21,7 +69,8 @@ def check_fresh(verified: dict[str, Any], indices: list[int]) -> dict[str, Any]:
     fps = verified.get("fingerprints") or {}
     items_by_idx = {int(i["index"]): i for i in (verified.get("items") or [])}
 
-    live_windows_cache: dict[str, set[str]] = {}
+    live_windows_cache: dict[str, tuple[bool, set[str]]] = {}
+    live_blocks_cache: dict[str, tuple[bool, dict[str, set[str]]]] = {}
     safe_to_act: list[int] = []
     drifted: list[dict[str, Any]] = []
     missing_indices: list[int] = []
@@ -36,75 +85,185 @@ def check_fresh(verified: dict[str, Any], indices: list[int]) -> dict[str, Any]:
         sid = fp["session_id"]
         wid = fp["window_id"]
 
-        # 1. Verify Rex window still exists and check block program_status
-        if rex_prefix:
+        # 1. Verify Rex window existence, live pane membership, and program_status (fail-closed)
+        if rex_prefix is None:
+            if require_rex:
+                changes.append("rex CLI unavailable — cannot verify live window state")
+        else:
             if sid not in live_windows_cache:
-                rc, out, _ = run_cmd(rex_prefix + ["window", "ls", "-s", sid, "--json"], timeout=10)
+                rc, out, _ = run_cmd(rex_prefix + ["window", "ls", "-s", sid, "--json"], timeout=timeout)
                 if rc == 0 and out.strip():
                     try:
                         wd = json.loads(out)
                         wlist = wd if isinstance(wd, list) else wd.get("windows", [])
-                        live_windows_cache[sid] = {w["window_id"] for w in wlist}
+                        live_windows_cache[sid] = (True, {w["window_id"] for w in wlist})
                     except ValueError:
-                        live_windows_cache[sid] = set()
+                        live_windows_cache[sid] = (False, set())
                 else:
-                    live_windows_cache[sid] = set()
-            if wid not in live_windows_cache[sid]:
+                    live_windows_cache[sid] = (False, set())
+
+            w_ok, live_wids = live_windows_cache[sid]
+            if not w_ok:
+                changes.append(f"rex window ls failed for session {sid} — cannot verify live window")
+            elif wid not in live_wids:
                 changes.append("Rex window no longer exists (already closed)")
             else:
+                # Check live pane membership against fingerprinted block_ids (#4 / #25)
+                if sid not in live_blocks_cache:
+                    rc_b, out_b, _ = run_cmd(rex_prefix + ["block", "ls", "-s", sid, "--json"], timeout=timeout)
+                    if rc_b == 0 and out_b.strip():
+                        try:
+                            bd = json.loads(out_b)
+                            blist = bd if isinstance(bd, list) else bd.get("blocks", [])
+                            by_w: dict[str, set[str]] = {}
+                            for blk in blist:
+                                by_w.setdefault(blk.get("window_id", ""), set()).add(blk["block_id"])
+                            live_blocks_cache[sid] = (True, by_w)
+                        except ValueError:
+                            live_blocks_cache[sid] = (False, {})
+                    else:
+                        live_blocks_cache[sid] = (False, {})
+
+                b_ok, by_w = live_blocks_cache[sid]
+                if not b_ok:
+                    changes.append(f"rex block ls failed for session {sid} — cannot verify pane membership")
+                else:
+                    live_bids = sorted(by_w.get(wid, set()))
+                    exp_bids = sorted(fp.get("block_ids") or [b["block_id"] for b in fp.get("blocks", [])])
+                    if live_bids != exp_bids:
+                        changes.append(f"Window pane set changed (expected {len(exp_bids)} pane(s), live {len(live_bids)})")
+
                 for bfp in fp.get("blocks", []):
                     bid = bfp["block_id"]
-                    rc, out, _ = run_cmd(
-                        rex_prefix + ["block", "call", "-s", sid, "-b", bid, "program_status"], timeout=10
+                    rc, out, err = run_cmd(
+                        rex_prefix + ["block", "call", "-s", sid, "-b", bid, "program_status"], timeout=timeout
                     )
-                    if rc == 0 and out.strip():
-                        try:
-                            recs = json.loads(out).get("records") or []
-                            cur = recs[-1] if recs else {}
-                            cur_upd = cur.get("updated_at", "")
-                            cur_st = cur.get("state", "")
-                            if cur_upd != bfp.get("program_updated_at", "") or cur_st == "working":
-                                changes.append(
-                                    f"Block {bid[-8:]} status changed ({bfp.get('program_state')}@{bfp.get('program_updated_at','')[:19]} -> {cur_st}@{cur_upd[:19]})"
-                                )
-                        except ValueError:
-                            pass
+                    if rc != 0 or not out.strip():
+                        changes.append(f"Block {bid[-8:]} program_status check failed: {(err or out).strip()[:100]}")
+                        continue
+                    try:
+                        recs = json.loads(out).get("records") or []
+                    except ValueError:
+                        changes.append(f"Block {bid[-8:]} program_status returned invalid JSON")
+                        continue
+                    cur = recs[-1] if recs else {}
+                    cur_upd = cur.get("updated_at", "")
+                    cur_st = cur.get("state", "")
+                    if cur_upd != bfp.get("program_updated_at", "") or cur_st == "working":
+                        changes.append(
+                            f"Block {bid[-8:]} status changed ({bfp.get('program_state')}@{bfp.get('program_updated_at','')[:19]} -> {cur_st}@{cur_upd[:19]})"
+                        )
 
-        # 2. Check transcript mtime drift & git HEAD / dirty_hash drift
+        # 2. High-res transcript drift & fail-closed git HEAD / content-sensitive dirty_hash drift
         for bfp in fp.get("blocks", []):
             tpath = bfp.get("transcript_path")
-            if tpath and os.path.isfile(tpath):
-                cur_mtime = datetime.fromtimestamp(os.path.getmtime(tpath), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-                if bfp.get("transcript_mtime") and cur_mtime != bfp["transcript_mtime"]:
-                    changes.append(f"Transcript updated ({bfp['transcript_mtime']} -> {cur_mtime})")
+            if tpath:
+                try:
+                    st = os.stat(tpath)
+                    if bfp.get("transcript_mtime_ns") is not None:
+                        if (
+                            st.st_mtime_ns != bfp["transcript_mtime_ns"]
+                            or st.st_size != bfp.get("transcript_size")
+                            or st.st_ino != bfp.get("transcript_ino")
+                        ):
+                            changes.append(f"Transcript changed on disk: {tpath}")
+                    else:
+                        cur_mtime = datetime.fromtimestamp(st.st_mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                        if bfp.get("transcript_mtime") and cur_mtime != bfp["transcript_mtime"]:
+                            changes.append(f"Transcript updated ({bfp['transcript_mtime']} -> {cur_mtime})")
+                except OSError:
+                    changes.append(f"Transcript disappeared or unreadable: {tpath}")
+
             cwd = bfp.get("cwd") or ""
-            if cwd and bfp.get("git_head"):
-                gi = inspect_git_dir(cwd)
+            if cwd and (bfp.get("git_head") is not None or bfp.get("git_dirty_hash") is not None):
+                gi = inspect_git_dir(cwd, timeout=timeout)
                 if not gi.get("exists"):
                     changes.append(f"CWD removed from disk: {cwd}")
-                elif gi.get("is_git"):
-                    if gi.get("head_oid") != bfp.get("git_head"):
-                        changes.append(f"Git HEAD moved in {cwd} ({bfp['git_head'][:7]} -> {gi['head_oid'][:7]})")
-                    if gi.get("dirty_hash") != bfp.get("git_dirty_hash"):
+                elif not gi.get("is_git") or not gi.get("status_ok"):
+                    changes.append(f"Git verification failed in {cwd}: {gi.get('status_error') or 'not a git repo'}")
+                else:
+                    if bfp.get("git_head") is not None and gi.get("head_oid") != bfp.get("git_head"):
+                        changes.append(
+                            f"Git HEAD moved in {cwd} ({str(bfp['git_head'])[:7]} -> {str(gi.get('head_oid'))[:7]})"
+                        )
+                    if bfp.get("git_branch") is not None and gi.get("branch") != bfp.get("git_branch"):
+                        changes.append(f"Git branch changed in {cwd} ({bfp['git_branch']} -> {gi.get('branch')})")
+                    if not gi.get("dirty_fingerprint_complete", True):
+                        changes.append(f"Dirty fingerprint incomplete in {cwd} (large/unreadable untracked file)")
+                    elif gi.get("dirty_hash") != bfp.get("git_dirty_hash"):
                         changes.append(f"Working tree dirt changed in {cwd}")
 
-        # 3. Check live GitHub PR state / head drift
-        if gh_exe:
-            for pfp in fp.get("prs", []):
-                ref = pfp["ref"]
-                slug, _, num_s = ref.partition("#")
-                rc, out, _ = run_cmd(
-                    ["gh", "pr", "view", num_s, "-R", slug, "--json", "state,headRefOid,mergeable"], timeout=15
-                )
-                if rc == 0 and out.strip():
+        # 3. Live GitHub PR state, head, mergeability, and unresolved-thread drift (fail-closed)
+        prs_fp = fp.get("prs") or []
+        if prs_fp:
+            if gh_exe is None:
+                if require_gh:
+                    changes.append("gh CLI unavailable — cannot verify PR freshness")
+            else:
+                for pfp in prs_fp:
+                    ref = pfp["ref"]
+                    slug, _, num_s = ref.partition("#")
+                    owner, _, repo = slug.partition("/")
+                    if not owner or not repo or not num_s.isdigit():
+                        changes.append(f"Invalid PR reference in fingerprint: {ref}")
+                        continue
+                    rc, out, err = run_cmd(
+                        [
+                            "gh",
+                            "api",
+                            "graphql",
+                            "-f",
+                            f"query={GH_SINGLE_PR_QUERY}",
+                            "-F",
+                            f"owner={owner}",
+                            "-F",
+                            f"repo={repo}",
+                            "-F",
+                            f"num={int(num_s)}",
+                        ],
+                        timeout=timeout,
+                    )
+                    if rc != 0 or not out.strip():
+                        changes.append(f"PR {ref} recheck failed: {(err or out).strip()[:100]}")
+                        continue
                     try:
-                        d = json.loads(out)
-                        if d.get("state") != pfp.get("state"):
-                            changes.append(f"PR {ref} state changed ({pfp.get('state')} -> {d.get('state')})")
-                        if d.get("headRefOid") != pfp.get("head_oid"):
-                            changes.append(f"PR {ref} head moved ({str(pfp.get('head_oid'))[:7]} -> {str(d.get('headRefOid'))[:7]})")
+                        node = ((json.loads(out).get("data") or {}).get("repository") or {}).get("pullRequest")
                     except ValueError:
-                        pass
+                        changes.append(f"PR {ref} recheck returned invalid JSON")
+                        continue
+                    if not isinstance(node, dict):
+                        changes.append(f"PR {ref} not found in GraphQL response")
+                        continue
+                    live_pr = _summarize_gh_pr_node(node, slug)
+                    if live_pr.get("incomplete_evidence"):
+                        changes.append(
+                            f"PR {ref} recheck evidence incomplete ({', '.join(live_pr.get('incomplete_reasons') or [])})"
+                        )
+                    if live_pr.get("state") != pfp.get("state"):
+                        changes.append(f"PR {ref} state changed ({pfp.get('state')} -> {live_pr.get('state')})")
+                    if pfp.get("isDraft") is not None and live_pr.get("isDraft") != pfp.get("isDraft"):
+                        changes.append(f"PR {ref} draft state changed ({pfp.get('isDraft')} -> {live_pr.get('isDraft')})")
+                    if live_pr.get("headRefOid") != pfp.get("head_oid"):
+                        changes.append(
+                            f"PR {ref} head moved ({str(pfp.get('head_oid'))[:7]} -> {str(live_pr.get('headRefOid'))[:7]})"
+                        )
+                    if pfp.get("mergeable") is not None and live_pr.get("mergeable") != pfp.get("mergeable"):
+                        changes.append(f"PR {ref} mergeable changed ({pfp.get('mergeable')} -> {live_pr.get('mergeable')})")
+                    if pfp.get("mergeStateStatus") is not None and live_pr.get("mergeStateStatus") != pfp.get("mergeStateStatus"):
+                        changes.append(
+                            f"PR {ref} mergeStateStatus changed ({pfp.get('mergeStateStatus')} -> {live_pr.get('mergeStateStatus')})"
+                        )
+                    if (
+                        pfp.get("unresolved_thread_count") is not None
+                        and live_pr.get("unresolved_thread_count") != pfp.get("unresolved_thread_count")
+                    ):
+                        changes.append(
+                            f"PR {ref} unresolved threads changed ({pfp.get('unresolved_thread_count')} -> {live_pr.get('unresolved_thread_count')})"
+                        )
+                    if pfp.get("failing_checks") is not None and sorted(live_pr.get("failing_checks") or []) != sorted(pfp.get("failing_checks") or []):
+                        changes.append(f"PR {ref} failing checks changed")
+                    if pfp.get("pending_checks") is not None and sorted(live_pr.get("pending_checks") or []) != sorted(pfp.get("pending_checks") or []):
+                        changes.append(f"PR {ref} pending checks changed")
 
         if changes:
             drifted.append(
@@ -133,34 +292,82 @@ def backup_dirty(
     worktree: str | None = None,
     stash_repo: str | None = None,
     stash_ref: str = "stash@{0}",
+    timeout: int = 20,
 ) -> dict[str, Any]:
-    """Guarantee G6: Save a timestamped .patch backup before forced worktree removal or stash drop."""
+    """Guarantee G6: Save full binary patches + untracked archives with unique 0600 files."""
     out_path = Path(out_dir)
     out_path.mkdir(parents=True, exist_ok=True)
-    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    try:
+        os.chmod(out_path, 0o700)
+    except OSError:
+        pass
     backups: list[dict[str, Any]] = []
 
     if worktree:
-        wt = Path(worktree)
-        if not wt.is_dir():
+        wt_in = Path(worktree)
+        if not wt_in.is_dir():
             return {"ok": False, "error": f"Worktree does not exist: {worktree}"}
-        rc, diff_out, err = run_cmd(["git", "-C", str(wt), "diff", "HEAD"], timeout=15)
-        if rc != 0:
-            rc, diff_out, err = run_cmd(["git", "-C", str(wt), "diff"], timeout=15)
-        if rc != 0:
-            return {"ok": False, "error": f"git diff failed: {err.strip()}"}
-        rc_u, unt_out, _ = run_cmd(["git", "-C", str(wt), "ls-files", "--others", "--exclude-standard"], timeout=10)
-        untracked = [l for l in unt_out.splitlines() if l.strip()] if rc_u == 0 else []
-        slug = wt.name.replace(" ", "_")
-        patch_file = out_path / f"backup_wt_{slug}_{ts}.patch"
-        patch_file.write_text(diff_out, encoding="utf-8")
+        rc_tl, out_tl, err_tl = run_cmd(
+            ["git", "--no-optional-locks", "-C", str(wt_in), "rev-parse", "--show-toplevel"],
+            timeout=timeout,
+            scrub_git_env=True,
+        )
+        if rc_tl != 0 or not out_tl.strip():
+            return {"ok": False, "error": f"Not a git worktree ({worktree}): {err_tl.strip()}"}
+        wt = Path(os.path.realpath(out_tl.strip()))
+        rc_head, _, _ = run_cmd(
+            ["git", "--no-optional-locks", "-C", str(wt), "rev-parse", "--verify", "HEAD^{commit}"],
+            timeout=timeout,
+            scrub_git_env=True,
+        )
+        base_ref = "HEAD" if rc_head == 0 else EMPTY_TREE_OID
+        rc_d, diff_bytes, err_d = run_cmd_bytes(
+            ["git", "--no-optional-locks", "-C", str(wt), "diff", "--binary", base_ref],
+            timeout=timeout,
+            scrub_git_env=True,
+        )
+        if rc_d != 0:
+            return {"ok": False, "error": f"git diff --binary {base_ref} failed: {err_d.decode('utf-8', errors='replace').strip()}"}
+        rc_u, unt_bytes, err_u = run_cmd_bytes(
+            ["git", "--no-optional-locks", "-C", str(wt), "ls-files", "--others", "--exclude-standard", "-z"],
+            timeout=timeout,
+            scrub_git_env=True,
+        )
+        if rc_u != 0:
+            return {"ok": False, "error": f"git ls-files failed: {err_u.decode('utf-8', errors='replace').strip()}"}
+        untracked = [p.decode("utf-8", errors="surrogateescape") for p in unt_bytes.split(b"\x00") if p]
+
+        path_hash = hashlib.sha256(str(wt.resolve()).encode("utf-8")).hexdigest()[:6]
+        slug = f"{wt.name.replace(' ', '_')}_{path_hash}"
+        patch_file = _create_unique_private_file(out_path, f"backup_wt_{slug}", ".patch")
+        write_private_file(patch_file, diff_bytes)
+
+        untracked_archive: str | None = None
+        if untracked:
+            archive_file = _create_unique_private_file(out_path, f"backup_wt_{slug}_untracked", ".tar.gz")
+            with tarfile.open(archive_file, "w:gz") as tf:
+                for rel in untracked:
+                    full = wt / rel
+                    if full.is_symlink():
+                        tf.add(full, arcname=rel, recursive=False)
+                    elif full.exists():
+                        tf.add(full, arcname=rel, recursive=full.is_dir())
+            try:
+                os.chmod(archive_file, 0o600)
+            except OSError:
+                pass
+            untracked_archive = str(archive_file)
+
         backups.append(
             {
-                "kind": "worktree_diff",
+                "kind": "worktree_backup",
                 "source": str(wt),
+                "base_ref": base_ref,
                 "patch_path": str(patch_file),
-                "bytes": len(diff_out.encode("utf-8")),
+                "bytes": len(diff_bytes),
+                "patch_bytes": len(diff_bytes),
                 "untracked_files": untracked,
+                "untracked_archive": untracked_archive,
             }
         )
 
@@ -168,19 +375,24 @@ def backup_dirty(
         sr = Path(stash_repo)
         if not sr.is_dir():
             return {"ok": False, "error": f"Repo does not exist: {stash_repo}"}
-        rc, st_out, err = run_cmd(["git", "-C", str(sr), "stash", "show", "-p", stash_ref], timeout=15)
+        rc, st_bytes, err = run_cmd_bytes(
+            ["git", "--no-optional-locks", "-C", str(sr), "stash", "show", "-p", "--binary", "--include-untracked", stash_ref],
+            timeout=timeout,
+            scrub_git_env=True,
+        )
         if rc != 0:
-            return {"ok": False, "error": f"git stash show failed: {err.strip()}"}
-        slug = sr.name.replace(" ", "_")
+            return {"ok": False, "error": f"git stash show failed: {err.decode('utf-8', errors='replace').strip()}"}
+        path_hash = hashlib.sha256(str(sr.resolve()).encode("utf-8")).hexdigest()[:6]
+        slug = f"{sr.name.replace(' ', '_')}_{path_hash}"
         safe_ref = stash_ref.replace("{", "_").replace("}", "_").replace("@", "")
-        patch_file = out_path / f"backup_stash_{slug}_{safe_ref}_{ts}.patch"
-        patch_file.write_text(st_out, encoding="utf-8")
+        patch_file = _create_unique_private_file(out_path, f"backup_stash_{slug}_{safe_ref}", ".patch")
+        write_private_file(patch_file, st_bytes)
         backups.append(
             {
                 "kind": "stash_diff",
                 "source": f"{sr} ({stash_ref})",
                 "patch_path": str(patch_file),
-                "bytes": len(st_out.encode("utf-8")),
+                "bytes": len(st_bytes),
             }
         )
 

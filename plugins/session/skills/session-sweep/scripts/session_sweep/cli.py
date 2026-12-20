@@ -3,14 +3,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
 
 from . import __version__
 from .collect import build_clusters, collect_fleet
-from .fresh import backup_dirty, check_fresh, render_tables_markdown
+from .fresh import backup_dirty, check_fresh, render_tables_markdown, write_private_file
 from .verify import verify_verdicts
+
+MAX_INDEX_RANGE_SPAN = 10000
 
 
 def _err(code: str, message: str, details: Any = None, exit_code: int = 1) -> int:
@@ -27,7 +30,7 @@ class _JsonArgumentParser(argparse.ArgumentParser):
         raise SystemExit(2)
 
 
-def _parse_indices(raw: str) -> list[int]:
+def _parse_indices(raw: str, *, max_allowed: int | None = None) -> list[int]:
     out: list[int] = []
     for tok in raw.replace("#", "").split(","):
         tok = tok.strip()
@@ -36,11 +39,18 @@ def _parse_indices(raw: str) -> list[int]:
         if "-" in tok:
             a_s, _, b_s = tok.partition("-")
             a, b = int(a_s), int(b_s)
-            if a > b:
+            if a <= 0 or b <= 0 or a > b:
                 raise ValueError(f"Invalid range {tok}")
+            if (b - a + 1) > MAX_INDEX_RANGE_SPAN:
+                raise ValueError(f"Range {tok} exceeds maximum span ({MAX_INDEX_RANGE_SPAN})")
+            if max_allowed is not None and b > max_allowed:
+                raise ValueError(f"Range {tok} exceeds report window count ({max_allowed})")
             out.extend(range(a, b + 1))
         else:
-            out.append(int(tok))
+            val = int(tok)
+            if val <= 0:
+                raise ValueError(f"Invalid index {tok}")
+            out.append(val)
     return list(dict.fromkeys(out))
 
 
@@ -54,12 +64,12 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="command", required=True)
 
     c_col = sub.add_parser("collect", help="Collect Rex, process, transcript, git, GitHub PR, and brot.db facts.", allow_abbrev=False)
-    c_col.add_argument("--out-dir", required=True, help="Directory to write sweep-facts.json and cluster packets.")
-    c_col.add_argument("--session", action="append", default=[], help="Optional Rex session label or ID filter (repeatable).")
+    c_col.add_argument("--out-dir", required=True, help="Directory (mode 0700) to write sweep-facts.json and cluster packets (mode 0600).")
+    c_col.add_argument("--session", action="append", default=[], help="Optional Rex session label or ID filter (repeatable; full fleet still scanned for shared checkout ownership).")
     c_col.add_argument("--max-per-cluster", type=int, default=12, help="Max windows per semantic audit cluster (default 12).")
     c_col.add_argument("--no-gh", action="store_true", help="Skip GitHub GraphQL PR lookups (marks github probe skipped).")
     c_col.add_argument("--no-brot", action="store_true", help="Skip global read-only brot.db inspection.")
-    c_col.add_argument("--timeout", type=int, default=20, help="Per-command timeout in seconds (default 20).")
+    c_col.add_argument("--timeout", type=int, default=20, help="Per-subprocess timeout in seconds for Rex, git, process, session-inventory, and GitHub queries (default 20).")
 
     c_clu = sub.add_parser("clusters", help="Rebuild repo-clustered Evidence Packets from an existing sweep-facts.json.", allow_abbrev=False)
     c_clu.add_argument("--facts", required=True, help="Path to sweep-facts.json.")
@@ -78,15 +88,24 @@ def build_parser() -> argparse.ArgumentParser:
 
     c_fr = sub.add_parser("check-fresh", help="Re-verify live fingerprints before Phase 2 execution.", allow_abbrev=False)
     c_fr.add_argument("--verified", required=True, help="Path to verified.json.")
-    c_fr.add_argument("--indices", required=True, help="Comma-separated window indices or ranges (e.g. 2,3,8-12).")
+    c_fr.add_argument("--indices", required=True, help="Comma-separated window indices or bounded ranges (e.g. 2,3,8-12).")
+    c_fr.add_argument("--timeout", type=int, default=15, help="Per-subprocess timeout in seconds for Rex, git, and GitHub rechecks (default 15).")
 
-    c_bk = sub.add_parser("backup-dirty", help="Write timestamped .patch backup before forced worktree/stash cleanup.", allow_abbrev=False)
-    c_bk.add_argument("--out-dir", required=True, help="Scratch directory to store backup .patch files.")
-    c_bk.add_argument("--worktree", help="Dirty git worktree path to diff-backup.")
-    c_bk.add_argument("--stash-repo", help="Git repository path containing stash to back up.")
+    c_bk = sub.add_parser("backup-dirty", help="Write unique 0600 binary .patch (+ untracked archive) backup before forced cleanup.", allow_abbrev=False)
+    c_bk.add_argument("--out-dir", required=True, help="Scratch directory (mode 0700) to store backup artifacts.")
+    c_bk.add_argument("--worktree", help="Dirty git worktree path to back up (tracked binary diff + untracked tar.gz).")
+    c_bk.add_argument("--stash-repo", help="Git repository path containing stash to back up (binary + untracked).")
     c_bk.add_argument("--stash-ref", default="stash@{0}", help="Stash ref to back up (default stash@{0}).")
 
     return p
+
+
+def _ensure_private_dir(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(path, 0o700)
+    except OSError:
+        pass
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -96,7 +115,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "collect":
             out_dir = Path(args.out_dir)
-            out_dir.mkdir(parents=True, exist_ok=True)
+            _ensure_private_dir(out_dir)
             facts = collect_fleet(
                 session_filters=args.session or None,
                 use_gh=not args.no_gh,
@@ -104,12 +123,12 @@ def main(argv: list[str] | None = None) -> int:
                 timeout=args.timeout,
             )
             facts_path = out_dir / "sweep-facts.json"
-            facts_path.write_text(json.dumps(facts, indent=2), encoding="utf-8")
+            write_private_file(facts_path, json.dumps(facts, indent=2))
             clusters = build_clusters(facts, max_per_cluster=args.max_per_cluster)
             cluster_files: list[str] = []
             for cl in clusters:
                 cf = out_dir / f"cluster_{cl['cluster_id']:02d}.json"
-                cf.write_text(json.dumps(cl, indent=2), encoding="utf-8")
+                write_private_file(cf, json.dumps(cl, indent=2))
                 cluster_files.append(str(cf))
             summary_out = {
                 "ok": True,
@@ -134,12 +153,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "clusters":
             facts = json.loads(Path(args.facts).read_text(encoding="utf-8"))
             out_dir = Path(args.out_dir)
-            out_dir.mkdir(parents=True, exist_ok=True)
+            _ensure_private_dir(out_dir)
             clusters = build_clusters(facts, max_per_cluster=args.max_per_cluster)
             files = []
             for cl in clusters:
                 cf = out_dir / f"cluster_{cl['cluster_id']:02d}.json"
-                cf.write_text(json.dumps(cl, indent=2), encoding="utf-8")
+                write_private_file(cf, json.dumps(cl, indent=2))
                 files.append(str(cf))
             sys.stdout.write(
                 json.dumps(
@@ -167,8 +186,7 @@ def main(argv: list[str] | None = None) -> int:
             verdicts = json.loads(Path(args.verdicts).read_text(encoding="utf-8"))
             result = verify_verdicts(facts, verdicts)
             out_path = Path(args.out)
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            out_path.write_text(json.dumps(result, indent=2), encoding="utf-8")
+            write_private_file(out_path, json.dumps(result, indent=2))
             sys.stdout.write(
                 json.dumps(
                     {
@@ -196,11 +214,12 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "check-fresh":
             verified = json.loads(Path(args.verified).read_text(encoding="utf-8"))
+            known_max = max((int(k) for k in (verified.get("fingerprints") or {}).keys() if str(k).isdigit()), default=0)
             try:
-                indices = _parse_indices(args.indices)
+                indices = _parse_indices(args.indices, max_allowed=known_max or None)
             except ValueError as exc:
                 return _err("USAGE_ERROR", str(exc), exit_code=2)
-            res = check_fresh(verified, indices)
+            res = check_fresh(verified, indices, timeout=args.timeout)
             sys.stdout.write(json.dumps(res, indent=2) + "\n")
             return 0 if res["ok"] else 1
 

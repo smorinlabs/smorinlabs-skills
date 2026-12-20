@@ -25,7 +25,7 @@ def build_window_fingerprint(
     git_by_path: dict[str, dict[str, Any]],
     prs_by_repo: dict[str, list[dict[str, Any]]],
 ) -> dict[str, Any]:
-    """Capture a lightweight fingerprint to detect drift before Phase 2 execution."""
+    """Capture a high-resolution fingerprint to detect drift before Phase 2 execution."""
     block_fps = []
     for b in window["blocks"]:
         gi = git_by_path.get(b.get("cwd") or "")
@@ -35,12 +35,16 @@ def build_window_fingerprint(
                 "block_id": b["block_id"],
                 "program_state": b.get("program_state", ""),
                 "program_updated_at": b.get("program_updated_at", ""),
-                "transcript_path": ts.get("path"),
+                "transcript_path": ts.get("path") if ts.get("present") else None,
                 "transcript_mtime": ts.get("mtime"),
+                "transcript_mtime_ns": ts.get("mtime_ns"),
+                "transcript_size": ts.get("size_bytes"),
+                "transcript_ino": ts.get("ino"),
                 "cwd": b.get("cwd", ""),
                 "git_head": gi.get("head_oid") if gi and gi.get("is_git") else None,
                 "git_branch": gi.get("branch") if gi and gi.get("is_git") else None,
                 "git_dirty_hash": gi.get("dirty_hash") if gi and gi.get("is_git") else None,
+                "git_status_ok": gi.get("status_ok", True) if gi and gi.get("is_git") else None,
             }
         )
     pr_fps = []
@@ -52,14 +56,19 @@ def build_window_fingerprint(
                     {
                         "ref": ref,
                         "state": pr.get("state"),
+                        "isDraft": pr.get("isDraft"),
                         "head_oid": pr.get("headRefOid"),
                         "mergeable": pr.get("mergeable"),
-                        "unresolved_thread_count": pr.get("unresolved_thread_count", 0),
+                        "mergeStateStatus": pr.get("mergeStateStatus"),
+                        "unresolved_thread_count": pr.get("unresolved_thread_count"),
+                        "failing_checks": list(pr.get("failing_checks") or []),
+                        "pending_checks": list(pr.get("pending_checks") or []),
                     }
                 )
     return {
         "session_id": window["session_id"],
         "window_id": window["window_id"],
+        "block_ids": sorted(b["block_id"] for b in window["blocks"]),
         "blocks": block_fps,
         "prs": pr_fps,
     }
@@ -70,7 +79,7 @@ def _find_window_open_prs(
     git_by_path: dict[str, dict[str, Any]],
     prs_by_repo: dict[str, list[dict[str, Any]]],
 ) -> list[dict[str, Any]]:
-    """Return OPEN PRs matched to this window's own branch (or explicitly referenced PRs)."""
+    """Return same-repo OPEN PRs matched to this window's own non-default branch."""
     branch_prs: list[dict[str, Any]] = []
     seen: set[tuple[str, int]] = set()
     for b in window["blocks"]:
@@ -80,7 +89,11 @@ def _find_window_open_prs(
             br = gi.get("branch", "")
             if slug and br and br not in ("main", "master", "HEAD"):
                 for pr in prs_by_repo.get(slug, []):
-                    if pr.get("headRefName") == br and pr.get("state") == "OPEN":
+                    if (
+                        pr.get("headRefName") == br
+                        and pr.get("state") == "OPEN"
+                        and not pr.get("isCrossRepository")
+                    ):
                         key = (slug, int(pr["number"]))
                         if key not in seen:
                             seen.add(key)
@@ -97,27 +110,43 @@ def classify_merge_subbucket(
     """Guarantee G2: Mechanically split ONLY_MERGING_LEFT into 2a READY vs 2b PREP."""
     prep_reasons: list[str] = []
     if not open_prs:
-        # Uncommitted / unpushed work ready to PR & merge (e.g. local branch not pushed yet)
         prep_reasons.append("No open PR yet (commit/push/PR creation needed)")
         return "ONLY_MERGING_PREP", prep_reasons
 
+    local_heads_by_branch: dict[tuple[str, str], str] = {}
     for b in window["blocks"]:
         gi = git_by_path.get(b.get("cwd") or "")
-        if gi and gi.get("is_git") and gi.get("dirty_count", 0) > 0:
-            prep_reasons.append(f"Working tree has {gi['dirty_count']} uncommitted file(s)")
+        if gi and gi.get("is_git"):
+            if gi.get("status_ok") is False:
+                prep_reasons.append(f"Git status probe failed in {gi['path']}")
+            elif (gi.get("dirty_count") or 0) > 0:
+                prep_reasons.append(f"Working tree has {gi['dirty_count']} uncommitted file(s)")
+            if gi.get("github_slug") and gi.get("branch") and gi.get("head_oid"):
+                local_heads_by_branch[(gi["github_slug"], gi["branch"])] = gi["head_oid"]
 
     for pr in open_prs:
         ref = f"{pr['repo']}#{pr['number']}"
+        if pr.get("incomplete_evidence"):
+            reasons = ", ".join(pr.get("incomplete_reasons") or ["truncated/incomplete GitHub evidence"])
+            prep_reasons.append(f"{ref} has incomplete review/check evidence ({reasons})")
         if pr.get("isDraft"):
             prep_reasons.append(f"{ref} is still a draft PR")
+        local_head = local_heads_by_branch.get((pr["repo"], pr.get("headRefName", "")))
+        pr_head = pr.get("headRefOid") or ""
+        if local_head and pr_head and local_head != pr_head:
+            prep_reasons.append(
+                f"{ref} PR head ({pr_head[:7]}) differs from local branch HEAD ({local_head[:7]}) — unpushed or out-of-sync commits"
+            )
         mergeable = str(pr.get("mergeable") or "").upper()
         mstate = str(pr.get("mergeStateStatus") or "").upper()
         if mergeable == "CONFLICTING" or mstate == "DIRTY":
             prep_reasons.append(f"{ref} has merge conflicts (needs rebase)")
         elif mergeable not in ("MERGEABLE",):
             prep_reasons.append(f"{ref} mergeability is {mergeable or 'UNKNOWN'}")
-        unres = int(pr.get("unresolved_thread_count") or 0)
-        if unres > 0:
+        unres = pr.get("unresolved_thread_count")
+        if unres is None:
+            prep_reasons.append(f"{ref} unresolved review thread count is unknown")
+        elif int(unres) > 0:
             prep_reasons.append(f"{ref} has {unres} unresolved review thread(s)")
         failing = pr.get("failing_checks") or []
         pending = pr.get("pending_checks") or []
@@ -131,6 +160,12 @@ def classify_merge_subbucket(
     if prep_reasons:
         return "ONLY_MERGING_PREP", prep_reasons
     return "ONLY_MERGING_READY", []
+
+
+def _strict_int(val: Any) -> int | None:
+    if isinstance(val, bool) or not isinstance(val, int):
+        return None
+    return val
 
 
 def verify_verdicts(
@@ -153,13 +188,15 @@ def verify_verdicts(
         if not isinstance(v, dict) or "index" not in v:
             violations.append({"rule": "G4_SCHEMA", "message": f"Malformed verdict entry: {v!r}"})
             continue
-        idx = int(v["index"])
+        idx = _strict_int(v["index"])
+        if idx is None or idx <= 0:
+            violations.append({"rule": "G4_SCHEMA", "message": f"Invalid non-integer verdict index: {v['index']!r}"})
+            continue
         if idx in verdict_by_idx:
             violations.append({"rule": "G4_DUPLICATE", "index": idx, "message": f"Duplicate verdict for window #{idx}"})
             continue
         verdict_by_idx[idx] = dict(v)
 
-    # Merge Tier-0 deterministic defaults where subagent omitted a Tier-0 settled window.
     expected_indices = {int(w["index"]) for w in windows}
     for w in windows:
         idx = int(w["index"])
@@ -175,7 +212,7 @@ def verify_verdicts(
                 "source": "tier0",
             }
 
-    # G4: Exact partition check (no missing, no extra indices).
+    # G4: Exact partition check
     missing = sorted(expected_indices - set(verdict_by_idx.keys()))
     extra = sorted(set(verdict_by_idx.keys()) - expected_indices)
     if missing:
@@ -183,8 +220,10 @@ def verify_verdicts(
     if extra:
         violations.append({"rule": "G4_EXTRA", "indices": extra, "message": f"Unknown window indices in verdicts: {extra}"})
 
-    shared_worktrees: dict[str, list[int]] = collisions.get("shared_worktrees") or {}
-    dirty_shared_cwds: set[str] = {d["cwd"] for d in (collisions.get("dirty_shared_checkouts") or [])}
+    shared_worktrees: dict[str, list[Any]] = collisions.get("shared_worktrees") or {}
+    dirty_shared_map: dict[str, list[Any]] = {
+        d["cwd"]: list(d["window_indices"]) for d in (collisions.get("dirty_shared_checkouts") or [])
+    }
     migration_collision_prs: set[tuple[str, int]] = set()
     for mc in collisions.get("migration_collisions") or []:
         repo = mc["repo"]
@@ -193,6 +232,62 @@ def verify_verdicts(
 
     gh_degraded = (probes.get("github") or {}).get("status") in ("degraded", "error")
     gh_errors = (probes.get("github") or {}).get("errors") or {}
+    rex_degraded_global = (probes.get("rex") or {}).get("status") in ("degraded", "error")
+
+    # Pre-validate surviving owners for superseded_by and dirty_owned_by_other_window (G4/G1)
+    def has_valid_surviving_successor(src_idx: int, raw_target: Any) -> int | None:
+        tgt = _strict_int(raw_target)
+        if tgt is None or tgt == src_idx or tgt not in expected_indices:
+            return None
+        # Detect supersession cycles and verify terminal successor is not SAFE_TO_CLOSE
+        visited = {src_idx}
+        cur = tgt
+        while cur is not None:
+            if cur in visited:
+                return None
+            visited.add(cur)
+            tv = verdict_by_idx.get(cur)
+            if not tv:
+                return None
+            tb = str(tv.get("bucket") or "").strip().upper()
+            nxt = _strict_int(tv.get("superseded_by"))
+            if nxt is not None and nxt in expected_indices:
+                cur = nxt
+                continue
+            if tb == "SAFE_TO_CLOSE":
+                return None
+            return tgt
+        return None
+
+    def has_surviving_dirty_owner(src_idx: int, cwd: str) -> bool:
+        owners = dirty_shared_map.get(cwd) or []
+        for o in owners:
+            if isinstance(o, str) and o.startswith("external:"):
+                return True
+            oidx = _strict_int(o)
+            if oidx is None or oidx == src_idx:
+                continue
+            ov = verdict_by_idx.get(oidx)
+            if not ov:
+                continue
+            if not (ov.get("dirty_owned_by_other_window") is True) and str(ov.get("bucket") or "").upper() != "SAFE_TO_CLOSE":
+                return True
+        return False
+
+    def has_surviving_worktree_owner(src_idx: int, toplevel: str) -> bool:
+        owners = shared_worktrees.get(toplevel) or []
+        for o in owners:
+            if isinstance(o, str) and o.startswith("external:"):
+                return True
+            oidx = _strict_int(o)
+            if oidx is None or oidx == src_idx:
+                continue
+            ov = verdict_by_idx.get(oidx)
+            if not ov:
+                continue
+            if str(ov.get("bucket") or "").upper() != "SAFE_TO_CLOSE":
+                return True
+        return False
 
     verified_items: list[dict[str, Any]] = []
     fingerprints: dict[str, Any] = {}
@@ -211,13 +306,31 @@ def verify_verdicts(
         orig_bucket = bucket
         window_overrides: list[dict[str, Any]] = []
         caveats: list[str] = list(v.get("caveats") or [])
-        superseded_by = v.get("superseded_by")
-        dirty_owned_elsewhere = bool(v.get("dirty_owned_by_other_window"))
+
+        raw_sup = v.get("superseded_by")
+        superseded_by = has_valid_surviving_successor(idx, raw_sup) if raw_sup is not None else None
+        if raw_sup is not None and superseded_by is None:
+            caveats.append(f"Ignored invalid or non-surviving superseded_by={raw_sup!r}")
+
+        dirty_claimed_elsewhere = v.get("dirty_owned_by_other_window") is True
 
         open_prs = _find_window_open_prs(w, git_by_path, prs_by_repo)
         self_window = bool((w.get("tier0") or {}).get("rule") == "SELF_WINDOW")
+        degraded_sessions = set((probes.get("rex") or {}).get("degraded_sessions") or [])
+        win_rex_degraded = bool(w.get("rex_degraded")) or (w.get("session_id") in degraded_sessions)
 
-        # Gather per-window objective signals across all blocks
+        # Unconditionally protect SELF_WINDOW regardless of submitted bucket (#42)
+        if self_window and bucket != "ACTIVE_IN_PROGRESS":
+            bucket = "ACTIVE_IN_PROGRESS"
+            window_overrides.append(
+                {
+                    "rule": "G1_SELF_WINDOW",
+                    "from": orig_bucket,
+                    "to": bucket,
+                    "reason": "Current session-sweep analysis window is always ACTIVE_IN_PROGRESS",
+                }
+            )
+
         has_blocked_modal = any(b.get("program_state") == "blocked" for b in w["blocks"])
         has_live_transcript = any(
             isinstance((b.get("transcript_summary") or {}).get("age_seconds"), (int, float))
@@ -227,6 +340,13 @@ def verify_verdicts(
         has_recent_transcript = any(
             isinstance((b.get("transcript_summary") or {}).get("age_seconds"), (int, float))
             and b["transcript_summary"]["age_seconds"] < 120
+            for b in w["blocks"]
+        )
+        has_stale_readable_transcript = any(
+            (b.get("transcript_summary") or {}).get("present")
+            and not (b.get("transcript_summary") or {}).get("unreadable")
+            and isinstance((b.get("transcript_summary") or {}).get("age_seconds"), (int, float))
+            and b["transcript_summary"]["age_seconds"] >= 120
             for b in w["blocks"]
         )
         has_unreadable_transcript = any((b.get("transcript_summary") or {}).get("unreadable") for b in w["blocks"])
@@ -240,6 +360,7 @@ def verify_verdicts(
         sole_worktrees: list[dict[str, Any]] = []
         owned_dirty_cwds: list[dict[str, Any]] = []
         unpushed_branches: list[dict[str, Any]] = []
+        failed_git_cwds: list[dict[str, Any]] = []
         touched_gh_degraded = False
 
         for b in w["blocks"]:
@@ -247,18 +368,20 @@ def verify_verdicts(
             gi = git_by_path.get(cwd)
             if not gi or not gi.get("is_git"):
                 continue
+            if gi.get("status_ok") is False:
+                failed_git_cwds.append(gi)
             slug = gi.get("github_slug", "")
             if gh_degraded and (not slug or slug in gh_errors or not prs_by_repo):
                 touched_gh_degraded = True
             if gi.get("is_worktree") and gi.get("exists"):
                 owners = shared_worktrees.get(gi["toplevel"], [idx])
-                if len(owners) == 1:
+                if len(owners) == 1 or not has_surviving_worktree_owner(idx, gi["toplevel"]):
                     sole_worktrees.append(gi)
                 elif not superseded_by:
                     caveats.append(f"Shares worktree {gi['toplevel']} with windows {owners}")
-            if gi.get("dirty_count", 0) > 0:
-                if cwd in dirty_shared_cwds and dirty_owned_elsewhere:
-                    caveats.append(f"Do not clean dirty files in {cwd} — attributed to another window")
+            if (gi.get("dirty_count") or 0) > 0:
+                if cwd in dirty_shared_map and dirty_claimed_elsewhere and has_surviving_dirty_owner(idx, cwd):
+                    caveats.append(f"Do not clean dirty files in {cwd} — attributed to another surviving window")
                 else:
                     owned_dirty_cwds.append(gi)
             if gi.get("ahead", 0) > 0 and not gi.get("is_ancestor_of_origin_default") and not superseded_by:
@@ -266,7 +389,6 @@ def verify_verdicts(
 
         live_brot = [bo for bo in (w.get("brot_objects") or []) if bo.get("exists_on_disk") is not False]
 
-        # Attach mandatory side-effect caveats
         for lp in listening_ports:
             caveats.append(f"Closing stops background listening server ({lp.get('socket')}, PID {lp.get('pid')})")
         for sp in stuck_pollers:
@@ -274,7 +396,27 @@ def verify_verdicts(
 
         # G5: Degraded-probe honesty (forbids SAFE_TO_CLOSE when required probes failed)
         if bucket == "SAFE_TO_CLOSE":
-            if has_unreadable_transcript:
+            if win_rex_degraded:
+                bucket = "BLOCKED_ON_QUESTIONS"
+                window_overrides.append(
+                    {
+                        "rule": "G5_DEGRADED_REX",
+                        "from": orig_bucket,
+                        "to": bucket,
+                        "reason": "⚠ Rex block/RPC enumeration degraded for this window — refusing SAFE_TO_CLOSE",
+                    }
+                )
+            elif failed_git_cwds:
+                bucket = "BLOCKED_ON_QUESTIONS"
+                window_overrides.append(
+                    {
+                        "rule": "G5_DEGRADED_GIT",
+                        "from": orig_bucket,
+                        "to": bucket,
+                        "reason": f"⚠ Git status failed in {failed_git_cwds[0]['path']} — refusing SAFE_TO_CLOSE",
+                    }
+                )
+            elif has_unreadable_transcript:
                 bucket = "BLOCKED_ON_QUESTIONS"
                 window_overrides.append(
                     {
@@ -285,7 +427,14 @@ def verify_verdicts(
                     }
                 )
             elif touched_gh_degraded and any(
-                (git_by_path.get(b.get("cwd") or "") or {}).get("is_worktree") for b in w["blocks"]
+                (
+                    (git_by_path.get(b.get("cwd") or "") or {}).get("is_worktree")
+                    or (
+                        (git_by_path.get(b.get("cwd") or "") or {}).get("is_git")
+                        and (git_by_path.get(b.get("cwd") or "") or {}).get("branch") not in ("", "main", "master", "HEAD")
+                    )
+                )
+                for b in w["blocks"]
             ):
                 bucket = "BLOCKED_ON_QUESTIONS"
                 window_overrides.append(
@@ -293,7 +442,7 @@ def verify_verdicts(
                         "rule": "G5_DEGRADED_GITHUB",
                         "from": orig_bucket,
                         "to": bucket,
-                        "reason": "⚠ GitHub PR probe degraded — refusing SAFE_TO_CLOSE on worktree branch",
+                        "reason": "⚠ GitHub PR probe degraded — refusing SAFE_TO_CLOSE on non-default/worktree branch",
                     }
                 )
 
@@ -356,25 +505,32 @@ def verify_verdicts(
                         "reason": f"Unmerged/unpushed commits ahead of default branch ({unpushed_branches[0]['ahead']} ahead on {unpushed_branches[0]['branch']})",
                     }
                 )
-            elif unsent_drafts and not v.get("unsent_draft_acknowledged"):
+            elif unsent_drafts and not (v.get("unsent_draft_acknowledged") is True):
                 caveats.append(f"Unsent prompt-box draft detected: {unsent_drafts[0]!r}")
 
-        # G3: No heartbeat phantom-actives
+        # G3: No heartbeat phantom-actives (window-level stale-transcript rule + strict JSON bool true)
+        verified_worker = v.get("verified_active_worker") is True
         if bucket == "ACTIVE_IN_PROGRESS" and not (
             self_window
             or has_recent_transcript
             or has_nested_mux
-            or any(b.get("program_state") == "working" and b.get("fg_pid") for b in w["blocks"] if not (b.get("transcript_summary") or {}).get("present"))
-            or bool(v.get("verified_active_worker"))
+            or verified_worker
+            or (
+                not has_stale_readable_transcript
+                and any(
+                    b.get("program_state") == "working" and b.get("fg_pid")
+                    for b in w["blocks"]
+                    if not (b.get("transcript_summary") or {}).get("present")
+                )
+            )
         ):
-            # If a transcript IS present and >120s stale, program_status/heartbeat alone cannot prove ACTIVE.
             bucket = "BLOCKED_ON_QUESTIONS"
             window_overrides.append(
                 {
                     "rule": "G3_HEARTBEAT_PHANTOM_ACTIVE",
                     "from": orig_bucket,
                     "to": bucket,
-                    "reason": "Transcript is >120s idle with no verified active worker — downgraded from ACTIVE_IN_PROGRESS",
+                    "reason": "Transcript is >=120s idle with no verified active worker — downgraded from ACTIVE_IN_PROGRESS",
                 }
             )
 
@@ -425,7 +581,6 @@ def verify_verdicts(
             }
         )
 
-    # Whole-session retirement analysis
     by_session: dict[str, list[dict[str, Any]]] = {}
     for item in verified_items:
         by_session.setdefault(item["session_label"], []).append(item)
@@ -442,7 +597,6 @@ def verify_verdicts(
         and all(i["bucket"] in ("SAFE_TO_CLOSE", "ONLY_CLEANUP_LEFT") for i in items)
     ]
 
-    # Global cross-window caveats summary
     global_caveats: list[str] = []
     for dc in collisions.get("dirty_shared_checkouts") or []:
         global_caveats.append(
@@ -457,6 +611,8 @@ def verify_verdicts(
         global_caveats.append(
             f"Churn alert on #{ca['index']} ({ca['session_label']} :: {ca['window_label']}): {ca['ahead_commits']} unpushed commits, {ca['process_etime_seconds']//3600}h elapsed"
         )
+    if rex_degraded_global:
+        global_caveats.append(f"⚠ Rex probe degraded: {probes.get('rex')}")
     if gh_degraded:
         global_caveats.append(f"⚠ GitHub probe degraded: {probes.get('github')}")
     brot_total = (facts.get("summary") or {}).get("brot_active_total", 0)
