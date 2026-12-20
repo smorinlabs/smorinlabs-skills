@@ -476,3 +476,241 @@ def test_relocated_templates_pass_destination_hygiene(tmp_path: Path) -> None:
     res = mod.validate_repo(tmp_path)
     assert res["recognized"] is True
     assert res["errors"] == 0, res["findings"]
+
+
+def test_trunk_row_pointing_to_non_feature_file_fails_parity(tmp_path: Path) -> None:
+    mod = _load_validator()
+    _write(tmp_path / "README.md", "# Not a feature contract\n")
+    _write(
+        tmp_path / "FEATURES.md",
+        _base_trunk("- [+] **F01** — [Bogus](README.md)"),
+    )
+    (tmp_path / "features").mkdir()
+
+    res = mod.validate_repo(tmp_path)
+    assert res["errors"] >= 1
+    assert any(
+        f["check"] == "trunk-file-parity" and f["target"] == "F01"
+        for f in res["findings"]
+    ), res["findings"]
+
+
+def test_fenced_examples_and_html_comments_excluded_from_story_extraction(tmp_path: Path) -> None:
+    mod = _load_validator()
+    _write(
+        tmp_path / "FEATURES.md",
+        _base_trunk(
+            "- [+] **F01** — [Profiles](features/F01-profiles.md)\n"
+            "- [+] **F02** — [Example Only](features/F02-example-only.md)"
+        ),
+    )
+    # F01 has a real story PLUS a fenced code block repeating F01-US01 and an HTML comment with F99-US99
+    _write(
+        tmp_path / "features" / "F01-profiles.md",
+        (
+            "# F01 — Profiles\n\n"
+            "- **Trunk:** [FEATURES.md](../FEATURES.md)\n"
+            "- **Availability:** available\n\n"
+            "### Why\nIsolate environments.\n\n"
+            "### User Stories\n"
+            "- [F01-US01] As a user, I can select a profile.\n"
+            "<!-- - [F99-US99] Commented draft from another ID -->\n"
+            "```markdown\n"
+            "- [F01-US01] Example repeating active ID\n"
+            "- [F99-US02] Example referencing another prefix\n"
+            "```\n"
+        ),
+    )
+    # F02 has ONLY a fenced bullet inside User Stories -> must fail minimum-contract!
+    _write(
+        tmp_path / "features" / "F02-example-only.md",
+        (
+            "# F02 — Example Only\n\n"
+            "- **Trunk:** [FEATURES.md](../FEATURES.md)\n"
+            "- **Availability:** available\n\n"
+            "### Why\nTesting fence isolation.\n\n"
+            "### User Stories\n"
+            "```markdown\n"
+            "- [F02-US01] Example only, not a real story\n"
+            "```\n"
+        ),
+    )
+
+    res_f01 = mod.validate_repo(tmp_path, only_feature="F01")
+    assert res_f01["errors"] == 0, res_f01["findings"]
+    assert res_f01["feature_count"] == 1
+
+    res_f02 = mod.validate_repo(tmp_path, only_feature="F02")
+    assert res_f02["errors"] == 1
+    assert any(f["check"] == "minimum-contract" and f["target"] == "F02" for f in res_f02["findings"])
+
+
+def test_branch_collision_catches_invalid_ref_and_same_path_independent_allocation(tmp_path: Path) -> None:
+    mod = _load_validator()
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True, text=True)
+
+    git("init", "-b", "main")
+    git("config", "user.email", "test@example.com")
+    git("config", "user.name", "Test User")
+    _write(tmp_path / "FEATURES.md", _base_trunk("- [+] **F01** — [Core](features/F01-core.md)"))
+    _write(
+        tmp_path / "features" / "F01-core.md",
+        "# F01 — Core\n\n- **Trunk:** [FEATURES.md](../FEATURES.md)\n- **Availability:** available\n\n### Why\nCore.\n\n### User Stories\n- Plain core story.\n",
+    )
+    git("add", ".")
+    git("commit", "-m", "base")
+
+    # Invalid ref must error (not silently skip as CLEAN)
+    res_bad_ref = mod.validate_repo(tmp_path, check_branch="refs/heads/does-not-exist")
+    assert res_bad_ref["errors"] == 1
+    assert any(
+        f["check"] == "branch-collision" and "unavailable" in f["detail"]
+        for f in res_bad_ref["findings"]
+    ), res_bad_ref["findings"]
+
+    # Two branches independently add F02 at the EXACT same path with different plain stories
+    git("checkout", "-b", "feat/a")
+    _write(
+        tmp_path / "FEATURES.md",
+        _base_trunk(
+            "- [+] **F01** — [Core](features/F01-core.md)\n"
+            "- [+] **F02** — [Export](features/F02-export.md)"
+        ),
+    )
+    _write(
+        tmp_path / "features" / "F02-export.md",
+        "# F02 — Export\n\n- **Trunk:** [FEATURES.md](../FEATURES.md)\n- **Availability:** available\n\n### Why\nCSV export.\n\n### User Stories\n- Export CSV files.\n",
+    )
+    git("add", ".")
+    git("commit", "-m", "branch-a-f02")
+
+    git("checkout", "main")
+    _write(
+        tmp_path / "FEATURES.md",
+        _base_trunk(
+            "- [+] **F01** — [Core](features/F01-core.md)\n"
+            "- [+] **F02** — [Export](features/F02-export.md)"
+        ),
+    )
+    _write(
+        tmp_path / "features" / "F02-export.md",
+        "# F02 — Export\n\n- **Trunk:** [FEATURES.md](../FEATURES.md)\n- **Availability:** available\n\n### Why\nPDF export.\n\n### User Stories\n- Export PDF reports.\n",
+    )
+    git("add", ".")
+    git("commit", "-m", "main-f02")
+
+    git("checkout", "feat/a")
+    res_same_path = mod.validate_repo(tmp_path, check_branch="main")
+    assert any(
+        f["check"] == "branch-collision" and f["target"] == "F02" and "independently allocated" in f["detail"]
+        for f in res_same_path["findings"]
+    ), res_same_path["findings"]
+
+
+def test_scoped_feature_validation_rejects_missing_id_and_reports_scoped_count(tmp_path: Path) -> None:
+    mod = _load_validator()
+    _write(
+        tmp_path / "FEATURES.md",
+        _base_trunk(
+            "- [+] **F01** — [One](features/F01-one.md)\n"
+            "- [+] **F02** — [Two](features/F02-two.md)"
+        ),
+    )
+    for fid, slug in (("F01", "one"), ("F02", "two")):
+        _write(
+            tmp_path / "features" / f"{fid}-{slug}.md",
+            f"# {fid} — {slug.title()}\n\n- **Trunk:** [FEATURES.md](../FEATURES.md)\n- **Availability:** available\n\n### Why\nWhy.\n\n### User Stories\n- [{fid}-US01] Do {slug}.\n",
+        )
+
+    res_one = mod.validate_repo(tmp_path, only_feature="F01")
+    assert res_one["errors"] == 0
+    assert res_one["feature_count"] == 1
+
+    res_missing = mod.validate_repo(tmp_path, only_feature="F99")
+    assert res_missing["errors"] == 1
+    assert res_missing["feature_count"] == 0
+    assert any(f["check"] == "scope" and f["target"] == "F99" for f in res_missing["findings"])
+
+
+def test_repo_unused_references_and_metadata_backed_required_fields(tmp_path: Path) -> None:
+    mod = _load_validator()
+    # Part A: repo unused_fields: ["references"] exempts missing Trunk bullet
+    _write(
+        tmp_path / ".feature-harness" / "feature-harness.config.json",
+        json.dumps({"schema": 1, "unused_fields": ["references"]}),
+    )
+    _write(tmp_path / "FEATURES.md", _base_trunk("- [+] **F01** — [Minimal](features/F01-minimal.md)"))
+    _write(
+        tmp_path / "features" / "F01-minimal.md",
+        "# F01 — Minimal\n\n- **Availability:** available\n\n### Why\nLean.\n\n### User Stories\n- [F01-US01] Use it.\n",
+    )
+    res_a = mod.validate_repo(tmp_path)
+    assert res_a["errors"] == 0, res_a["findings"]
+
+    # Part B: metadata-backed required_fields (sunset-alternative & references) pass when present
+    _write(
+        tmp_path / ".feature-harness" / "feature-harness.config.json",
+        json.dumps({"schema": 1, "required_fields": ["why", "references", "sunset-alternative"]}),
+    )
+    _write(tmp_path / "FEATURES.md", _base_trunk("- [-] **F01** — [Old FTP](features/F01-old-ftp.md)"))
+    (tmp_path / "features" / "F01-minimal.md").unlink()
+    _write(
+        tmp_path / "features" / "F01-old-ftp.md",
+        (
+            "# F01 — Old FTP\n\n"
+            "- **Trunk:** [FEATURES.md](../FEATURES.md)\n"
+            "- **Availability:** removed\n\n"
+            "### Why\nLegacy file transfer.\n\n"
+            "### Sunset / Deprecation\n"
+            "- **Why:** Plaintext credentials.\n"
+            "- **User alternative:** None — retired with no replacement.\n"
+        ),
+    )
+    res_b = mod.validate_repo(tmp_path)
+    assert res_b["errors"] == 0, res_b["findings"]
+
+
+def test_symlink_outside_repo_rejected_and_stale_successor_arrow_warned(tmp_path: Path) -> None:
+    mod = _load_validator()
+    repo = tmp_path / "repo"
+    outside = tmp_path / "outside.md"
+    _write(outside, "# F02 — Secret\n\n- **Availability:** available\n\n### Why\nOutside.\n")
+
+    _write(
+        repo / "FEATURES.md",
+        _base_trunk(
+            "- [+] **F01** — [New](features/F01-new.md)\n"
+            "- [!] **F03** — [Old](features/F03-old.md) *(→ F01, F99)*"
+        ),
+    )
+    _write(
+        repo / "features" / "F01-new.md",
+        "# F01 — New\n\n- **Trunk:** [FEATURES.md](../FEATURES.md)\n- **Availability:** available\n\n### Why\nNew.\n\n### User Stories\n- [F01-US01] Use new.\n",
+    )
+    _write(
+        repo / "features" / "F03-old.md",
+        (
+            "# F03 — Old\n\n"
+            "- **Trunk:** [FEATURES.md](../FEATURES.md)\n"
+            "- **Availability:** available\n"
+            "- **Support:** deprecated\n"
+            "- **Superseded by:** F01\n\n"
+            "### Why\nOld.\n\n"
+            "### User Stories\n- [F03-US01] Use old.\n\n"
+            "### Sunset / Deprecation\n- **Why:** Replaced by F01.\n"
+        ),
+    )
+    # Symlink escaping the repository inside features/
+    (repo / "features" / "F02-escape.md").symlink_to(outside)
+
+    res = mod.validate_repo(repo)
+    assert any(
+        f["check"] == "trunk-file-parity" and f["target"] == "F02" and "outside the repository" in f["detail"]
+        for f in res["findings"]
+    ), res["findings"]
+    assert any(
+        f["check"] == "derived-glyph-parity" and f["target"] == "F03" and "stale" in f["detail"] and "F99" in f["detail"]
+        for f in res["findings"]
+    ), res["findings"]

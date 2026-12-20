@@ -12,7 +12,11 @@ Inspect **every** section of the feature file (`### Why`, `### What`,
 
 1. *Does a customer, developer, administrator, or other product consumer rely
    on this behavior?*
-2. *Could the implementation change while preserving this promise?*
+2. *Could this detail itself change internally without changing anything a
+   consumer relies on?*
+
+Keep details where (1) is yes and (2) is no (observable consumer promises).
+Flag details where (2) is yes (internal implementation choices).
 
 | Example statement | Classification | Action |
 |---|---|---|

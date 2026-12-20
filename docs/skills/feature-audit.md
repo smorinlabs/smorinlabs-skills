@@ -23,7 +23,7 @@ or `--json`
 |---|---|---|
 | Plugin (recommended) | Just use it | `/plugin install feature-harness@smorinlabs-skills` |
 | Dev symlink | Tweak/iterate | `git clone https://github.com/smorinlabs/smorinlabs-skills` then `ln -s "$(pwd)/smorinlabs-skills/plugins/feature-harness/skills/feature-audit" ~/.claude/skills/feature-audit` |
-| Direct copy | No marketplace access | copy `plugins/feature-harness/skills/feature-audit/` into `~/.claude/skills/` |
+| Direct copy | No marketplace access | copy the full `plugins/feature-harness/` directory (preserving `skills/_conventions.md` alongside `skills/feature-audit/`) to a local folder, then `ln -s <copy>/skills/feature-audit ~/.claude/skills/feature-audit` |
 
 **Codex:** install from a terminal:
 

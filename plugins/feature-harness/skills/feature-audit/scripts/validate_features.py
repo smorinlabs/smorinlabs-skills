@@ -155,6 +155,71 @@ def strip_html_comments(text: str) -> str:
     return re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL).strip()
 
 
+ARROW_TAIL_RE = re.compile(r"→\s*([^)*\n]+)")
+SUNSET_ALT_RE = re.compile(
+    r"(?im)^\s*(?:-\s*)?(?:\*\*)?(?:user\s+alternative|alternative)(?:\*\*)?:\s*\S+"
+)
+REF_META_LABELS = (
+    "trunk",
+    "spec",
+    "docs",
+    "depends on",
+    "superseded by",
+    "supersedes",
+    "discussion",
+    "prior art",
+)
+
+
+def is_within_repo(repo: Path, path: Path) -> bool:
+    try:
+        return path.resolve().is_relative_to(repo.resolve())
+    except (OSError, ValueError):
+        return False
+
+
+def iter_uncommented_nonfenced_lines(lines: list[tuple[int, str]]) -> list[tuple[int, str]]:
+    """Return (line_no, text) pairs excluding fenced code blocks and HTML comments."""
+    result: list[tuple[int, str]] = []
+    in_fence: str | None = None
+    in_comment = False
+
+    for lno, raw in lines:
+        stripped = raw.lstrip()
+        if not in_comment:
+            fence_match = re.match(r"^(`{3,}|~{3,})", stripped)
+            if fence_match:
+                marker = fence_match.group(1)[0]
+                if in_fence is None:
+                    in_fence = marker
+                elif in_fence == marker:
+                    in_fence = None
+                continue
+        if in_fence is not None:
+            continue
+
+        line = raw
+        if in_comment:
+            end_idx = line.find("-->")
+            if end_idx == -1:
+                continue
+            line = line[end_idx + 3 :]
+            in_comment = False
+
+        while "<!--" in line:
+            start_idx = line.find("<!--")
+            end_idx = line.find("-->", start_idx + 4)
+            if end_idx == -1:
+                line = line[:start_idx]
+                in_comment = True
+                break
+            line = line[:start_idx] + line[end_idx + 3 :]
+
+        if line.strip():
+            result.append((lno, line))
+    return result
+
+
 def parse_enum_prefix(raw: str | None, valid: tuple[str, ...]) -> str | None:
     if not raw:
         return None
@@ -170,6 +235,16 @@ def load_config(repo: Path, findings: list[Finding]) -> dict[str, Any]:
         "required_fields": ["why", "contract"],
     }
     if not cfg_path.is_file():
+        return default
+    if not is_within_repo(repo, cfg_path):
+        findings.append(
+            Finding(
+                check="config",
+                severity="error",
+                target=str(cfg_path.relative_to(repo)),
+                detail="Config file resolves outside the repository root.",
+            )
+        )
         return default
     try:
         raw = json.loads(cfg_path.read_text(encoding="utf-8"))
@@ -361,14 +436,14 @@ def parse_feature_file(repo: Path, path: Path, fid: str) -> FeatureDoc:
         if body and NA_PREFIX_RE.match(body):
             doc.section_na.add(sec_key)
         if sec_key == "user-stories":
-            for lno, sline in slines:
+            for lno, sline in iter_uncommented_nonfenced_lines(slines):
                 sm = STORY_ID_RE.match(sline)
                 if sm:
                     doc.active_stories.append((sm.group("sid"), lno, sm.group("text").strip()))
                 elif PLAIN_BULLET_RE.match(sline) and not NA_PREFIX_RE.match(sline.lstrip("- ").strip()):
                     doc.active_plain_story_count += 1
         elif sec_key == "retired-user-stories":
-            for lno, sline in slines:
+            for lno, sline in iter_uncommented_nonfenced_lines(slines):
                 sm = STORY_ID_RE.match(sline)
                 if sm:
                     doc.retired_stories.append((sm.group("sid"), lno, sm.group("text").strip()))
@@ -393,7 +468,7 @@ def expected_section_and_glyph(doc: FeatureDoc) -> tuple[str, str] | None:
 
 def detect_canonical_projects(repo: Path) -> tuple[bool, dict[str, tuple[str, Path]]]:
     projects_md = repo / "PROJECTS.md"
-    if not projects_md.is_file():
+    if not projects_md.is_file() or not is_within_repo(repo, projects_md):
         return False, {}
     text = projects_md.read_text(encoding="utf-8")
     has_marker = PROJECT_SCHEMA_MARKER in text
@@ -415,6 +490,26 @@ def check_branch_collisions(
     docs: dict[str, FeatureDoc],
     findings: list[Finding],
 ) -> None:
+    ref_check = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"{branch_ref}^{{commit}}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if ref_check.returncode != 0:
+        findings.append(
+            Finding(
+                check="branch-collision",
+                severity="error",
+                target=branch_ref,
+                detail=(
+                    f"Git ref `{branch_ref}` is unavailable; fetch it or pass a valid ref "
+                    "to run `--check-branch`."
+                ),
+            )
+        )
+        return
+
     proc = subprocess.run(
         ["git", "-C", str(repo), "show", f"{branch_ref}:FEATURES.md"],
         capture_output=True,
@@ -427,7 +522,7 @@ def check_branch_collisions(
                 check="branch-collision",
                 severity="info",
                 target=branch_ref,
-                detail=f"No FEATURES.md found on {branch_ref}; skipping branch ID collision check.",
+                detail=f"Ref `{branch_ref}` exists but has no FEATURES.md; skipping branch ID collision check.",
             )
         )
         return
@@ -438,8 +533,32 @@ def check_branch_collisions(
         if m:
             base_map[m.group("fid")] = m.group("link")
 
+    mb_proc = subprocess.run(
+        ["git", "-C", str(repo), "merge-base", "HEAD", branch_ref],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    merge_base = mb_proc.stdout.strip() if mb_proc.returncode == 0 else None
+
+    mb_map: dict[str, str] = {}
+    if merge_base:
+        mb_trunk = subprocess.run(
+            ["git", "-C", str(repo), "show", f"{merge_base}:FEATURES.md"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if mb_trunk.returncode == 0:
+            for line in mb_trunk.stdout.splitlines():
+                m = TRUNK_ROW_RE.match(line)
+                if m:
+                    mb_map[m.group("fid")] = m.group("link")
+
     for row in trunk_rows:
-        if row.fid in base_map and base_map[row.fid] != row.link:
+        if row.fid not in base_map:
+            continue
+        if base_map[row.fid] != row.link:
             findings.append(
                 Finding(
                     check="branch-collision",
@@ -452,15 +571,28 @@ def check_branch_collisions(
                     evidence=f"FEATURES.md:{row.line_no}",
                 )
             )
-
-    # Check story ID collisions on existing features using merge-base
-    mb_proc = subprocess.run(
-        ["git", "-C", str(repo), "merge-base", "HEAD", branch_ref],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    merge_base = mb_proc.stdout.strip() if mb_proc.returncode == 0 else None
+        elif merge_base and row.fid not in mb_map:
+            p_base = subprocess.run(
+                ["git", "-C", str(repo), "show", f"{branch_ref}:{base_map[row.fid]}"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            local_text = docs[row.fid].text if row.fid in docs else None
+            if p_base.returncode != 0 or local_text is None or p_base.stdout != local_text:
+                findings.append(
+                    Finding(
+                        check="branch-collision",
+                        severity="error",
+                        target=row.fid,
+                        detail=(
+                            f"{row.fid} at `{row.link}` was independently allocated on both HEAD and "
+                            f"`{branch_ref}` since the merge-base with different contents. "
+                            "Renumber the provisional local feature before merging."
+                        ),
+                        evidence=f"FEATURES.md:{row.line_no}",
+                    )
+                )
 
     for fid, doc in docs.items():
         if fid not in base_map:
@@ -474,7 +606,7 @@ def check_branch_collisions(
         if p2.returncode != 0:
             continue
         base_stories: dict[str, str] = {}
-        for line in p2.stdout.splitlines():
+        for _, line in iter_uncommented_nonfenced_lines(list(enumerate(p2.stdout.splitlines(), start=1))):
             sm = STORY_ID_RE.match(line)
             if sm:
                 base_stories[sm.group("sid")] = sm.group("text").strip()
@@ -488,7 +620,7 @@ def check_branch_collisions(
                 check=False,
             )
             if p3.returncode == 0:
-                for line in p3.stdout.splitlines():
+                for _, line in iter_uncommented_nonfenced_lines(list(enumerate(p3.stdout.splitlines(), start=1))):
                     sm = STORY_ID_RE.match(line)
                     if sm:
                         mb_stories.add(sm.group("sid"))
@@ -519,7 +651,12 @@ def validate_repo(
     features_md = repo / "FEATURES.md"
     features_dir = repo / "features"
 
-    if not features_md.is_file():
+    if not features_md.is_file() or not is_within_repo(repo, features_md):
+        detail = (
+            "FEATURES.md resolves outside the repository root."
+            if features_md.exists() or features_md.is_symlink()
+            else "No FEATURES.md found at repository root."
+        )
         return {
             "recognized": False,
             "schema": None,
@@ -534,7 +671,7 @@ def validate_repo(
                         check="schema-marker",
                         severity="info" if detect_only else "error",
                         target="FEATURES.md",
-                        detail="No FEATURES.md found at repository root.",
+                        detail=detail,
                     )
                 )
             ],
@@ -596,14 +733,27 @@ def validate_repo(
         else:
             trunk_by_fid[row.fid] = row
 
-    # Discover feature files on disk
+    # Discover feature files on disk (enforce repo containment before opening)
     disk_files: dict[str, list[Path]] = {}
     if features_dir.is_dir():
         for p in sorted(features_dir.iterdir()):
-            if not p.is_file() or p.suffix != ".md":
+            if p.suffix != ".md":
                 continue
             m = FEATURE_FILE_RE.match(p.name)
-            if m:
+            if not m:
+                continue
+            if not is_within_repo(repo, p):
+                findings.append(
+                    Finding(
+                        check="trunk-file-parity",
+                        severity="error",
+                        target=m.group("fid"),
+                        detail=f"Feature file `features/{p.name}` resolves outside the repository root.",
+                        evidence=f"features/{p.name}",
+                    )
+                )
+                continue
+            if p.is_file():
                 disk_files.setdefault(m.group("fid"), []).append(p)
 
     for fid, paths in disk_files.items():
@@ -617,20 +767,27 @@ def validate_repo(
                 )
             )
 
-    # Parse all feature docs
+    # Parse all in-repo feature docs
     docs: dict[str, FeatureDoc] = {}
     for fid, paths in disk_files.items():
         docs[fid] = parse_feature_file(repo, paths[0], fid)
+
+    if only_feature and only_feature not in docs and only_feature not in trunk_by_fid:
+        findings.append(
+            Finding(
+                check="scope",
+                severity="error",
+                target=only_feature,
+                detail=f"Requested feature `{only_feature}` not found in FEATURES.md or features/.",
+            )
+        )
 
     # Trunk <-> file parity
     for row in trunk_rows:
         if only_feature and row.fid != only_feature:
             continue
         target_path = (repo / row.link).resolve()
-        try:
-            inside_repo = target_path.is_relative_to(repo.resolve())
-        except ValueError:
-            inside_repo = False
+        inside_repo = is_within_repo(repo, repo / row.link)
         if not inside_repo or not target_path.is_file():
             findings.append(
                 Finding(
@@ -641,7 +798,20 @@ def validate_repo(
                     evidence=f"FEATURES.md:{row.line_no}",
                 )
             )
-        elif row.fid in docs and docs[row.fid].path.resolve() != target_path:
+        elif row.fid not in docs:
+            findings.append(
+                Finding(
+                    check="trunk-file-parity",
+                    severity="error",
+                    target=row.fid,
+                    detail=(
+                        f"Trunk link `{row.link}` does not resolve to a matching feature contract "
+                        f"`features/{row.fid}-*.md`."
+                    ),
+                    evidence=f"FEATURES.md:{row.line_no}",
+                )
+            )
+        elif docs[row.fid].path.resolve() != target_path:
             findings.append(
                 Finding(
                     check="trunk-file-parity",
@@ -728,9 +898,9 @@ def validate_repo(
                 )
             )
 
-        # Trunk back-pointer check (required unless opted out via references)
+        # Trunk back-pointer check (required unless opted out per-feature or via repo unused_fields)
         trunk_vals = doc.meta.get("trunk", [])
-        if not trunk_vals and "references" not in doc.not_applicable:
+        if not trunk_vals and "references" not in (doc.not_applicable | unused_fields):
             findings.append(
                 Finding(
                     check="minimum-contract",
@@ -800,21 +970,32 @@ def validate_repo(
                         evidence=f"FEATURES.md:{row.line_no}",
                     )
                 )
-            if doc.superseded_by:
-                missing_in_tail = [s for s in doc.superseded_by if s not in row.tail]
+            displayed_arrows: list[str] = []
+            for am in ARROW_TAIL_RE.finditer(row.tail):
+                displayed_arrows.extend(FID_TOKEN_RE.findall(am.group(1)))
+            expected_arrows = list(dict.fromkeys(doc.superseded_by))
+            displayed_set = set(displayed_arrows)
+            expected_set = set(expected_arrows)
+            if expected_set != displayed_set:
+                missing_in_tail = [s for s in expected_arrows if s not in displayed_set]
+                stale_in_tail = [s for s in displayed_arrows if s not in expected_set]
+                parts = []
                 if missing_in_tail:
-                    findings.append(
-                        Finding(
-                            check="derived-glyph-parity",
-                            severity="warning",
-                            target=fid,
-                            detail=(
-                                f"File lists `Superseded by: {', '.join(doc.superseded_by)}`, "
-                                f"but trunk row does not display `→ {', '.join(missing_in_tail)}`."
-                            ),
-                            evidence=f"FEATURES.md:{row.line_no}",
-                        )
+                    parts.append(f"missing `→ {', '.join(missing_in_tail)}`")
+                if stale_in_tail:
+                    parts.append(f"stale `→ {', '.join(stale_in_tail)}`")
+                findings.append(
+                    Finding(
+                        check="derived-glyph-parity",
+                        severity="warning",
+                        target=fid,
+                        detail=(
+                            f"Trunk replacement arrow disagrees with `Superseded by` "
+                            f"({'; '.join(parts)})."
+                        ),
+                        evidence=f"FEATURES.md:{row.line_no}",
                     )
+                )
 
         # Minimal contract checks honoring per-feature Not applicable / inline N/A AND repo unused_fields
         opted_out = doc.not_applicable | doc.section_na
@@ -866,18 +1047,25 @@ def validate_repo(
                         )
                     )
             else:
-                # Custom repo-configured required field (e.g., "non-goals", "user-stories", "behavioral-guarantees")
+                # Custom repo-configured required field (section-backed or metadata-backed)
                 if doc.availability in ("proposed", "withdrawn", "removed") and req_key in (
                     "user-stories",
                     "behavioral-guarantees",
                 ):
                     continue
+                if req_key == "sunset-alternative" and not (
+                    doc.support == "deprecated" or doc.availability == "removed"
+                ):
+                    continue
                 if not field_exempt(req_key):
-                    present = (
-                        (bool(doc.active_stories) or doc.active_plain_story_count > 0)
-                        if req_key == "user-stories"
-                        else has_section_content(req_key)
-                    )
+                    if req_key == "user-stories":
+                        present = bool(doc.active_stories) or doc.active_plain_story_count > 0
+                    elif req_key == "sunset-alternative":
+                        present = bool(SUNSET_ALT_RE.search(doc.sections.get("sunset", "")))
+                    elif req_key == "references":
+                        present = any(bool(doc.meta.get(lbl)) for lbl in REF_META_LABELS)
+                    else:
+                        present = has_section_content(req_key)
                     if not present:
                         findings.append(
                             Finding(
@@ -1065,6 +1253,16 @@ def validate_repo(
     projects_compatible, project_entries = detect_canonical_projects(repo)
     if projects_compatible:
         for pid, (pglyph, ppath) in sorted(project_entries.items()):
+            if not is_within_repo(repo, ppath):
+                findings.append(
+                    Finding(
+                        check="cross-harness",
+                        severity="error",
+                        target=pid,
+                        detail=f"Project {pid} target resolves outside the repository root.",
+                    )
+                )
+                continue
             if not ppath.is_file():
                 continue
             ptext = ppath.read_text(encoding="utf-8")
@@ -1151,6 +1349,7 @@ def validate_repo(
                                 )
                             )
 
+    scoped_count = (1 if only_feature in docs else 0) if only_feature else len(docs)
     errors = sum(1 for f in findings if f.severity == "error")
     warnings = sum(1 for f in findings if f.severity == "warning")
     advisories = sum(1 for f in findings if f.severity == "info")
@@ -1159,7 +1358,7 @@ def validate_repo(
         "schema": 1 if has_marker else None,
         "project_harness_compatible": projects_compatible,
         "repo": str(repo),
-        "feature_count": len(docs),
+        "feature_count": scoped_count,
         "errors": errors,
         "warnings": warnings,
         "advisories": advisories,

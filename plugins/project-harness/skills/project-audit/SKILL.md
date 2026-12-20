@@ -159,6 +159,14 @@ P-number), so the most suspicious drift is walked first.
    P21-configuration-profiles.md`. This keeps every accepted fix
    discretely revertable and makes the audit trail readable.
 
+   **`feature-harness` handoff exception:** when a finding's fix
+   belongs to `feature-harness` (editing `FEATURES.md` or
+   `features/`), do **not** offer `y` to edit or commit it in steps
+   6–8. Instead, present the finding as an **unresolved handoff**
+   pointing to `feature-refine` or `feature-audit`, skip editing
+   and committing it, and exclude it from the fixed count in step
+   10.
+
    **`references-block` exception:** when the finding is a
    `references-block` violation (missing block, malformed
    bullets, broken paths, out-of-order labels), the proposed fix

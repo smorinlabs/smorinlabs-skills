@@ -27,9 +27,11 @@ a split) while preserving its current availability glyph (`[!]` if still live,
 
 - **Stable filenames:** `features/F<NN>-<kebab-slug>.md` from creation; never
   renamed when status or display title changes.
-- **Minimal contract:** Every non-proposal feature needs `# F<NN> — <Title>`,
-  lifecycle metadata, `### Why`, and at least one of `### User Stories` or
-  `### Behavioral Guarantees`. All other sections (`### What`,
+- **Minimal contract:** Every feature needs `# F<NN> — <Title>` and lifecycle
+  metadata; non-`withdrawn` features need `### Why`; `preview` and `available`
+  features need at least one of `### User Stories` or
+  `### Behavioral Guarantees`; `deprecated` and `removed` features need
+  `### Sunset / Deprecation`. All other sections (`### What`,
   `### Non-goals & Boundaries`, `### History`, extra references) are optional.
 - **Explicit opt-out:** Mark any unused field via `- **Not applicable:** <fields>`
   in header metadata or `N/A — <reason>` inside a section; audits treat opted-out

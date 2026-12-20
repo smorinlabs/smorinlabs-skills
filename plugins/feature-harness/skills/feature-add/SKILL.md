@@ -50,9 +50,11 @@ while keeping capture low-friction, what-and-why pure, and brownfield-friendly.
    - **Why:** what user problem or goal justifies this capability (full
      clarity—no artificial 80-character cap).
    - **User Stories (or Behavioral Guarantees):** what a user should be able to
-     do and why. Required on `available`/`preview` unless explicitly marked
-     `Not applicable`; optional on raw `proposed` stubs (full pre-implementation
-     proposals with stories are welcome too!).
+     do and why. Required on `available`/`preview` unless explicitly opted out:
+     if the user declines one of the two, provide the other; if declining both,
+     record `- **Not applicable:** contract` (or `user-stories, behavioral-guarantees`).
+     Optional on raw `proposed` stubs (full pre-implementation proposals with
+     stories are welcome too!).
    - **Optional sections & explicit opt-outs:** Do **not** force `### What`,
      `### Non-goals & Boundaries`, `### Behavioral Guarantees` (when stories
      exist), or `### History`. If the user says a field doesn't apply, record

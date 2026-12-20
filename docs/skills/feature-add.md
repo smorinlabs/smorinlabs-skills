@@ -22,7 +22,7 @@ or `--discover`
 |---|---|---|
 | Plugin (recommended) | Just use it | `/plugin install feature-harness@smorinlabs-skills` |
 | Dev symlink | Tweak/iterate | `git clone https://github.com/smorinlabs/smorinlabs-skills` then `ln -s "$(pwd)/smorinlabs-skills/plugins/feature-harness/skills/feature-add" ~/.claude/skills/feature-add` |
-| Direct copy | No marketplace access | copy `plugins/feature-harness/skills/feature-add/` into `~/.claude/skills/` |
+| Direct copy | No marketplace access | copy the full `plugins/feature-harness/` directory (preserving `skills/_conventions.md`, `skills/_bootstrap.md`, and `templates/`) to a local folder, then `ln -s <copy>/skills/feature-add ~/.claude/skills/feature-add` |
 
 **Codex:** install from a terminal:
 

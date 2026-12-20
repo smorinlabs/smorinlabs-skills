@@ -63,7 +63,8 @@ spray LLM calls over dozens of unchanged files). Follow
    (including `### History`, `### Non-goals & Boundaries`, and notes):
    - *Does a customer, developer, administrator, or other product consumer rely
      on this behavior?*
-   - *Could the implementation change while preserving this promise?*
+   - *Could this detail itself change internally without changing anything a
+     consumer relies on?*
 2. Flag likely implementation leakage, disguised internal stories (e.g.
    *"benefit from the caching layer"*), or overlapping/contradictory promises
    as **advisory findings** with quoted evidence and a concrete rewrite. Never

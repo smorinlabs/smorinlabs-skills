@@ -15,11 +15,13 @@ and the deterministic validator operate on one shared schema.
   in a feature file:
   1. *Does a customer, developer, administrator, or other product consumer rely
      on this behavior?*
-  2. *Could the implementation change while preserving this promise?*
-  If (2) is yes, the detail is internal **how**—remove it from `features/` and
-  keep it in project docs/plans. Public CLI flags, documented config paths users
-  rely on, API status codes, limits, and SLAs pass (1) and belong in the
-  contract.
+  2. *Could this detail itself change internally without changing anything a
+     consumer relies on?*
+  Keep details that consumers rely on (where (1) is yes and (2) is no)—for
+  example, public CLI flags, documented config paths users rely on, API status
+  codes, limits, and behavioral guarantees. If (2) is yes, the detail is an
+  internal **how** choice rather than a consumer promise—remove it from
+  `features/` and keep it in project docs/plans.
 
 ## 2. Schema v1 (`<!-- feature-harness:schema=1 -->`)
 

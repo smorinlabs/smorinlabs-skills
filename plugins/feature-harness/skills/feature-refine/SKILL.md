@@ -56,8 +56,9 @@ Enter the matching sub-mode (if ambiguous, ask one `AskUserQuestion`):
      `preview` → `available`):** Confirm effective availability, version/date,
      and audience (if restricted) explicitly—never infer availability solely
      from a completed `P##` project. Move the row from `## Proposals` to
-     `## Product Catalog` and update the derived glyph (`[~]` or `[+]`). **Do
-     not rename the feature file.**
+     `## Product Catalog` and derive the trunk glyph from both `Availability`
+     and `Support` (`[!]` if `Support: deprecated`, otherwise `[~]` for
+     `preview` and `[+]` for `available`). **Do not rename the feature file.**
 2. **Retire a single user story (`--retire`)** — when one capability inside an
    active feature is removed while the rest of the feature remains live:
    - Never delete or rewrite the `[F<NN>-US##]` ID in place (historical project
@@ -108,7 +109,10 @@ findings and ask before folding them into the contract.
    update the corresponding row in `FEATURES.md`. Never rename the file.
 2. Keep optional fields optional: skip prompting for repo `unused_fields` and
    preserve any per-feature `Not applicable` / `N/A` markers.
-3. Commit only the explicitly edited paths:
+3. Before committing, inspect `git diff -- FEATURES.md features/F<NN>-<slug>.md`
+   to confirm the staged delta matches only the approved change (if concurrent
+   edits altered either file after approval, stop and re-confirm before
+   committing). Then commit only the explicitly edited paths:
    `git commit -m "docs(features): <verb> F<NN> — <summary>" -- FEATURES.md features/F<NN>-<slug>.md`
    (omit `FEATURES.md` if unchanged).
 4. Re-read edited lines (or run `feature-audit F<NN>`) and report observed
