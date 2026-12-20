@@ -161,7 +161,11 @@ axis that matters: did anyone agree to it, and who has to move next.
    `effective_policy`, shown in full; the plan or refusal from
    `brot object clean <obj> --dry-run -o json` is evidence. It never falls
    back to a raw `git worktree remove`, `git branch -d`,
-   `git push origin --delete`, or `gh pr close`. An item brot lists as
+   `git push origin --delete`, or `gh pr close`. When the plan lists
+   gitignored content the clean deletes (its `ignored` list, `ignored,
+   deleted` in table output), the row shows each listed path, with any
+   summary brot gives, under a warning, and says whether brot archives it.
+   An item brot lists as
    `quarantined` or `cleaned` is already clear. Ownership comes from the
    item's `K401` check (disposal authority) and from `orphaned` in
    `brot object view <obj> -o json`:
@@ -301,9 +305,14 @@ axis that matters: did anyone agree to it, and who has to move next.
    is a changed target and goes back to the user. Verify it by re-running
    `brot status --repo <repo> -o json` (the item's `status` is no longer
    `active`) as well as the probe that found it. A refusal at that re-run is
-   that item's result, reported with the remedy brot names; never answer a
-   refusal with a force or override flag (`--force`, `--override`,
-   `--force-agent`, `--mode hard`) or with a raw Git delete. Close out with
+   that item's result, reported with the remedy brot names. Never answer a
+   refusal on your own with a force or override flag (`--force`,
+   `--override`, `--force-agent`), never with `--mode hard`, and never with
+   a raw Git delete. When the user explicitly asks to override a named
+   refusal on a named item, show that refusal, then run `brot object clean
+   <obj> --force-agent --override <key> --reason "<the user's request>"`
+   plus the item's consent flags; a key brot marks as never overridable
+   stays a blocker. Close out with
    **every ID accounted for** — cleaned, kept, skipped, or handed off:
 
    | ID | Finding | Decision | Result |
@@ -362,7 +371,7 @@ close-verdict.md
 | "I'll check ancestry against the local default branch" | The local default is the thing this skill says can be stale. A branch merged upstream is not its ancestor until you pull, so the check false-negatives and strands the branch. Always `origin/<default>`. |
 | "I'll delete the branch, then remove the worktree" | Wrong order — the worktree makes the deletion refuse. Worktree → local → remote, every time. |
 | "brot tracks it, but `git branch -d` is quicker" | A raw delete skips brot's checks and backup ref and leaves its registry stale. A tracked artifact clears through `brot object clean <obj>`. |
-| "brot refused, so I'll do it with Git" | The refusal is the finding. Report it with the remedy brot names; a raw delete or `--force` overrides the check you were meant to respect. |
+| "brot refused, so I'll do it with Git" | The refusal is the finding. Report it with the remedy brot names; a raw delete, or an override the user did not ask for, skips the check you were meant to respect. |
 | "The user wants cleanup, skip per-item confirmation" | Per-item is the contract; only an explicit "clean all recommended" batches. |
 | "I cleaned it, moving on" | Verify each action landed. A silent no-op is a finding, not a success. |
 | "This needs the full recap treatment" | Orientation is session-recap's job. This skill reports only what's actionable. |

@@ -391,7 +391,13 @@ the guard. No check or owner hold is bypassed.
   permission question. Use `gh pr merge` with
   `--match-head-commit "$REVIEWED_HEAD"` and the existing strategy precedence:
   user > repo CLAUDE.md/AGENTS.md > GitHub settings > default `--merge`.
-  Preserve authorized `delete-branch` preferences. Respect the required merge
+  Preserve authorized `delete-branch` preferences. When `command -v brot`
+  succeeds and step 9's read-only `brot status --repo` lookup, run before the
+  merge, matches the PR's local branch or the worktree that holds it, or
+  leaves their tracking unknown (as step 9 defines it), merge without
+  `--delete-branch`, and report that the deletion moves to step 9.
+  `gh pr merge --delete-branch` deletes them with `git worktree remove` and
+  `git branch -D`, outside brot's checks and backup. Respect the required merge
   queue and use the shared verification below before reporting completion.
   If policy blocks the merge, report the blocker; never force or bypass it.
   Survey findings require separate cleanup/sync authorization.
@@ -537,7 +543,11 @@ Each survey item then takes exactly one route:
   consent flags that `brot skill view cleanup -o table` gives for the dry
   run's `effective_policy`; show the full line. The plan or refusal from
   `brot object clean <obj> --dry-run -o json` is evidence. Never a raw Git
-  delete, whether or not brot's raw-delete warning (`[guard]`) is on.
+  delete, whether or not brot's raw-delete warning (`[guard]`) is on. When
+  the plan lists gitignored content the clean deletes (its `ignored` list,
+  `ignored, deleted` in table output), show each listed path, with any
+  summary brot gives, under a warning in the item's survey entry, and say
+  whether brot archives it.
 - **Tracking unknown** → blocked, never treated as untracked: `brot status`
   exits non-zero or prints output that does not parse (exit 5 means the
   database is behind schema; suggest `brot doctor`), or a survey worktree
@@ -597,6 +607,11 @@ Authorization for "PR cleanup" covers direct cleanup for the named PRs.
 It does not automatically include supporting files, other work, or unknown
 items. Those require an explicit named selection or instruction.
 
+A `delete-branch` preference whose deletion step 7 moved here selects the C
+items for that PR's local branch, the worktree that holds it, and its remote
+branch, and no other item. Adopting an orphaned object still needs its own
+selection.
+
 Selecting an item does not implicitly select its dependencies. If C2
 requires unselected C1, report C2 as blocked. Before execution, recheck
 the target, relevant cleanliness and merge evidence, active use, and Git
@@ -612,9 +627,13 @@ the branch's survey-time dry run shows that refusal as the dependency, not as
 a blocker. Immediately before executing, after any dependency or adopt step,
 re-run `brot object clean <obj> --dry-run -o json`; a plan that differs from
 the one shown is a changed target. Any other brot refusal is a blocker like a
-`-d` refusal: report it and the remedy it names. Never answer a refusal with
-a force or override flag (`--force`, `--override`, `--force-agent`,
-`--mode hard`) or with a raw Git delete. `brot sweep` is a broad command:
+`-d` refusal: report it and the remedy it names. Never answer a refusal on
+your own with a force or override flag (`--force`, `--override`,
+`--force-agent`), never with `--mode hard`, and never with a raw Git delete.
+When the user explicitly asks to override a named refusal on a named item,
+show that refusal, then run `brot object clean <obj> --force-agent --override
+<key> --reason "<the user's request>"` plus the item's consent flags; a key
+brot marks as never overridable stays a blocker. `brot sweep` is a broad command:
 use it only when its `--dry-run` set is shown in full and every entry maps to
 a selected C ID.
 
