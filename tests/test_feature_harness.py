@@ -714,3 +714,52 @@ def test_symlink_outside_repo_rejected_and_stale_successor_arrow_warned(tmp_path
         f["check"] == "derived-glyph-parity" and f["target"] == "F03" and "stale" in f["detail"] and "F99" in f["detail"]
         for f in res["findings"]
     ), res["findings"]
+
+
+def test_malformed_config_types_and_fenced_project_feature_examples(tmp_path: Path) -> None:
+    mod = _load_validator()
+    _write(tmp_path / "FEATURES.md", _base_trunk("- [+] **F01** — [Core](features/F01-core.md)"))
+    _write(
+        tmp_path / "features" / "F01-core.md",
+        "# F01 — Core\n\n- **Trunk:** [FEATURES.md](../FEATURES.md)\n- **Availability:** available\n\n### Why\nCore.\n\n### User Stories\n- [F01-US01] Use core.\n",
+    )
+
+    # Non-object root JSON must produce a config error instead of raising
+    _write(tmp_path / ".feature-harness" / "feature-harness.config.json", "[]")
+    res_list = mod.validate_repo(tmp_path)
+    assert res_list["errors"] == 1
+    assert any(f["check"] == "config" and "JSON object" in f["detail"] for f in res_list["findings"])
+
+    # Non-list unused_fields / required_fields must produce config errors instead of raising
+    _write(
+        tmp_path / ".feature-harness" / "feature-harness.config.json",
+        json.dumps({"schema": 1, "unused_fields": None, "required_fields": "why"}),
+    )
+    res_bad_types = mod.validate_repo(tmp_path)
+    assert res_bad_types["errors"] == 2
+    assert any(f["check"] == "config" and "unused_fields" in f["detail"] for f in res_bad_types["findings"])
+    assert any(f["check"] == "config" and "required_fields" in f["detail"] for f in res_bad_types["findings"])
+
+    # Remove bad config and test fenced/commented Features examples in project files
+    (tmp_path / ".feature-harness" / "feature-harness.config.json").unlink()
+    _write(
+        tmp_path / "PROJECTS.md",
+        "<!-- project-harness:schema=1 -->\n# Projects\n\n## Project index\n- [~] **P01** — [Docs](projects/P01-docs.md)\n",
+    )
+    _write(
+        tmp_path / "projects" / "P01-docs.md",
+        (
+            "# P01 — Docs\n\n"
+            "**References**\n"
+            "- **Trunk:** [PROJECTS.md](../PROJECTS.md)\n"
+            "- **Features:** relies on F01-US01\n\n"
+            "### Notes\n"
+            "<!-- - **Features:** modifies F99-US01 -->\n"
+            "```markdown\n"
+            "- **Features:** modifies F99-US01\n"
+            "```\n"
+        ),
+    )
+    res_proj = mod.validate_repo(tmp_path)
+    assert res_proj["errors"] == 0, res_proj["findings"]
+    assert res_proj["warnings"] == 0, res_proj["findings"]

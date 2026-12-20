@@ -259,37 +259,71 @@ def load_config(repo: Path, findings: list[Finding]) -> dict[str, Any]:
         )
         return default
 
+    if not isinstance(raw, dict):
+        findings.append(
+            Finding(
+                check="config",
+                severity="error",
+                target=str(cfg_path.relative_to(repo)),
+                detail=f"Config root must be a JSON object, got {type(raw).__name__}.",
+            )
+        )
+        return default
+
     unused: set[str] = set()
-    for item in raw.get("unused_fields", []):
-        norm = normalize_field_key(str(item))
-        if norm:
-            unused.add(norm)
-        else:
+    if "unused_fields" in raw:
+        unused_raw = raw["unused_fields"]
+        if not isinstance(unused_raw, list):
             findings.append(
                 Finding(
                     check="config",
-                    severity="warning",
+                    severity="error",
                     target=str(cfg_path.relative_to(repo)),
-                    detail=f"Unknown field key in unused_fields: {item!r}",
+                    detail=f"`unused_fields` must be a JSON list, got {type(unused_raw).__name__}.",
                 )
             )
-    req_raw = raw.get("required_fields")
-    if isinstance(req_raw, list):
-        req: list[str] = []
-        for item in req_raw:
-            norm = normalize_field_key(str(item))
-            if norm:
-                req.append(norm)
-            else:
-                findings.append(
-                    Finding(
-                        check="config",
-                        severity="warning",
-                        target=str(cfg_path.relative_to(repo)),
-                        detail=f"Unknown field key in required_fields: {item!r}",
+        else:
+            for item in unused_raw:
+                norm = normalize_field_key(str(item))
+                if norm:
+                    unused.add(norm)
+                else:
+                    findings.append(
+                        Finding(
+                            check="config",
+                            severity="warning",
+                            target=str(cfg_path.relative_to(repo)),
+                            detail=f"Unknown field key in unused_fields: {item!r}",
+                        )
                     )
+
+    if "required_fields" in raw:
+        req_raw = raw["required_fields"]
+        if not isinstance(req_raw, list):
+            findings.append(
+                Finding(
+                    check="config",
+                    severity="error",
+                    target=str(cfg_path.relative_to(repo)),
+                    detail=f"`required_fields` must be a JSON list, got {type(req_raw).__name__}.",
                 )
-        default["required_fields"] = req
+            )
+        else:
+            req: list[str] = []
+            for item in req_raw:
+                norm = normalize_field_key(str(item))
+                if norm:
+                    req.append(norm)
+                else:
+                    findings.append(
+                        Finding(
+                            check="config",
+                            severity="warning",
+                            target=str(cfg_path.relative_to(repo)),
+                            detail=f"Unknown field key in required_fields: {item!r}",
+                        )
+                    )
+            default["required_fields"] = req
     default["unused_fields"] = unused
     return default
 
@@ -1266,7 +1300,7 @@ def validate_repo(
             if not ppath.is_file():
                 continue
             ptext = ppath.read_text(encoding="utf-8")
-            for line in ptext.splitlines():
+            for _, line in iter_uncommented_nonfenced_lines(list(enumerate(ptext.splitlines(), start=1))):
                 mb = META_BULLET_RE.match(line)
                 if not mb or mb.group("label").strip().lower() != "features":
                     continue
