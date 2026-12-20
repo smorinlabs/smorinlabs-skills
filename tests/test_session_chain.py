@@ -3207,5 +3207,717 @@ def test_conv11_pr151_greptile_fixes(tmp_path: Path):
     assert o_ch3["convergence"]["cumulative_churn_ratio"] == 0.6
 
 
+# ── 13. Operator-Only In-Place `unblock` (Live Blocked Tab Recovery) ─────
+
+
+def test_unblock1_happy_path_live_tab_check_review_complete_and_audit(tmp_path: Path):
+    """Happy-path block -> unblock -> check/review/complete in-place on att-01 without spawning att-02, with audit + redaction."""
+    repo, _ = make_repo_with_origin(tmp_path)
+    bin_dir, _ = make_base_shims(tmp_path)
+    rev_cfg = tmp_path / "rev_cfg.json"
+    _install_configurable_reviewers(bin_dir, rev_cfg)
+    rev_cfg.write_text(json.dumps({"claude": {"output": _make_verdict_header("FAIL", important=1) + "[IMPORTANT] bug\n"}}))
+    env = clean_env(tmp_path, bin_dir=bin_dir)
+
+    cdir = tmp_path / "c-unblock1"
+    spec = base_spec(
+        repo,
+        tmp_path / "wt",
+        reviewers=[{"cli": "claude"}],
+        links=[
+            {"id": "P01", "kind": "implement", "title": "Live unblock flow", "branch": "feat/p01", "max_review_rounds": 1},
+            {"id": "CLOSEOUT", "kind": "closeout", "title": "Closeout", "depends_on": ["P01"]},
+        ],
+    )
+    assert run_cli(["init", "--spec", "-", "--dir", str(cdir)], env=env, stdin_text=json.dumps(spec))[0] == 0
+    c_nx, o_nx, _ = run_cli(["next", "--dir", str(cdir), "--no-watch"], env=env)
+    assert c_nx == 0
+    att1 = o_nx["attempt_id"]
+    wt1 = Path(o_nx["worktree"])
+    assert run_cli(["ack", "--dir", str(cdir), "--link", "P01", "--attempt", att1], env=env)[0] == 0
+
+    (wt1 / "mod.py").write_text("X = 1\n")
+    _git(wt1, "add", "mod.py")
+    _git(wt1, "commit", "-m", "initial impl")
+    pf = tmp_path / "prompt.md"
+    pf.write_text("Review mod.py\n")
+
+    # Exhaust 1/1 cap and block interactively while live tab stays alive!
+    assert run_cli(["review", "--dir", str(cdir), "--link", "P01", "--attempt", att1, "--prompt-file", str(pf)], env=env)[0] == 0
+    c_blk, o_blk, _ = run_cli(
+        ["block", "--dir", str(cdir), "--link", "P01", "--attempt", att1, "--code", "review_round_cap_exceeded", "--reason", "hit 1/1 cap"],
+        env=env,
+    )
+    assert c_blk == 0 and o_blk["state"] == "BLOCKED"
+
+    # While blocked, worker verbs (check, review, complete) MUST fail closed with illegal_transition!
+    assert run_cli(["check", "--dir", str(cdir), "--link", "P01", "--attempt", att1, "--name", "smoke", "--", "true"], env=env)[0] == 2
+    assert run_cli(["review", "--dir", str(cdir), "--link", "P01", "--attempt", att1, "--prompt-file", str(pf)], env=env)[0] == 2
+    assert run_cli(["complete", "--dir", str(cdir), "--link", "P01", "--attempt", att1, "--outcome", "merged", "--check-ready"], env=env)[0] == 2
+    # And resume MUST refuse while live pane is still alive (unsafe_resume)!
+    c_res_alive, o_res_alive, _ = run_cli(["resume", "--dir", str(cdir), "--no-watch"], env=env)
+    assert c_res_alive == 2 and o_res_alive["error"]["code"] == "unsafe_resume"
+
+    # Operator unblocks live att-01 in place with +1 review round grant and a secret-bearing reason (must redact!)
+    chain_md_before = (cdir / "CHAIN.md").read_text()
+    c_ub, o_ub, _ = run_cli(
+        [
+            "unblock",
+            "--dir",
+            str(cdir),
+            "--link",
+            "P01",
+            "--attempt",
+            att1,
+            "--operator",
+            "--grant-review-rounds",
+            "1",
+            "--reason",
+            "Agreed on fix in live tab API_KEY=sample-secret-val",
+        ],
+        env=env,
+    )
+    assert c_ub == 0 and o_ub["ok"] is True and o_ub["verb"] == "unblock"
+    assert o_ub["state"] == "RUNNING" and o_ub["link_status"] == "running" and o_ub["paused"] is False
+    assert o_ub["attempt_id"] == att1
+    assert o_ub["previous_blocker_code"] == "review_round_cap_exceeded"
+    assert o_ub["previous_blocker_reason"] == "hit 1/1 cap"
+    assert o_ub["grant_review_rounds"] == 1
+    assert o_ub["completed_rounds"] == 1 and o_ub["effective_cap"] == 2 and o_ub["rounds_remaining"] == 1
+    assert "sample-secret-val" not in o_ub["reason"] and "***REDACTED***" in o_ub["reason"]
+
+    # Verify chain.json preserves att-01 (no att-02!), clears blockers, records grant & unblock audit, leaves CHAIN.md static
+    st = json.loads((cdir / "chain.json").read_text())
+    lk0 = st["links"][0]
+    assert lk0["status"] == "running" and lk0["attempt"] == 1 and lk0["current_attempt_id"] == att1
+    assert lk0["blocker_code"] is None and lk0["blocker_reason"] is None
+    assert lk0["review_extra_rounds_granted"] == 1 and len(lk0["review_budget_grants"]) == 1
+    att_rec = lk0["attempts"][0]
+    assert att_rec["blocker_code"] is None and att_rec["blocker_reason"] is None
+    assert len(att_rec["unblocks"]) == 1 and att_rec["unblocks"][0]["previous_blocker_code"] == "review_round_cap_exceeded"
+    assert "sample-secret-val" not in json.dumps(st)
+    assert (cdir / "CHAIN.md").read_text() == chain_md_before
+
+    # Verify events.jsonl recorded the unblock event with previous_blocker_code and redacted reason
+    evs = [json.loads(ln) for ln in (cdir / "events.jsonl").read_text().splitlines() if ln.strip()]
+    ub_ev = next(e for e in reversed(evs) if e["verb"] == "unblock")
+    assert ub_ev["link_id"] == "P01" and ub_ev["attempt_id"] == att1
+    assert ub_ev["detail"]["operator"] is True
+    assert ub_ev["detail"]["previous_blocker_code"] == "review_round_cap_exceeded"
+    assert ub_ev["detail"]["grant_review_rounds"] == 1
+    assert "sample-secret-val" not in json.dumps(ub_ev)
+
+    # Verify status JSON and text reflect RUNNING, cleared blocker, and 1/2 review budget
+    c_st, o_st, _ = run_cli(["status", "--dir", str(cdir)], env=env)
+    assert c_st == 0 and o_st["state"] == "RUNNING"
+    assert o_st["links"][0]["blocker_code"] is None
+    assert o_st["links"][0]["review_rounds"] == 1 and o_st["links"][0]["max_review_rounds"] == 2
+    assert not any(a["code"] == "REVIEW_CAP_REACHED" for a in o_st["anomalies"])
+    c_txt, o_txt, _ = run_cli(["status", "--dir", str(cdir), "-o", "text"], env=env)
+    assert c_txt == 0 and "State: RUNNING" in str(o_txt) and "1/2" in str(o_txt)
+
+    # Live att-01 can now run check, commit fix, pass review, check-ready, and complete!
+    assert run_cli(["check", "--dir", str(cdir), "--link", "P01", "--attempt", att1, "--name", "unit", "--", sys.executable, "-c", "print('ok')"], env=env)[0] == 0
+    (wt1 / "mod.py").write_text("X = 2\n")
+    _git(wt1, "add", "mod.py")
+    _git(wt1, "commit", "-m", "apply agreed fix")
+    _git(wt1, "push", "origin", "HEAD:refs/heads/main")
+    rev_cfg.write_text(json.dumps({"claude": {"output": _make_verdict_header("PASS") + "Fixed!\n"}}))
+    c_r2, o_r2, _ = run_cli(["review", "--dir", str(cdir), "--link", "P01", "--attempt", att1, "--prompt-file", str(pf)], env=env)
+    assert c_r2 == 0 and o_r2["convergence"]["completed_rounds"] == 2 and o_r2["convergence"]["rounds_remaining"] == 0
+    assert run_cli(["complete", "--dir", str(cdir), "--link", "P01", "--attempt", att1, "--outcome", "merged", "--check-ready"], env=env)[0] == 0
+    c_cmp, o_cmp, _ = run_cli(["complete", "--dir", str(cdir), "--link", "P01", "--attempt", att1, "--outcome", "merged"], env=env)
+    assert c_cmp == 0 and o_cmp["outcome"] == "merged" and o_cmp["attempt_id"] == att1
+
+
+def test_unblock2_operator_attempt_state_health_unacked_and_exit_marker_guards(tmp_path: Path):
+    """Refusal matrix: missing --operator, bad reason/grant, non-blocked state, stale attempt, unacked, unreleased, dead/exited/UNKNOWN pane; STALLED_PROMPT live pane succeeds."""
+    repo, _ = make_repo_with_origin(tmp_path)
+    bin_dir, rex_state = make_base_shims(tmp_path)
+    env = clean_env(tmp_path, bin_dir=bin_dir)
+
+    cdir = tmp_path / "c-unblock2"
+    spec = base_spec(
+        repo,
+        tmp_path / "wt",
+        links=[
+            {"id": "P01", "kind": "implement", "title": "One", "branch": "feat/p01"},
+            {"id": "P02", "kind": "implement", "title": "Two", "branch": "feat/p02", "depends_on": ["P01"]},
+        ],
+    )
+    assert run_cli(["init", "--spec", "-", "--dir", str(cdir)], env=env, stdin_text=json.dumps(spec))[0] == 0
+
+    # 1. Non-blocked 'todo' link refused
+    c_td, o_td, _ = run_cli(["unblock", "--dir", str(cdir), "--link", "P01", "--attempt", "att-01-none", "--operator", "--reason", "try"], env=env)
+    assert c_td == 2 and o_td["error"]["code"] == "illegal_transition"
+
+    # Launch P01 (unacked initially)
+    c_nx, o_nx, _ = run_cli(["next", "--dir", str(cdir), "--no-watch"], env=env)
+    assert c_nx == 0
+    att1 = o_nx["attempt_id"]
+    bid1 = o_nx["rex"]["block_id"]
+    sid1 = o_nx["rex"]["session_id"]
+
+    # 2. Non-blocked 'running' link refused
+    c_rn, o_rn, _ = run_cli(["unblock", "--dir", str(cdir), "--link", "P01", "--attempt", att1, "--operator", "--reason", "already running"], env=env)
+    assert c_rn == 2 and o_rn["error"]["code"] == "illegal_transition"
+
+    # 3. Unacked blocked link refused (code="unacked_attempt")
+    assert run_cli(["block", "--dir", str(cdir), "--link", "P01", "--operator", "--reason", "blocked before ack"], env=env)[0] == 0
+    c_ua, o_ua, _ = run_cli(["unblock", "--dir", str(cdir), "--link", "P01", "--attempt", att1, "--operator", "--reason", "try unacked"], env=env)
+    assert c_ua == 2 and o_ua["error"]["code"] == "unacked_attempt"
+    assert "resume" in o_ua["error"]["message"]
+
+    # Now ack (via state setup matching a real acked worker that blocked) so remaining guards execute cleanly
+    st = json.loads((cdir / "chain.json").read_text())
+    st["links"][0]["attempts"][0]["acked_at"] = "2026-12-20T12:00:00Z"
+    (cdir / "chain.json").write_text(json.dumps(st, indent=2) + "\n")
+    (cdir / "chain.json").chmod(0o600)
+
+    # 4. Missing --operator refused
+    c_op, o_op, _ = run_cli(["unblock", "--dir", str(cdir), "--link", "P01", "--attempt", att1, "--reason", "no flag"], env=env)
+    assert c_op == 2 and o_op["error"]["code"] == "operator_required"
+
+    # 5. Blank --reason and out-of-range --grant-review-rounds refused
+    c_br, o_br, _ = run_cli(["unblock", "--dir", str(cdir), "--link", "P01", "--attempt", att1, "--operator", "--reason", "   "], env=env)
+    assert c_br == 2 and o_br["error"]["code"] == "schema_error"
+    for bad_g in ("0", "5"):
+        c_bg, o_bg, _ = run_cli(
+            ["unblock", "--dir", str(cdir), "--link", "P01", "--attempt", att1, "--operator", "--grant-review-rounds", bad_g, "--reason", "bad"],
+            env=env,
+        )
+        assert c_bg == 2 and o_bg["error"]["code"] == "schema_error"
+
+    # 6. Wrong / stale --attempt refused
+    c_sa, o_sa, _ = run_cli(["unblock", "--dir", str(cdir), "--link", "P01", "--attempt", "att-99-wrong", "--operator", "--reason", "wrong"], env=env)
+    assert c_sa == 2 and o_sa["error"]["code"] == "stale_attempt"
+
+    # 7. UNKNOWN health (rex unreachable) refused with exit 3 (unknown_health)
+    c_uk, o_uk, _ = run_cli(
+        ["unblock", "--dir", str(cdir), "--link", "P01", "--attempt", att1, "--operator", "--reason", "rex down"],
+        env=clean_env(tmp_path, bin_dir=bin_dir, extra={"FAKE_REX_MODE": "fail"}),
+    )
+    assert c_uk == 3 and o_uk["error"]["code"] == "unknown_health"
+
+    # 8. Exit marker present EVEN IF pane foreground process was replaced with non-shell ('vim') -> refused (pane_not_alive)!
+    exited_file = cdir / "runs" / "P01" / att1 / "exited"
+    exited_file.write_text("0\n")
+    rst_saved = rex_state.read_text()
+    rst = json.loads(rst_saved)
+    rst["process"][bid1] = {"foreground": {"argv0": "vim", "pid": 9999}}
+    rex_state.write_text(json.dumps(rst))
+    c_ex_vim, o_ex_vim, _ = run_cli(["unblock", "--dir", str(cdir), "--link", "P01", "--attempt", att1, "--operator", "--reason", "reused tab"], env=env)
+    assert c_ex_vim == 2 and o_ex_vim["error"]["code"] == "pane_not_alive" and "resume" in o_ex_vim["error"]["message"]
+
+    # 9. CRASHED pane (window absent, no exit marker) -> refused (pane_not_alive), directing to resume!
+    exited_file.unlink()
+    rst2 = json.loads(rst_saved)
+    rst2["windows"][sid1] = []
+    rst2["blocks"][sid1] = []
+    rex_state.write_text(json.dumps(rst2))
+    c_cr, o_cr, _ = run_cli(["unblock", "--dir", str(cdir), "--link", "P01", "--attempt", att1, "--operator", "--reason", "window gone"], env=env)
+    assert c_cr == 2 and o_cr["error"]["code"] == "pane_not_alive" and "resume" in o_cr["error"]["message"]
+
+    # 10. Live acked pane showing STALLED_PROMPT (e.g., check-in question or prior OAuth error in scrollback) -> ALLOWED!
+    rst3 = json.loads(rst_saved)
+    rst3["capture"][bid1] = "Hit divergence bound.\nWould you like to proceed with Option A, B, or C? [y/n]"
+    rex_state.write_text(json.dumps(rst3))
+    c_sp, o_sp, _ = run_cli(["unblock", "--dir", str(cdir), "--link", "P01", "--attempt", att1, "--operator", "--reason", "proceed with option B"], env=env)
+    assert c_sp == 0 and o_sp["observed_health"] == "STALLED_PROMPT" and o_sp["prompt_kind"] == "permission"
+
+    # 11. Unreleased pre_dispatch_failed blocked attempt -> refused (attempt_not_launched)!
+    cdir_unrel = tmp_path / "c-unblock-unrel"
+    spec_u = base_spec(repo, tmp_path / "wt-u", chain_id="unrel", links=[{"id": "U01", "kind": "implement", "title": "Unrel", "branch": "feat/u01"}])
+    assert run_cli(["init", "--spec", "-", "--dir", str(cdir_unrel)], env=env, stdin_text=json.dumps(spec_u))[0] == 0
+    c_fail, _, _ = run_cli(
+        ["next", "--dir", str(cdir_unrel), "--no-watch"],
+        env=clean_env(tmp_path, bin_dir=bin_dir, extra={"FAKE_REX_MODE": "launch_fail"}),
+    )
+    assert c_fail == 1
+    st_u = json.loads((cdir_unrel / "chain.json").read_text())
+    u_att = st_u["links"][0]["current_attempt_id"]
+    c_unr, o_unr, _ = run_cli(["unblock", "--dir", str(cdir_unrel), "--link", "U01", "--attempt", u_att, "--operator", "--reason", "try"], env=env)
+    assert c_unr == 2 and o_unr["error"]["code"] == "attempt_not_launched" and "resume" in o_unr["error"]["message"]
+
+
+def test_unblock3_single_flight_pause_open_prs_worktree_and_repo_claim(tmp_path: Path):
+    """Single-flight refusal, active pause preservation, block_on_open_prs own-PR exclusion, worktree guard, and single_flight=repo claim + rollback."""
+    repo, _ = make_repo_with_origin(tmp_path)
+    bin_dir, _ = make_base_shims(tmp_path)
+
+    gh_prs_file = tmp_path / "open_prs.json"
+    gh_prs_file.write_text("[]")
+    write_executable(
+        bin_dir / "gh",
+        f"""#!{sys.executable}
+import sys
+from pathlib import Path
+if "pulls?state=open" in " ".join(sys.argv):
+    sys.stdout.write(Path({str(gh_prs_file)!r}).read_text())
+    sys.exit(0)
+sys.stderr.write(f"unexpected gh call: {{sys.argv}}\\n")
+sys.exit(1)
+""",
+    )
+    env = clean_env(tmp_path, bin_dir=bin_dir)
+
+    # 1. Active pause preserved across unblock -> active link finishes cleanly, then `next` halts at PAUSED!
+    cdir = tmp_path / "c-unblock-pause"
+    spec = base_spec(
+        repo,
+        tmp_path / "wt-pause",
+        links=[
+            {"id": "P01", "kind": "implement", "title": "One", "branch": "feat/p01"},
+            {"id": "P02", "kind": "implement", "title": "Two", "branch": "feat/p02", "depends_on": ["P01"]},
+        ],
+    )
+    assert run_cli(["init", "--spec", "-", "--dir", str(cdir)], env=env, stdin_text=json.dumps(spec))[0] == 0
+    _, o1, _ = run_cli(["next", "--dir", str(cdir), "--no-watch"], env=env)
+    att1 = o1["attempt_id"]
+    wt1 = Path(o1["worktree"])
+    assert run_cli(["ack", "--dir", str(cdir), "--link", "P01", "--attempt", att1], env=env)[0] == 0
+    assert run_cli(["block", "--dir", str(cdir), "--link", "P01", "--attempt", att1, "--code", "operator_hold", "--reason", "hold"], env=env)[0] == 0
+    assert run_cli(["pause", "--dir", str(cdir), "--reason", "stop after P01"], env=env)[0] == 0
+
+    # Worktree wrong-branch check fails closed before state mutation!
+    _git(wt1, "checkout", "-b", "wrong/branch")
+    c_wb, o_wb, _ = run_cli(["unblock", "--dir", str(cdir), "--link", "P01", "--attempt", att1, "--operator", "--reason", "wrong br"], env=env)
+    assert c_wb == 2 and o_wb["error"]["code"] == "branch_mismatch"
+    assert json.loads((cdir / "chain.json").read_text())["links"][0]["status"] == "blocked"
+    _git(wt1, "checkout", "feat/p01")
+
+    # Single-flight refusal when another link is active!
+    st_sf = json.loads((cdir / "chain.json").read_text())
+    st_sf_orig = json.dumps(st_sf, indent=2) + "\n"
+    st_sf["links"][1]["status"] = "running"
+    st_sf["links"][1]["attempt"] = 1
+    st_sf["links"][1]["current_attempt_id"] = "att-01-fake"
+    st_sf["links"][1]["attempts"] = [chain_ctl._make_attempt_record("att-01-fake", 1, str(cdir / "runs" / "P02" / "att-01-fake"))]
+    (cdir / "chain.json").write_text(json.dumps(st_sf, indent=2) + "\n")
+    (cdir / "chain.json").chmod(0o600)
+    c_sf, o_sf, _ = run_cli(["unblock", "--dir", str(cdir), "--link", "P01", "--attempt", att1, "--operator", "--reason", "other active"], env=env)
+    assert c_sf == 2 and o_sf["error"]["code"] == "single_flight_active"
+    (cdir / "chain.json").write_text(st_sf_orig)
+    (cdir / "chain.json").chmod(0o600)
+
+    # Now unblock while paused -> succeeds, preserves .pause & paused.active, returns state="PAUSED" + link_status="running"!
+    c_ubp, o_ubp, _ = run_cli(["unblock", "--dir", str(cdir), "--link", "P01", "--attempt", att1, "--operator", "--reason", "finish P01 then pause"], env=env)
+    assert c_ubp == 0 and o_ubp["state"] == "PAUSED" and o_ubp["link_status"] == "running" and o_ubp["paused"] is True
+    assert o_ubp["pause_reason"] == "stop after P01"
+    assert (cdir / ".pause").exists()
+    assert json.loads((cdir / "chain.json").read_text())["paused"]["active"] is True
+
+    # P01 completes cleanly, then `next` stops at PAUSED without launching P02!
+    (wt1 / "p1.py").write_text("P1 = 1\n")
+    _git(wt1, "add", "p1.py")
+    _git(wt1, "commit", "-m", "p1")
+    _git(wt1, "push", "origin", "HEAD:refs/heads/main")
+    assert run_cli(["complete", "--dir", str(cdir), "--link", "P01", "--attempt", att1, "--outcome", "merged"], env=env)[0] == 0
+    c_n2, o_n2, _ = run_cli(["next", "--dir", str(cdir), "--no-watch"], env=env)
+    assert c_n2 == 0 and o_n2["state"] == "PAUSED"
+    assert json.loads((cdir / "chain.json").read_text())["links"][1]["status"] == "todo"
+
+    # 2. block_on_open_prs: unrelated & fork PRs refuse unblock; own open PR is excluded and allowed!
+    cdir_pr = tmp_path / "c-unblock-prs"
+    spec_pr = base_spec(
+        repo,
+        tmp_path / "wt-prs",
+        chain_id="prs-chain",
+        execution={"block_on_open_prs": True},
+        links=[{"id": "P01", "kind": "implement", "title": "PR check", "branch": "feat/p01-prs"}],
+    )
+    assert run_cli(["init", "--spec", "-", "--dir", str(cdir_pr)], env=env, stdin_text=json.dumps(spec_pr))[0] == 0
+    _, o_pr, _ = run_cli(["next", "--dir", str(cdir_pr), "--no-watch"], env=env)
+    att_pr = o_pr["attempt_id"]
+    assert run_cli(["ack", "--dir", str(cdir_pr), "--link", "P01", "--attempt", att_pr], env=env)[0] == 0
+    assert run_cli(["block", "--dir", str(cdir_pr), "--link", "P01", "--attempt", att_pr, "--code", "pr_escalation", "--reason", "open pr"], env=env)[0] == 0
+
+    _git(repo, "remote", "set-url", "origin", "https://github.com/acme/demo-app.git")
+    gh_info = chain_ctl.inspect_repo(repo)
+    st_pr = json.loads((cdir_pr / "chain.json").read_text())
+    for k in ("remote_host", "remote_hostname", "expected_repo", "remote_target"):
+        st_pr["repo"][k] = gh_info[k]
+    (cdir_pr / "chain.json").write_text(json.dumps(st_pr, indent=2) + "\n")
+    (cdir_pr / "chain.json").chmod(0o600)
+
+    # Unrelated PR blocks unblock
+    gh_prs_file.write_text(
+        json.dumps(
+            [
+                {"number": 11, "head": {"ref": "feat/p01-prs", "repo": {"full_name": "acme/demo-app"}}},
+                {"number": 88, "head": {"ref": "feat/other", "repo": {"full_name": "acme/demo-app"}}},
+            ]
+        )
+    )
+    c_u_pr1, o_u_pr1, _ = run_cli(["unblock", "--dir", str(cdir_pr), "--link", "P01", "--attempt", att_pr, "--operator", "--reason", "try"], env=env)
+    assert c_u_pr1 == 2 and o_u_pr1["error"]["code"] == "open_prs_present" and o_u_pr1["error"]["details"]["open_pr_numbers"] == [88]
+
+    # Fork PR with same branch name blocks unblock
+    gh_prs_file.write_text(json.dumps([{"number": 77, "head": {"ref": "feat/p01-prs", "repo": {"full_name": "forker/demo-app"}}}]))
+    c_u_pr2, o_u_pr2, _ = run_cli(["unblock", "--dir", str(cdir_pr), "--link", "P01", "--attempt", att_pr, "--operator", "--reason", "try"], env=env)
+    assert c_u_pr2 == 2 and o_u_pr2["error"]["code"] == "open_prs_present"
+
+    # Own open PR only -> unblock succeeds!
+    gh_prs_file.write_text(json.dumps([{"number": 11, "head": {"ref": "feat/p01-prs", "repo": {"full_name": "acme/demo-app"}}}]))
+    c_u_pr3, o_u_pr3, _ = run_cli(["unblock", "--dir", str(cdir_pr), "--link", "P01", "--attempt", att_pr, "--operator", "--reason", "pr resolved"], env=env)
+    assert c_u_pr3 == 0 and o_u_pr3["link_status"] == "running"
+
+    # Restore local bare origin for repo-claim test
+    _git(repo, "remote", "set-url", "origin", str(tmp_path / "demo-app.git"))
+
+    # 3. single_flight: "repo" claim consistency, contention refusal, re-acquire when missing, and rollback on race!
+    cdir_rc = tmp_path / "c-unblock-claim"
+    spec_rc = base_spec(
+        repo,
+        tmp_path / "wt-rc",
+        chain_id="rc-chain",
+        execution={"single_flight": "repo"},
+        links=[{"id": "R01", "kind": "implement", "title": "Claim", "branch": "feat/r01-rc"}],
+    )
+    assert run_cli(["init", "--spec", "-", "--dir", str(cdir_rc)], env=env, stdin_text=json.dumps(spec_rc))[0] == 0
+    _, o_rc, _ = run_cli(["next", "--dir", str(cdir_rc), "--no-watch"], env=env)
+    att_rc = o_rc["attempt_id"]
+    assert run_cli(["ack", "--dir", str(cdir_rc), "--link", "R01", "--attempt", att_rc], env=env)[0] == 0
+    assert run_cli(["block", "--dir", str(cdir_rc), "--link", "R01", "--attempt", att_rc, "--code", "operator_hold", "--reason", "hold"], env=env)[0] == 0
+
+    repo_hash = json.loads((cdir_rc / "chain.json").read_text())["repo"]["repo_hash"]
+    claims = chain_ctl.RepoClaimStore(repo_hash, claims_root=Path(env["XDG_DATA_HOME"]) / "session-chain" / "_claims")
+    # Live block kept the claim for (cdir_rc, att_rc) -> unblock succeeds idempotently!
+    assert claims.inspect()["attempt_id"] == att_rc
+    assert run_cli(["unblock", "--dir", str(cdir_rc), "--link", "R01", "--attempt", att_rc, "--operator", "--reason", "same owner"], env=env)[0] == 0
+    assert claims.inspect()["attempt_id"] == att_rc
+
+    # Block again and simulate another chain holding the claim -> refused with repo_claimed, state stays blocked!
+    assert run_cli(["block", "--dir", str(cdir_rc), "--link", "R01", "--attempt", att_rc, "--code", "operator_hold", "--reason", "hold2"], env=env)[0] == 0
+    claims.claim_path.write_text(
+        json.dumps(
+            {
+                "repo_hash": repo_hash[:16],
+                "owner_chain_dir": str(tmp_path / "other-chain"),
+                "owner_chain_id": "other-chain",
+                "link_id": "X01",
+                "attempt_id": "att-01-other",
+                "host_id": "host-test-1",
+                "claimed_at": "2026-12-20T00:00:00Z",
+            }
+        )
+    )
+    claims.claim_path.chmod(0o600)
+    c_rc_ref, o_rc_ref, _ = run_cli(["unblock", "--dir", str(cdir_rc), "--link", "R01", "--attempt", att_rc, "--operator", "--reason", "contested"], env=env)
+    assert c_rc_ref == 2 and o_rc_ref["error"]["code"] == "repo_claimed"
+    assert json.loads((cdir_rc / "chain.json").read_text())["links"][0]["status"] == "blocked"
+
+    # If claim file disappeared with no other owner -> unblock re-acquires claim for (cdir_rc, att_rc)!
+    claims.claim_path.unlink()
+    assert run_cli(["unblock", "--dir", str(cdir_rc), "--link", "R01", "--attempt", att_rc, "--operator", "--reason", "reacquire"], env=env)[0] == 0
+    reacq = claims.inspect()
+    assert reacq is not None and reacq["attempt_id"] == att_rc and reacq["owner_chain_dir"] == os.path.realpath(cdir_rc)
+
+    # Claim contention: worker commands MUST NOT run while claim acquisition is in progress or contested!
+    assert run_cli(["block", "--dir", str(cdir_rc), "--link", "R01", "--attempt", att_rc, "--code", "review_round_cap_exceeded", "--reason", "cap"], env=env)[0] == 0
+    claims.claim_path.unlink()
+    rev_before_contention = json.loads((cdir_rc / "chain.json").read_text())["revision"]
+    orig_acquire = chain_ctl.RepoClaimStore.acquire
+    worker_during_contention: list[tuple[int, Any]] = []
+
+    def _contend_acquire(self: Any, **kw: Any) -> Any:
+        # Simulate live worker attempting `chain-ctl check` while unblock is acquiring/contending for the repo claim!
+        c_chk, o_chk, _ = run_cli(
+            ["check", "--dir", str(cdir_rc), "--link", "R01", "--attempt", att_rc, "--name", "during_contention", "--", "true"],
+            env=env,
+        )
+        worker_during_contention.append((c_chk, o_chk))
+        raise chain_ctl.ChainError("concurrent claimant won", code="repo_claimed", exit_code=2)
+
+    old_env = dict(os.environ)
+    os.environ.update(env)
+    chain_ctl.RepoClaimStore.acquire = _contend_acquire  # type: ignore[method-assign]
+    try:
+        ns_ub = chain_ctl.build_parser().parse_args(
+            ["unblock", "--dir", str(cdir_rc), "--link", "R01", "--attempt", att_rc, "--operator", "--grant-review-rounds", "1", "--reason", "race test"]
+        )
+        with pytest.raises(chain_ctl.ChainError) as exc_rb:
+            chain_ctl.cmd_unblock(ns_ub)
+        assert exc_rb.value.code == "repo_claimed"
+    finally:
+        chain_ctl.RepoClaimStore.acquire = orig_acquire  # type: ignore[method-assign]
+        os.environ.clear()
+        os.environ.update(old_env)
+
+    # Worker command during claim contention MUST have been refused (link never became running without claim)!
+    assert len(worker_during_contention) == 1
+    assert worker_during_contention[0][0] == 2
+    assert worker_during_contention[0][1]["error"]["code"] == "illegal_transition"
+    st_rb = json.loads((cdir_rc / "chain.json").read_text())
+    lk_rb = st_rb["links"][0]
+    assert st_rb["revision"] == rev_before_contention
+    assert lk_rb["status"] == "blocked"
+    assert lk_rb["blocker_code"] == "review_round_cap_exceeded" and lk_rb["blocker_reason"] == "cap"
+    assert lk_rb.get("review_extra_rounds_granted", 0) == 0
+    assert not (lk_rb.get("review_budget_grants") or [])
+    assert not (lk_rb["attempts"][0].get("checks") or [])
+
+    # If worker exits between pre-check and store.transaction(), unblock fails BEFORE acquiring any claim!
+    orig_obs = chain_ctl.observe_link_health
+
+    def _obs_then_worker_exits(*a: Any, **kw: Any) -> Any:
+        res = orig_obs(*a, **kw)
+        (cdir_rc / "runs" / "R01" / att_rc / "exited").write_text("0\n")
+        return res
+
+    old_env2 = dict(os.environ)
+    os.environ.update(env)
+    chain_ctl.observe_link_health = _obs_then_worker_exits
+    try:
+        ns_ub2 = chain_ctl.build_parser().parse_args(
+            ["unblock", "--dir", str(cdir_rc), "--link", "R01", "--attempt", att_rc, "--operator", "--reason", "worker exits mid-unblock"]
+        )
+        with pytest.raises(chain_ctl.ChainError) as exc_ex:
+            chain_ctl.cmd_unblock(ns_ub2)
+        assert exc_ex.value.code == "pane_not_alive"
+    finally:
+        chain_ctl.observe_link_health = orig_obs
+        os.environ.clear()
+        os.environ.update(old_env2)
+        (cdir_rc / "runs" / "R01" / att_rc / "exited").unlink(missing_ok=True)
+    assert claims.inspect() is None
+
+    # Concurrent unblock calls restoring a missing repo claim: serialized under ChainStore lock; winner's claim survives intact!
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        fu1 = pool.submit(
+            run_cli,
+            ["unblock", "--dir", str(cdir_rc), "--link", "R01", "--attempt", att_rc, "--operator", "--reason", "concurrent restore 1"],
+            env=env,
+        )
+        fu2 = pool.submit(
+            run_cli,
+            ["unblock", "--dir", str(cdir_rc), "--link", "R01", "--attempt", att_rc, "--operator", "--reason", "concurrent restore 2"],
+            env=env,
+        )
+        res_cu = [fu1.result(), fu2.result()]
+    assert sorted(r[0] for r in res_cu) == [0, 2]
+    live_claim = claims.inspect()
+    assert live_claim is not None and live_claim["attempt_id"] == att_rc and live_claim["owner_chain_dir"] == os.path.realpath(cdir_rc)
+
+
+def test_unblock4_review_budget_override_infra_reset_and_early_stop_window(tmp_path: Path):
+    """review-budget --override-verdict + unblock ships in place; --reset-infra-failures + unblock resumes review; early_stop_triggered window resets cleanly on unblock while preserving counts & re-firing after 2 new diverging waves."""
+    repo, _ = make_repo_with_origin(tmp_path)
+    bin_dir, _ = make_base_shims(tmp_path)
+    rev_cfg = tmp_path / "rev_cfg.json"
+    _install_configurable_reviewers(bin_dir, rev_cfg)
+    env = clean_env(tmp_path, bin_dir=bin_dir)
+    pf = tmp_path / "prompt.md"
+    pf.write_text("Review\n")
+
+    # 1. review-budget --override-verdict while blocked + unblock -> immediate check-ready + complete on att-01!
+    cdir1 = tmp_path / "c-ub-ov"
+    spec1 = base_spec(
+        repo,
+        tmp_path / "wt-ov",
+        chain_id="ub-ov",
+        reviewers=[{"cli": "claude"}],
+        links=[{"id": "P01", "kind": "implement", "title": "Override flow", "branch": "feat/ov", "max_review_rounds": 1}],
+    )
+    assert run_cli(["init", "--spec", "-", "--dir", str(cdir1)], env=env, stdin_text=json.dumps(spec1))[0] == 0
+    _, o1, _ = run_cli(["next", "--dir", str(cdir1), "--no-watch"], env=env)
+    att1 = o1["attempt_id"]
+    wt1 = Path(o1["worktree"])
+    assert run_cli(["ack", "--dir", str(cdir1), "--link", "P01", "--attempt", att1], env=env)[0] == 0
+    (wt1 / "ov.py").write_text("OV = 1\n")
+    _git(wt1, "add", "ov.py")
+    _git(wt1, "commit", "-m", "ov")
+    _git(wt1, "push", "origin", "HEAD:refs/heads/main")
+    head1 = _git(wt1, "rev-parse", "HEAD")
+
+    rev_cfg.write_text(json.dumps({"claude": {"output": _make_verdict_header("FAIL", important=1) + "[IMPORTANT] style nit\n"}}))
+    c_r1, o_r1, _ = run_cli(["review", "--dir", str(cdir1), "--link", "P01", "--attempt", att1, "--prompt-file", str(pf)], env=env)
+    assert c_r1 == 0
+    rev1_id = o_r1["review_id"]
+    assert run_cli(["block", "--dir", str(cdir1), "--link", "P01", "--attempt", att1, "--code", "review_round_cap_exceeded", "--reason", "cap"], env=env)[0] == 0
+
+    # Operator overrides verdict while blocked, then unblocks live att-01!
+    assert (
+        run_cli(
+            [
+                "review-budget",
+                "--dir",
+                str(cdir1),
+                "--link",
+                "P01",
+                "--operator",
+                "--override-verdict",
+                "--review-id",
+                rev1_id,
+                "--head-sha",
+                head1,
+                "--reason",
+                "deferred non-blocking nit",
+            ],
+            env=env,
+        )[0]
+        == 0
+    )
+    assert run_cli(["unblock", "--dir", str(cdir1), "--link", "P01", "--attempt", att1, "--operator", "--reason", "ship with override"], env=env)[0] == 0
+    c_cr, o_cr, _ = run_cli(["complete", "--dir", str(cdir1), "--link", "P01", "--attempt", att1, "--outcome", "merged", "--check-ready"], env=env)
+    assert c_cr == 0 and o_cr["review"]["mode"] == "owner_override"
+    assert run_cli(["complete", "--dir", str(cdir1), "--link", "P01", "--attempt", att1, "--outcome", "merged"], env=env)[0] == 0
+
+    # 2. review_infra_failure -> review-budget --reset-infra-failures + unblock -> live review works!
+    cdir2 = tmp_path / "c-ub-infra"
+    spec2 = base_spec(
+        repo,
+        tmp_path / "wt-infra",
+        chain_id="ub-infra",
+        reviewers=[{"cli": "claude"}],
+        links=[{"id": "P01", "kind": "implement", "title": "Infra flow", "branch": "feat/infra"}],
+    )
+    assert run_cli(["init", "--spec", "-", "--dir", str(cdir2)], env=env, stdin_text=json.dumps(spec2))[0] == 0
+    _, o2, _ = run_cli(["next", "--dir", str(cdir2), "--no-watch"], env=env)
+    att2 = o2["attempt_id"]
+    wt2 = Path(o2["worktree"])
+    assert run_cli(["ack", "--dir", str(cdir2), "--link", "P01", "--attempt", att2], env=env)[0] == 0
+    (wt2 / "inf.py").write_text("INF = 1\n")
+    _git(wt2, "add", "inf.py")
+    _git(wt2, "commit", "-m", "inf")
+    rev_cfg.write_text(json.dumps({"claude": {"mode": "auth_expired"}}))
+    assert run_cli(["review", "--dir", str(cdir2), "--link", "P01", "--attempt", att2, "--prompt-file", str(pf)], env=env)[0] == 3
+    assert run_cli(["block", "--dir", str(cdir2), "--link", "P01", "--attempt", att2, "--code", "review_infra_failure", "--reason", "auth expired"], env=env)[0] == 0
+    assert run_cli(["review-budget", "--dir", str(cdir2), "--link", "P01", "--operator", "--reset-infra-failures", "--reason", "re-authed"], env=env)[0] == 0
+    assert run_cli(["unblock", "--dir", str(cdir2), "--link", "P01", "--attempt", att2, "--operator", "--reason", "auth restored"], env=env)[0] == 0
+    rev_cfg.write_text(json.dumps({"claude": {"output": _make_verdict_header("PASS") + "Clean.\n"}}))
+    c_ri, o_ri, _ = run_cli(["review", "--dir", str(cdir2), "--link", "P01", "--attempt", att2, "--prompt-file", str(pf)], env=env)
+    assert c_ri == 0 and o_ri["parsed_verdict"]["verdict"] == "PASS"
+
+    # 3. review_divergence_bound early-stop window reset on unblock + re-trigger after 2 new diverging rounds + schema & pending_review checks!
+    cdir3 = tmp_path / "c-ub-div"
+    spec3 = base_spec(
+        repo,
+        tmp_path / "wt-div",
+        chain_id="ub-div",
+        reviewers=[{"cli": "claude"}],
+        links=[{"id": "P01", "kind": "implement", "title": "Divergence flow", "branch": "feat/div", "max_review_rounds": 3}],
+    )
+    assert run_cli(["init", "--spec", "-", "--dir", str(cdir3)], env=env, stdin_text=json.dumps(spec3))[0] == 0
+    _, o3, _ = run_cli(["next", "--dir", str(cdir3), "--no-watch"], env=env)
+    att3 = o3["attempt_id"]
+    wt3 = Path(o3["worktree"])
+    assert run_cli(["ack", "--dir", str(cdir3), "--link", "P01", "--attempt", att3], env=env)[0] == 0
+
+    rev_cfg.write_text(json.dumps({"claude": {"output": _make_verdict_header("FAIL", important=2) + "2 issues\n"}}))
+    for i in range(1, 4):
+        (wt3 / "div.py").write_text("".join(f"V{j} = {i * 100 + j}\n" for j in range(10)))
+        _git(wt3, "add", "div.py")
+        _git(wt3, "commit", "-m", f"r{i}")
+        c_ri, o_ri, _ = run_cli(["review", "--dir", str(cdir3), "--link", "P01", "--attempt", att3, "--prompt-file", str(pf)], env=env)
+        assert c_ri == 0
+    # R2 and R3 both diverged (same_reviewer_not_decreasing + churn) -> early_stop_triggered == True!
+    assert o_ri["convergence"]["early_stop_triggered"] is True
+    assert o_ri["next_step"] == "CAP_REACHED_MUST_BLOCK"
+
+    assert run_cli(["block", "--dir", str(cdir3), "--link", "P01", "--attempt", att3, "--code", "review_divergence_bound", "--reason", "diverging"], env=env)[0] == 0
+    st_blk = run_cli(["status", "--dir", str(cdir3)], env=env)[1]
+    assert any(a["code"] == "REVIEW_EARLY_STOP" for a in st_blk["anomalies"])
+
+    # Live-PID pending_review MUST refuse unblock; dead-PID pending_review MUST reconcile cleanly!
+    st3 = json.loads((cdir3 / "chain.json").read_text())
+    st3["links"][0]["attempts"][0]["pending_review"] = {"review_id": "rev-live", "head_sha": "abc", "reserved_at": "2026-12-20T00:00:00Z", "pid": os.getpid()}
+    (cdir3 / "chain.json").write_text(json.dumps(st3, indent=2) + "\n")
+    (cdir3 / "chain.json").chmod(0o600)
+    c_lp, o_lp, _ = run_cli(["unblock", "--dir", str(cdir3), "--link", "P01", "--attempt", att3, "--operator", "--reason", "live rev"], env=env)
+    assert c_lp == 2 and o_lp["error"]["code"] == "review_in_progress"
+
+    st3["links"][0]["attempts"][0]["pending_review"]["pid"] = 99999999
+    (cdir3 / "chain.json").write_text(json.dumps(st3, indent=2) + "\n")
+    (cdir3 / "chain.json").chmod(0o600)
+
+    # Unblock with +2 review rounds -> acknowledges early stop at round 3 and clears stale REVIEW_EARLY_STOP!
+    c_ubd, o_ubd, _ = run_cli(
+        ["unblock", "--dir", str(cdir3), "--link", "P01", "--attempt", att3, "--operator", "--grant-review-rounds", "2", "--reason", "simplify and retry"],
+        env=env,
+    )
+    assert c_ubd == 0 and o_ubd["early_stop_acknowledged_round"] == 3 and o_ubd["effective_cap"] == 5 and o_ubd["completed_rounds"] == 3
+    st_after_ub = run_cli(["status", "--dir", str(cdir3)], env=env)[1]
+    assert not any(a["code"] == "REVIEW_EARLY_STOP" for a in st_after_ub["anomalies"])
+    assert st_after_ub["links"][0]["review_rounds"] == 3 and st_after_ub["links"][0]["max_review_rounds"] == 5
+    # Cumulative churn telemetry stays intact!
+    assert any(a["code"] == "REVIEW_CHURN_HIGH" for a in st_after_ub["anomalies"])
+
+    # R4 (1st diverging wave after unblock): early_stop_triggered MUST stay False (worker not immediately forced to stop!)
+    (wt3 / "div.py").write_text("".join(f"W{j} = {400 + j}\n" for j in range(10)))
+    _git(wt3, "add", "div.py")
+    _git(wt3, "commit", "-m", "r4")
+    c_r4, o_r4, _ = run_cli(["review", "--dir", str(cdir3), "--link", "P01", "--attempt", att3, "--prompt-file", str(pf)], env=env)
+    assert c_r4 == 0 and o_r4["convergence"]["early_stop_triggered"] is False
+    assert o_r4["next_step"] == "TRIAGE_AND_DISPOSITION"
+    assert any(a["code"] == "REVIEW_DIVERGING" for a in o_r4["convergence"]["anomalies"])
+
+    # R5 (2nd consecutive diverging wave after unblock): early_stop_triggered MUST fire again!
+    (wt3 / "div.py").write_text("".join(f"Z{j} = {500 + j}\n" for j in range(10)))
+    _git(wt3, "add", "div.py")
+    _git(wt3, "commit", "-m", "r5")
+    c_r5, o_r5, _ = run_cli(["review", "--dir", str(cdir3), "--link", "P01", "--attempt", att3, "--prompt-file", str(pf)], env=env)
+    assert c_r5 == 0 and o_r5["convergence"]["early_stop_triggered"] is True
+    assert any(a["code"] == "REVIEW_EARLY_STOP" for a in o_r5["convergence"]["anomalies"])
+
+    # Schema validation rejects out-of-range review_early_stop_reset_round and malformed unblocks
+    for bad_mut in (
+        lambda d: d["links"][0].__setitem__("review_early_stop_reset_round", 99),
+        lambda d: d["links"][0]["attempts"][0].__setitem__("unblocks", ["not-a-dict"]),
+    ):
+        st_bad = json.loads((cdir3 / "chain.json").read_text())
+        bad_mut(st_bad)
+        with pytest.raises(chain_ctl.ChainError) as exc_sc:
+            chain_ctl.validate_chain_state(st_bad, chain_dir=cdir3)
+        assert exc_sc.value.code == "schema_error"
+
+    # 4. Concurrent unblock race: exactly one wins, second fails closed, grant applied at most once!
+    assert run_cli(["block", "--dir", str(cdir3), "--link", "P01", "--attempt", att3, "--code", "operator_hold", "--reason", "race"], env=env)[0] == 0
+    extra_before = json.loads((cdir3 / "chain.json").read_text())["links"][0]["review_extra_rounds_granted"]
+    unblocks_before = len(json.loads((cdir3 / "chain.json").read_text())["links"][0]["attempts"][0]["unblocks"])
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(
+            run_cli,
+            ["unblock", "--dir", str(cdir3), "--link", "P01", "--attempt", att3, "--operator", "--grant-review-rounds", "1", "--reason", "winner"],
+            env=env,
+        )
+        f2 = pool.submit(
+            run_cli,
+            ["unblock", "--dir", str(cdir3), "--link", "P01", "--attempt", att3, "--operator", "--grant-review-rounds", "1", "--reason", "loser"],
+            env=env,
+        )
+        res_race = [f1.result(), f2.result()]
+    assert sorted(r[0] for r in res_race) == [0, 2]
+    st_after_race = json.loads((cdir3 / "chain.json").read_text())
+    assert st_after_race["links"][0]["review_extra_rounds_granted"] == extra_before + 1
+    assert len(st_after_race["links"][0]["attempts"][0]["unblocks"]) == unblocks_before + 1
+
+    # 5. Closeout link unblock works without a worktree and refuses --grant-review-rounds!
+    cdir4 = tmp_path / "c-ub-closeout"
+    spec4 = base_spec(
+        repo,
+        tmp_path / "wt-closeout",
+        chain_id="ub-closeout",
+        links=[{"id": "CLOSEOUT", "kind": "closeout", "title": "Closeout"}],
+    )
+    assert run_cli(["init", "--spec", "-", "--dir", str(cdir4)], env=env, stdin_text=json.dumps(spec4))[0] == 0
+    _, o_co, _ = run_cli(["next", "--dir", str(cdir4), "--no-watch"], env=env)
+    att_co = o_co["attempt_id"]
+    assert run_cli(["ack", "--dir", str(cdir4), "--link", "CLOSEOUT", "--attempt", att_co], env=env)[0] == 0
+    assert run_cli(["block", "--dir", str(cdir4), "--link", "CLOSEOUT", "--attempt", att_co, "--code", "operator_hold", "--reason", "wait"], env=env)[0] == 0
+    c_cg, o_cg, _ = run_cli(
+        ["unblock", "--dir", str(cdir4), "--link", "CLOSEOUT", "--attempt", att_co, "--operator", "--grant-review-rounds", "1", "--reason", "bad"],
+        env=env,
+    )
+    assert c_cg == 2 and o_cg["error"]["code"] == "schema_error"
+    c_co_ok, o_co_ok, _ = run_cli(
+        ["unblock", "--dir", str(cdir4), "--link", "CLOSEOUT", "--attempt", att_co, "--operator", "--reason", "resume closeout"],
+        env=env,
+    )
+    assert c_co_ok == 0 and o_co_ok["link_status"] == "running" and o_co_ok["head_sha"] is None
+
+
+
+
 
 

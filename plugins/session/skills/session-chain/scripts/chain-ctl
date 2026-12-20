@@ -119,7 +119,7 @@ TRANSITIONS: dict[str, set[str]] = {
     "todo": {"starting", "blocked", "skipped"},
     "starting": {"running", "blocked"},
     "running": {"done", "blocked", "starting"},
-    "blocked": {"starting"},
+    "blocked": {"starting", "running"},
     "done": set(),
     "skipped": set(),
 }
@@ -1400,6 +1400,12 @@ def validate_chain_state(data: Any, *, chain_dir: Path | None = None) -> dict[st
                 raise ChainError(f"attempt {aid!r}.review_verdict_override must be an object or null", code="schema_error", exit_code=2)
             if att.get("blocker_code") is not None and att["blocker_code"] not in BLOCKER_CODES:
                 raise ChainError(f"attempt {aid!r} invalid blocker_code: {att['blocker_code']!r}", code="schema_error", exit_code=2)
+            if att.get("unblocks") is not None:
+                if not isinstance(att["unblocks"], list) or not all(isinstance(u, dict) for u in att["unblocks"]):
+                    raise ChainError(f"attempt {aid!r}.unblocks must be a list of objects", code="schema_error", exit_code=2)
+        if lk.get("review_early_stop_reset_round") is not None:
+            ok_rev_count = sum(1 for a in attempts for r in (a.get("reviews") or []) if r.get("ok") is True)
+            require_int(lk, "review_early_stop_reset_round", minimum=0, maximum=ok_rev_count)
         cur_aid = lk.get("current_attempt_id")
         if lk["status"] in ("starting", "running"):
             if not cur_aid or cur_aid not in att_ids:
@@ -5945,10 +5951,12 @@ def compute_link_review_state(data: dict[str, Any], lk: dict[str, Any]) -> dict[
     latest_rev = ok_revs[-1] if ok_revs else None
     latest_verdict = latest_rev.get("parsed_verdict") if latest_rev else None
     latest_cleared = _verdict_is_cleared(latest_verdict)
+    early_stop_reset_round = int(lk.get("review_early_stop_reset_round") or 0)
+    post_reset_div_flags = divergence_flags_per_round[early_stop_reset_round:]
     early_stop_triggered = (
-        len(divergence_flags_per_round) >= 2
-        and bool(divergence_flags_per_round[-1])
-        and bool(divergence_flags_per_round[-2])
+        len(post_reset_div_flags) >= 2
+        and bool(post_reset_div_flags[-1])
+        and bool(post_reset_div_flags[-2])
         and not latest_cleared
     )
 
@@ -7208,6 +7216,302 @@ def cmd_block(args: argparse.Namespace) -> dict[str, Any]:
     return {"ok": True, "verb": "block", "link_id": args.link, "state": "BLOCKED", "code": blocker_code, "reason": clean_reason}
 
 
+def cmd_unblock(args: argparse.Namespace) -> dict[str, Any]:
+    """Operator-only in-place transition of a blocked live attempt back to running without spawning a replacement attempt."""
+    if not args.operator:
+        raise ChainError("unblock requires explicit --operator flag", code="operator_required", exit_code=2)
+    if not args.reason or not args.reason.strip():
+        raise ChainError("--reason is required for unblock", code="schema_error", exit_code=2)
+    clean_reason = redact_text(args.reason.strip())
+
+    grant_rounds = getattr(args, "grant_review_rounds", None)
+    if grant_rounds is not None and (type(grant_rounds) is not int or grant_rounds < 1 or grant_rounds > 4):
+        raise ChainError("--grant-review-rounds must be an integer in [1, 4]", code="schema_error", exit_code=2)
+
+    chain_dir = resolve_chain_dir_arg(args.dir)
+    store = ChainStore(chain_dir)
+    caps = load_sibling_capabilities()
+    if caps.mode == "incompatible":
+        raise ChainError(caps.error or "incompatible sibling", code="incompatible_sibling", exit_code=2)
+
+    pre = store.read_unlocked()
+    pre_lk = find_link(pre, args.link)
+    if pre_lk["status"] != "blocked":
+        raise ChainError(
+            f"link {pre_lk['id']!r} is {pre_lk['status']!r}, expected 'blocked'",
+            code="illegal_transition",
+            exit_code=2,
+        )
+    pre_att = require_current_attempt(pre_lk, args.attempt)
+    if grant_rounds is not None and pre_lk["kind"] == "closeout":
+        raise ChainError("--grant-review-rounds is not valid on closeout links", code="schema_error", exit_code=2)
+
+    if pre_att.get("launch_outcome") != "launched" or pre_att.get("barrier_state") != "released":
+        raise ChainError(
+            f"cannot unblock link {pre_lk['id']!r} attempt {args.attempt!r}: attempt was never released to a live worker "
+            f"(launch_outcome={pre_att.get('launch_outcome')!r}, barrier_state={pre_att.get('barrier_state')!r}); "
+            f"use `chain-ctl resume --dir {chain_dir}` instead",
+            code="attempt_not_launched",
+            exit_code=2,
+        )
+    if not pre_att.get("acked_at"):
+        raise ChainError(
+            f"cannot unblock link {pre_lk['id']!r} attempt {args.attempt!r}: attempt has not been acknowledged "
+            f"(`chain-ctl ack` required before unblock; exit the tab and use `chain-ctl resume --dir {chain_dir}`)",
+            code="unacked_attempt",
+            exit_code=2,
+        )
+    if _attempt_exited_marker_exists(pre_att):
+        raise ChainError(
+            f"cannot unblock link {pre_lk['id']!r} attempt {args.attempt!r}: worker exit marker exists "
+            f"(agent process already exited); use `chain-ctl resume --dir {chain_dir}` instead",
+            code="pane_not_alive",
+            exit_code=2,
+        )
+
+    other_starting = [l for l in pre["links"] if l["id"] != pre_lk["id"] and l["status"] == "starting"]
+    if other_starting:
+        lk0 = other_starting[0]
+        lo = lk0["attempts"][-1].get("launch_outcome") if lk0.get("attempts") else None
+        if lo == "ambiguous":
+            raise ChainError(
+                f"ambiguous launch on {lk0['id']!r}; reconcile before unblocking {pre_lk['id']!r}",
+                code="ambiguous_launch",
+                exit_code=2,
+            )
+        raise ChainError(f"single_flight refusal: other active link(s) {[lk0['id']]}", code="single_flight_active", exit_code=2)
+    other_running = [l["id"] for l in pre["links"] if l["id"] != pre_lk["id"] and l["status"] == "running"]
+    if other_running:
+        raise ChainError(f"single_flight refusal: other active link(s) {other_running}", code="single_flight_active", exit_code=2)
+
+    if not deps_satisfied(pre, pre_lk):
+        raise ChainError(
+            f"cannot unblock link {pre_lk['id']!r}: dependencies are not all done ({pre_lk['depends_on']})",
+            code="unmet_dependencies",
+            exit_code=2,
+        )
+
+    if grant_rounds is not None:
+        if int(pre_lk.get("review_extra_rounds_granted") or 0) + grant_rounds > 64:
+            raise ChainError("cumulative granted review rounds cannot exceed 64", code="schema_error", exit_code=2)
+    pre_pending = pre_att.get("pending_review")
+    if pre_pending is not None and _pid_is_alive(pre_pending.get("pid")):
+        raise ChainError(
+            f"review {pre_pending.get('review_id')!r} is still running for link {pre_lk['id']!r} (pid={pre_pending.get('pid')})",
+            code="review_in_progress",
+            exit_code=2,
+            details={"pending_review": pre_pending},
+        )
+
+    verify_remote_unchanged(pre["repo"])
+    verified_head_sha: str | None = None
+    if pre_lk["kind"] != "closeout":
+        wt = Path(pre_lk["worktree"])
+        wt_info = verify_worktree_git_identity(
+            wt,
+            expected_common_dir=pre["repo"]["common_dir"],
+            expected_branch=pre_lk["branch"],
+        )
+        verified_head_sha = wt_info["head_sha"]
+
+    if pre["execution"].get("block_on_open_prs"):
+        open_prs = check_open_github_prs(pre["repo"])
+        expected_repo = pre["repo"].get("expected_repo")
+        blocking_prs = [pr for pr in open_prs if not _is_links_own_open_pr(pr, pre_lk, expected_repo)]
+        if blocking_prs:
+            raise ChainError(
+                f"block_on_open_prs active: {len(blocking_prs)} open PR(s) found",
+                code="open_prs_present",
+                exit_code=2,
+                details={"open_pr_numbers": [p.get("number") for p in blocking_prs], "truncated": len(open_prs) >= 100},
+            )
+
+    whoami = rex_json(["whoami", "--json"])
+    obs = observe_link_health(pre, pre_lk, chain_dir=chain_dir, caps=caps, whoami=whoami, inv_status="unavailable", inv_sessions=[])
+    if obs["health"] == "UNKNOWN":
+        raise ChainError(
+            f"refusing unblock for {pre_lk['id']!r}: live health is UNKNOWN ({obs.get('detail')}); verify Rex before intervening",
+            code="unknown_health",
+            exit_code=3,
+            details={"health": obs["health"], "detail": obs.get("detail")},
+        )
+    if obs["health"] not in ("ALIVE_ACTIVE", "ALIVE_IDLE", "STALLED_PROMPT", "STALLED_SILENT"):
+        raise ChainError(
+            f"refusing unblock for {pre_lk['id']!r}: recorded pane is not alive ({obs['health']}: {obs.get('detail')}); "
+            f"use `chain-ctl resume --dir {chain_dir}` to launch a recovery attempt",
+            code="pane_not_alive",
+            exit_code=2,
+            details={"health": obs["health"], "detail": obs.get("detail")},
+        )
+
+    # Acquire/verify repo claim inside store.transaction() right before commit so:
+    # 1. chain.json never becomes `running` while claim ownership is contested, and
+    # 2. concurrent unblock calls are serialized under ChainStore._locked() (no failed-call cleanup race).
+    host_id = whoami.data.get("host_id") if (whoami.ok and isinstance(whoami.data, dict)) else None
+    now = utc_now()
+    with store.transaction() as tx:
+        lk = find_link(tx.data, args.link)
+        if lk["status"] != "blocked":
+            raise ChainError(
+                f"link {lk['id']!r} changed concurrently during unblock (status={lk['status']!r}, expected 'blocked')",
+                code="concurrent_state_change",
+                exit_code=2,
+            )
+        att = require_current_attempt(lk, args.attempt)
+        if att.get("launch_outcome") != "launched" or att.get("barrier_state") != "released":
+            raise ChainError(
+                f"cannot unblock link {lk['id']!r} attempt {args.attempt!r}: attempt was never released to a live worker",
+                code="attempt_not_launched",
+                exit_code=2,
+            )
+        if not att.get("acked_at"):
+            raise ChainError(
+                f"cannot unblock link {lk['id']!r} attempt {args.attempt!r}: attempt acknowledgment missing",
+                code="unacked_attempt",
+                exit_code=2,
+            )
+        if _attempt_exited_marker_exists(att):
+            raise ChainError(
+                f"cannot unblock link {lk['id']!r} attempt {args.attempt!r}: worker exit marker appeared; use `chain-ctl resume --dir {chain_dir}`",
+                code="pane_not_alive",
+                exit_code=2,
+            )
+
+        tx_other_starting = [l for l in tx.data["links"] if l["id"] != lk["id"] and l["status"] == "starting"]
+        if tx_other_starting:
+            lk0 = tx_other_starting[0]
+            lo = lk0["attempts"][-1].get("launch_outcome") if lk0.get("attempts") else None
+            if lo == "ambiguous":
+                raise ChainError(
+                    f"ambiguous launch on {lk0['id']!r}; reconcile before unblocking {lk['id']!r}",
+                    code="ambiguous_launch",
+                    exit_code=2,
+                )
+            raise ChainError(f"single_flight refusal: other active link(s) {[lk0['id']]}", code="single_flight_active", exit_code=2)
+        tx_other_running = [l["id"] for l in tx.data["links"] if l["id"] != lk["id"] and l["status"] == "running"]
+        if tx_other_running:
+            raise ChainError(f"single_flight refusal: other active link(s) {tx_other_running}", code="single_flight_active", exit_code=2)
+
+        if not deps_satisfied(tx.data, lk):
+            raise ChainError(
+                f"cannot unblock link {lk['id']!r}: dependencies are not all done ({lk['depends_on']})",
+                code="unmet_dependencies",
+                exit_code=2,
+            )
+
+        pending = att.get("pending_review")
+        if pending is not None:
+            if _pid_is_alive(pending.get("pid")):
+                raise ChainError(
+                    f"review {pending.get('review_id')!r} is still running for link {lk['id']!r} (pid={pending.get('pid')})",
+                    code="review_in_progress",
+                    exit_code=2,
+                    details={"pending_review": pending},
+                )
+            tx.record_event(
+                "review_interrupted_reconciled",
+                link_id=lk["id"],
+                attempt_id=att["attempt_id"],
+                detail={"stale_review_id": pending.get("review_id"), "stale_pid": pending.get("pid")},
+            )
+            att["pending_review"] = None
+
+        prev_blocker_code = lk.get("blocker_code")
+        prev_blocker_reason = lk.get("blocker_reason")
+        pre_rstate = compute_link_review_state(tx.data, lk)
+
+        if grant_rounds is not None:
+            new_extra = int(lk.get("review_extra_rounds_granted") or 0) + grant_rounds
+            if new_extra > 64:
+                raise ChainError("cumulative granted review rounds cannot exceed 64", code="schema_error", exit_code=2)
+            lk["review_extra_rounds_granted"] = new_extra
+            lk.setdefault("review_budget_grants", []).append(
+                {
+                    "ts": now,
+                    "grant": grant_rounds,
+                    "reason": clean_reason,
+                    "attempt_id": att["attempt_id"],
+                }
+            )
+
+        ack_early_stop_round: int | None = None
+        if prev_blocker_code == "review_divergence_bound" or pre_rstate["early_stop_triggered"]:
+            ack_early_stop_round = pre_rstate["completed_rounds"]
+            lk["review_early_stop_reset_round"] = ack_early_stop_round
+
+        transition_link(lk, "running")
+        lk["blocker_reason"] = None
+        lk["blocker_code"] = None
+        att["blocker_reason"] = None
+        att["blocker_code"] = None
+        att.setdefault("unblocks", []).append(
+            {
+                "ts": now,
+                "reason": clean_reason,
+                "previous_blocker_code": prev_blocker_code,
+                "previous_blocker_reason": prev_blocker_reason,
+                "grant_review_rounds": grant_rounds,
+                "observed_health": obs["health"],
+                "early_stop_acknowledged_round": ack_early_stop_round,
+            }
+        )
+
+        post_rstate = compute_link_review_state(tx.data, lk)
+        paused_now, pause_reason = is_paused(tx.data, store.pause_path)
+        overall = compute_overall_state(tx.data, store.pause_path)
+        tx.record_event(
+            "unblock",
+            link_id=lk["id"],
+            attempt_id=att["attempt_id"],
+            detail={
+                "operator": True,
+                "reason": clean_reason,
+                "previous_blocker_code": prev_blocker_code,
+                "previous_blocker_reason": prev_blocker_reason,
+                "grant_review_rounds": grant_rounds,
+                "effective_cap": post_rstate["effective_cap"],
+                "observed_health": obs["health"],
+                "prompt_kind": obs.get("prompt_kind"),
+                "early_stop_acknowledged_round": ack_early_stop_round,
+                "paused": paused_now,
+            },
+        )
+        validate_chain_state(tx.data, chain_dir=store.chain_dir)
+        if tx.data["execution"]["single_flight"] == "repo":
+            RepoClaimStore(tx.data["repo"]["repo_hash"]).acquire(
+                chain_dir=store.chain_dir,
+                chain_id=tx.data["chain_id"],
+                link_id=lk["id"],
+                attempt_id=att["attempt_id"],
+                host_id=host_id,
+            )
+
+    out: dict[str, Any] = {
+        "ok": True,
+        "verb": "unblock",
+        "link_id": args.link,
+        "attempt_id": args.attempt,
+        "state": overall["state"],
+        "link_status": "running",
+        "paused": paused_now,
+        "previous_blocker_code": prev_blocker_code,
+        "previous_blocker_reason": prev_blocker_reason,
+        "reason": clean_reason,
+        "observed_health": obs["health"],
+        "prompt_kind": obs.get("prompt_kind"),
+        "grant_review_rounds": grant_rounds,
+        "effective_cap": post_rstate["effective_cap"],
+        "completed_rounds": post_rstate["completed_rounds"],
+        "rounds_remaining": post_rstate["rounds_remaining"],
+        "early_stop_acknowledged_round": ack_early_stop_round,
+        "worktree": pre_lk.get("worktree") or str(store.chain_dir),
+        "head_sha": verified_head_sha,
+    }
+    if paused_now:
+        out["pause_reason"] = pause_reason
+    return out
+
+
 def cmd_skip(args: argparse.Namespace) -> dict[str, Any]:
     store = ChainStore(resolve_chain_dir_arg(args.dir))
     if not args.reason or not args.reason.strip():
@@ -8072,6 +8376,14 @@ def build_parser() -> StrictArgumentParser:
     p_blk.add_argument("--code", choices=BLOCKER_CODES, default="other", help="Machine-readable blocker category")
     p_blk.add_argument("--reason", required=True, help="Blocker explanation")
 
+    p_ubk = sub.add_parser("unblock", parents=[common], help="Operator-only in-place unblock of a live blocked attempt back to running")
+    p_ubk.add_argument("--dir", help="Chain directory")
+    p_ubk.add_argument("--link", required=True, help="Blocked link ID")
+    p_ubk.add_argument("--attempt", required=True, help="Exact live attempt ID (must match current_attempt_id)")
+    p_ubk.add_argument("--operator", action="store_true", help="Explicit operator flag (required)")
+    p_ubk.add_argument("--grant-review-rounds", type=int, help="Grant N additional link-level review rounds (1..4) atomically with unblock")
+    p_ubk.add_argument("--reason", required=True, help="Audit rationale / operator direction for unblocking")
+
     p_skp = sub.add_parser("skip", parents=[common], help="Operator-only skip of a todo link with dependency guard")
     p_skp.add_argument("--dir", help="Chain directory")
     p_skp.add_argument("--link", required=True, help="Todo link ID to skip")
@@ -8150,6 +8462,7 @@ HANDLERS = {
     "complete": cmd_complete,
     "prune": cmd_prune,
     "block": cmd_block,
+    "unblock": cmd_unblock,
     "skip": cmd_skip,
     "pause": cmd_pause,
     "resume": cmd_resume,

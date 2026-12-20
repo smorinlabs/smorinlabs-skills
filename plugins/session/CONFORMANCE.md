@@ -65,7 +65,7 @@ Interface specification: [skills/session-chain/references/cli-interface.md](skil
 | | |
 |---|---|
 | **Standard** | CLI Design Standard v1.4.14 |
-| **Profile** | Verb-first internal controller (19 verbs, single-noun chain domain) |
+| **Profile** | Verb-first internal controller (21 verbs, single-noun chain domain) |
 | **Tier** | minimal |
 | **Owner** | Steve Morin |
 
@@ -87,7 +87,7 @@ Interface specification: [skills/session-chain/references/cli-interface.md](skil
 
 | Rule | Deviation | Rationale | Owner / date |
 |---|---|---|---|
-| R1.1 | Verb-first (`chain-ctl <verb>`) across 19 verbs instead of noun-verb | All verbs act on one domain entity (a chain); flat verbs keep agent command lines and link briefs short and unambiguous | Steve Morin / 2026-12-17 |
+| R1.1 | Verb-first (`chain-ctl <verb>`) across 21 verbs instead of noun-verb | All verbs act on one domain entity (a chain); flat verbs keep agent command lines and link briefs short and unambiguous | Steve Morin / 2026-12-17 |
 | R4.4 | No `-v/-q/--debug` ladder | Minimal tier internal skill helper; structured JSON carries full details and stderr stays terse | Steve Morin / 2026-12-17 |
 
 ### Audit history

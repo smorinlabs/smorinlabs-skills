@@ -70,17 +70,17 @@ This section is the single authoritative review-triage and convergence protocol 
   1. **Trajectory:** copy `convergence.trajectory` (round-by-round reviewer, counts, diff size, cumulative churn ratio).
   2. **Stopping question:** answer *"Is the design still being questioned, or only the churn?"*
   3. **Three concrete operator options:**
-     - **Option A — Defer residue & ship:** list exact findings to defer/track externally and the receipt/head SHA for `review-budget --override-verdict`.
-     - **Option B — Revert/simplify review-added machinery & run 1 capped round:** state exactly what review-added code will be removed before requesting `--grant-review-rounds 1`.
+     - **Option A — Defer residue & ship:** list exact findings to defer/track externally and the receipt/head SHA for `review-budget --override-verdict` (paired with operator `chain-ctl unblock --operator` to finish shipping in the live tab, or `chain-ctl resume` if launching a fresh tab).
+     - **Option B — Revert/simplify review-added machinery & run 1 capped round:** state exactly what review-added code will be removed before requesting `--grant-review-rounds 1` (via operator `chain-ctl unblock --operator --grant-review-rounds 1` in the live tab, or `chain-ctl resume --grant-review-rounds 1` in a fresh tab).
      - **Option C — Reset scope / redesign:** split or re-scope the link cleanly.
-  4. Leave the worktree and any open PR intact, call `chain-ctl block --code <reason_code> --reason "<summary>"`, and stop.
+  4. Leave the worktree and any open PR intact, call `chain-ctl block --code <reason_code> --reason "<summary>"`, and stop. **Never self-unblock:** `chain-ctl unblock` is strictly operator-only; wait for the operator to run `unblock` (continuing in this live tab) or `resume` (spawning a fresh attempt).
 
 ### Pre-Merge Gate & `pr-merge-flow` Coordination
 
 - **Commit tracking updates before final review:** Never push `PROJECTS.md` or `projects/*.md` edits *after* `chain-ctl review`; `complete` requires exact `reviewed_head_sha == HEAD`.
 - **Pre-merge eligibility check:** Always run `chain-ctl complete --dir <dir> --link <id> --attempt <attempt_id> --outcome merged --check-ready` **before** merging the PR. It verifies `ack`, cleared review verdict, receipt/prompt/output SHA-256 integrity, exact `HEAD`, and zero unresolved carry-forward items before any irreversible merge.
 - **Skip double deep review in `pr-merge-flow`:** When delegating PR merge to `pr-merge-flow`, **skip `pr-merge-flow` Step 8 deep review** (even if local config sets `deep-review: always`) because `chain-ctl review` already performed the independent cross-model audit. Keep bot-thread triage, CI gates, and `--match-head-commit`.
-- **Bot-fix commits during PR merge:** If `pr-merge-flow` pushes a commit fixing a PR bot or CI failure, `HEAD` changes. Re-run `chain-ctl review` and `chain-ctl complete --check-ready` on the new `HEAD` **before** merging. If the link review budget is exhausted, leave the PR open and call `chain-ctl block --code review_round_cap_exceeded` (`chain-ctl resume` safely excludes the recovering link's own open PR under `block_on_open_prs`).
+- **Bot-fix commits during PR merge:** If `pr-merge-flow` pushes a commit fixing a PR bot or CI failure, `HEAD` changes. Re-run `chain-ctl review` and `chain-ctl complete --check-ready` on the new `HEAD` **before** merging. If the link review budget is exhausted, leave the PR open and call `chain-ctl block --code review_round_cap_exceeded` (both `chain-ctl unblock --operator` in the live tab and `chain-ctl resume` in a fresh tab safely exclude the link's own open PR under `block_on_open_prs`).
 
 ## Per-Kind Protocols
 
@@ -129,7 +129,7 @@ If another parallel chain publishes `<candidate>` first and `git push` rejects:
 | Condition | Action |
 |---|---|
 | Single **reviewer** provider hits auth expiry, quota, or weekly cap | Automatic fallthrough inside `chain-ctl review` to the next allowlisted reviewer (surfaces `REVIEWER_DEGRADED` in `status` after 2 consecutive failures) |
-| **All** configured reviewers fail with persistent auth/quota error | **Hard stop immediately** (`chain-ctl block --code review_infra_failure`) — `chain-ctl review` refuses retries until repaired and reset via `review-budget --operator --reset-infra-failures` |
+| **All** configured reviewers fail with persistent auth/quota error | **Hard stop immediately** (`chain-ctl block --code review_infra_failure`) — `chain-ctl review` refuses retries until repaired and reset via `review-budget --operator --reset-infra-failures` (plus `chain-ctl unblock --operator` to resume the live tab, or `chain-ctl resume` for a fresh attempt) |
 | **All** configured reviewers fail with transient timeout/exec errors | Bounded retries (`max_transient_review_retries`, default `2`), then **hard stop** (`chain-ctl block --code review_infra_failure`) |
 | Link review budget exhausted (`completed_rounds >= max_review_rounds`) | **Hard stop** (`chain-ctl block --code review_round_cap_exceeded`) with trajectory, stopping question, and 3 concrete options in `report.md` |
 | Two successive rounds trip divergence signals (`early_stop_triggered`) | **Hard stop** (`chain-ctl block --code review_divergence_bound`) with trajectory, stopping question, and 3 concrete options in `report.md` |
