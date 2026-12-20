@@ -3657,30 +3657,47 @@ sys.exit(1)
     assert not (lk_rb.get("review_budget_grants") or [])
     assert not (lk_rb["attempts"][0].get("checks") or [])
 
-    # If a freshly restored claim fails inside store.transaction() (e.g. worker exited mid-unblock), the fresh claim is released!
-    orig_acquire2 = chain_ctl.RepoClaimStore.acquire
+    # If worker exits between pre-check and store.transaction(), unblock fails BEFORE acquiring any claim!
+    orig_obs = chain_ctl.observe_link_health
 
-    def _acquire_then_worker_exits(self: Any, **kw: Any) -> Any:
-        res = orig_acquire2(self, **kw)
+    def _obs_then_worker_exits(*a: Any, **kw: Any) -> Any:
+        res = orig_obs(*a, **kw)
         (cdir_rc / "runs" / "R01" / att_rc / "exited").write_text("0\n")
         return res
 
     old_env2 = dict(os.environ)
     os.environ.update(env)
-    chain_ctl.RepoClaimStore.acquire = _acquire_then_worker_exits  # type: ignore[method-assign]
+    chain_ctl.observe_link_health = _obs_then_worker_exits
     try:
         ns_ub2 = chain_ctl.build_parser().parse_args(
-            ["unblock", "--dir", str(cdir_rc), "--link", "R01", "--attempt", att_rc, "--operator", "--reason", "tx fails after acquire"]
+            ["unblock", "--dir", str(cdir_rc), "--link", "R01", "--attempt", att_rc, "--operator", "--reason", "worker exits mid-unblock"]
         )
         with pytest.raises(chain_ctl.ChainError) as exc_ex:
             chain_ctl.cmd_unblock(ns_ub2)
         assert exc_ex.value.code == "pane_not_alive"
     finally:
-        chain_ctl.RepoClaimStore.acquire = orig_acquire2  # type: ignore[method-assign]
+        chain_ctl.observe_link_health = orig_obs
         os.environ.clear()
         os.environ.update(old_env2)
         (cdir_rc / "runs" / "R01" / att_rc / "exited").unlink(missing_ok=True)
     assert claims.inspect() is None
+
+    # Concurrent unblock calls restoring a missing repo claim: serialized under ChainStore lock; winner's claim survives intact!
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        fu1 = pool.submit(
+            run_cli,
+            ["unblock", "--dir", str(cdir_rc), "--link", "R01", "--attempt", att_rc, "--operator", "--reason", "concurrent restore 1"],
+            env=env,
+        )
+        fu2 = pool.submit(
+            run_cli,
+            ["unblock", "--dir", str(cdir_rc), "--link", "R01", "--attempt", att_rc, "--operator", "--reason", "concurrent restore 2"],
+            env=env,
+        )
+        res_cu = [fu1.result(), fu2.result()]
+    assert sorted(r[0] for r in res_cu) == [0, 2]
+    live_claim = claims.inspect()
+    assert live_claim is not None and live_claim["attempt_id"] == att_rc and live_claim["owner_chain_dir"] == os.path.realpath(cdir_rc)
 
 
 def test_unblock4_review_budget_override_infra_reset_and_early_stop_window(tmp_path: Path):

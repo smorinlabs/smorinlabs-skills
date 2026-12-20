@@ -7303,10 +7303,6 @@ def cmd_unblock(args: argparse.Namespace) -> dict[str, Any]:
             details={"pending_review": pre_pending},
         )
 
-    sf_mode = pre["execution"]["single_flight"]
-    repo_hash = pre["repo"]["repo_hash"]
-    real_chain_dir = os.path.realpath(chain_dir)
-
     verify_remote_unchanged(pre["repo"])
     verified_head_sha: str | None = None
     if pre_lk["kind"] != "closeout":
@@ -7348,178 +7344,147 @@ def cmd_unblock(args: argparse.Namespace) -> dict[str, Any]:
             details={"health": obs["health"], "detail": obs.get("detail")},
         )
 
-    # Acquire repo claim BEFORE committing `running` so a live worker can never execute
-    # check/review/complete during claim contention or without repository ownership!
-    claim_store: RepoClaimStore | None = None
-    claim_created = False
-    if sf_mode == "repo":
-        host_id = whoami.data.get("host_id") if (whoami.ok and isinstance(whoami.data, dict)) else None
-        claim_store = RepoClaimStore(repo_hash)
-        existing_claim = claim_store.inspect()
-        had_own_claim = (
-            existing_claim is not None
-            and existing_claim.get("owner_chain_dir") == real_chain_dir
-            and existing_claim.get("attempt_id") == args.attempt
-        )
-        claim_store.acquire(
-            chain_dir=store.chain_dir,
-            chain_id=pre["chain_id"],
-            link_id=pre_lk["id"],
-            attempt_id=args.attempt,
-            host_id=host_id,
-        )
-        claim_created = not had_own_claim
-
+    # Acquire/verify repo claim inside store.transaction() right before commit so:
+    # 1. chain.json never becomes `running` while claim ownership is contested, and
+    # 2. concurrent unblock calls are serialized under ChainStore._locked() (no failed-call cleanup race).
+    host_id = whoami.data.get("host_id") if (whoami.ok and isinstance(whoami.data, dict)) else None
     now = utc_now()
-    try:
-        with store.transaction() as tx:
-            if tx.data["execution"]["single_flight"] != sf_mode or tx.data["repo"]["repo_hash"] != repo_hash:
+    with store.transaction() as tx:
+        lk = find_link(tx.data, args.link)
+        if lk["status"] != "blocked":
+            raise ChainError(
+                f"link {lk['id']!r} changed concurrently during unblock (status={lk['status']!r}, expected 'blocked')",
+                code="concurrent_state_change",
+                exit_code=2,
+            )
+        att = require_current_attempt(lk, args.attempt)
+        if att.get("launch_outcome") != "launched" or att.get("barrier_state") != "released":
+            raise ChainError(
+                f"cannot unblock link {lk['id']!r} attempt {args.attempt!r}: attempt was never released to a live worker",
+                code="attempt_not_launched",
+                exit_code=2,
+            )
+        if not att.get("acked_at"):
+            raise ChainError(
+                f"cannot unblock link {lk['id']!r} attempt {args.attempt!r}: attempt acknowledgment missing",
+                code="unacked_attempt",
+                exit_code=2,
+            )
+        if _attempt_exited_marker_exists(att):
+            raise ChainError(
+                f"cannot unblock link {lk['id']!r} attempt {args.attempt!r}: worker exit marker appeared; use `chain-ctl resume --dir {chain_dir}`",
+                code="pane_not_alive",
+                exit_code=2,
+            )
+
+        tx_other_starting = [l for l in tx.data["links"] if l["id"] != lk["id"] and l["status"] == "starting"]
+        if tx_other_starting:
+            lk0 = tx_other_starting[0]
+            lo = lk0["attempts"][-1].get("launch_outcome") if lk0.get("attempts") else None
+            if lo == "ambiguous":
                 raise ChainError(
-                    "chain single_flight or repo identity changed concurrently during unblock",
-                    code="concurrent_state_change",
+                    f"ambiguous launch on {lk0['id']!r}; reconcile before unblocking {lk['id']!r}",
+                    code="ambiguous_launch",
                     exit_code=2,
                 )
-            lk = find_link(tx.data, args.link)
-            if lk["status"] != "blocked":
+            raise ChainError(f"single_flight refusal: other active link(s) {[lk0['id']]}", code="single_flight_active", exit_code=2)
+        tx_other_running = [l["id"] for l in tx.data["links"] if l["id"] != lk["id"] and l["status"] == "running"]
+        if tx_other_running:
+            raise ChainError(f"single_flight refusal: other active link(s) {tx_other_running}", code="single_flight_active", exit_code=2)
+
+        if not deps_satisfied(tx.data, lk):
+            raise ChainError(
+                f"cannot unblock link {lk['id']!r}: dependencies are not all done ({lk['depends_on']})",
+                code="unmet_dependencies",
+                exit_code=2,
+            )
+
+        pending = att.get("pending_review")
+        if pending is not None:
+            if _pid_is_alive(pending.get("pid")):
                 raise ChainError(
-                    f"link {lk['id']!r} changed concurrently during unblock (status={lk['status']!r}, expected 'blocked')",
-                    code="concurrent_state_change",
+                    f"review {pending.get('review_id')!r} is still running for link {lk['id']!r} (pid={pending.get('pid')})",
+                    code="review_in_progress",
                     exit_code=2,
+                    details={"pending_review": pending},
                 )
-            att = require_current_attempt(lk, args.attempt)
-            if att.get("launch_outcome") != "launched" or att.get("barrier_state") != "released":
-                raise ChainError(
-                    f"cannot unblock link {lk['id']!r} attempt {args.attempt!r}: attempt was never released to a live worker",
-                    code="attempt_not_launched",
-                    exit_code=2,
-                )
-            if not att.get("acked_at"):
-                raise ChainError(
-                    f"cannot unblock link {lk['id']!r} attempt {args.attempt!r}: attempt acknowledgment missing",
-                    code="unacked_attempt",
-                    exit_code=2,
-                )
-            if _attempt_exited_marker_exists(att):
-                raise ChainError(
-                    f"cannot unblock link {lk['id']!r} attempt {args.attempt!r}: worker exit marker appeared; use `chain-ctl resume --dir {chain_dir}`",
-                    code="pane_not_alive",
-                    exit_code=2,
-                )
+            tx.record_event(
+                "review_interrupted_reconciled",
+                link_id=lk["id"],
+                attempt_id=att["attempt_id"],
+                detail={"stale_review_id": pending.get("review_id"), "stale_pid": pending.get("pid")},
+            )
+            att["pending_review"] = None
 
-            tx_other_starting = [l for l in tx.data["links"] if l["id"] != lk["id"] and l["status"] == "starting"]
-            if tx_other_starting:
-                lk0 = tx_other_starting[0]
-                lo = lk0["attempts"][-1].get("launch_outcome") if lk0.get("attempts") else None
-                if lo == "ambiguous":
-                    raise ChainError(
-                        f"ambiguous launch on {lk0['id']!r}; reconcile before unblocking {lk['id']!r}",
-                        code="ambiguous_launch",
-                        exit_code=2,
-                    )
-                raise ChainError(f"single_flight refusal: other active link(s) {[lk0['id']]}", code="single_flight_active", exit_code=2)
-            tx_other_running = [l["id"] for l in tx.data["links"] if l["id"] != lk["id"] and l["status"] == "running"]
-            if tx_other_running:
-                raise ChainError(f"single_flight refusal: other active link(s) {tx_other_running}", code="single_flight_active", exit_code=2)
+        prev_blocker_code = lk.get("blocker_code")
+        prev_blocker_reason = lk.get("blocker_reason")
+        pre_rstate = compute_link_review_state(tx.data, lk)
 
-            if not deps_satisfied(tx.data, lk):
-                raise ChainError(
-                    f"cannot unblock link {lk['id']!r}: dependencies are not all done ({lk['depends_on']})",
-                    code="unmet_dependencies",
-                    exit_code=2,
-                )
-
-            pending = att.get("pending_review")
-            if pending is not None:
-                if _pid_is_alive(pending.get("pid")):
-                    raise ChainError(
-                        f"review {pending.get('review_id')!r} is still running for link {lk['id']!r} (pid={pending.get('pid')})",
-                        code="review_in_progress",
-                        exit_code=2,
-                        details={"pending_review": pending},
-                    )
-                tx.record_event(
-                    "review_interrupted_reconciled",
-                    link_id=lk["id"],
-                    attempt_id=att["attempt_id"],
-                    detail={"stale_review_id": pending.get("review_id"), "stale_pid": pending.get("pid")},
-                )
-                att["pending_review"] = None
-
-            prev_blocker_code = lk.get("blocker_code")
-            prev_blocker_reason = lk.get("blocker_reason")
-            pre_rstate = compute_link_review_state(tx.data, lk)
-
-            if grant_rounds is not None:
-                new_extra = int(lk.get("review_extra_rounds_granted") or 0) + grant_rounds
-                if new_extra > 64:
-                    raise ChainError("cumulative granted review rounds cannot exceed 64", code="schema_error", exit_code=2)
-                lk["review_extra_rounds_granted"] = new_extra
-                lk.setdefault("review_budget_grants", []).append(
-                    {
-                        "ts": now,
-                        "grant": grant_rounds,
-                        "reason": clean_reason,
-                        "attempt_id": att["attempt_id"],
-                    }
-                )
-
-            ack_early_stop_round: int | None = None
-            if prev_blocker_code == "review_divergence_bound" or pre_rstate["early_stop_triggered"]:
-                ack_early_stop_round = pre_rstate["completed_rounds"]
-                lk["review_early_stop_reset_round"] = ack_early_stop_round
-
-            transition_link(lk, "running")
-            lk["blocker_reason"] = None
-            lk["blocker_code"] = None
-            att["blocker_reason"] = None
-            att["blocker_code"] = None
-            att.setdefault("unblocks", []).append(
+        if grant_rounds is not None:
+            new_extra = int(lk.get("review_extra_rounds_granted") or 0) + grant_rounds
+            if new_extra > 64:
+                raise ChainError("cumulative granted review rounds cannot exceed 64", code="schema_error", exit_code=2)
+            lk["review_extra_rounds_granted"] = new_extra
+            lk.setdefault("review_budget_grants", []).append(
                 {
                     "ts": now,
+                    "grant": grant_rounds,
                     "reason": clean_reason,
-                    "previous_blocker_code": prev_blocker_code,
-                    "previous_blocker_reason": prev_blocker_reason,
-                    "grant_review_rounds": grant_rounds,
-                    "observed_health": obs["health"],
-                    "early_stop_acknowledged_round": ack_early_stop_round,
+                    "attempt_id": att["attempt_id"],
                 }
             )
 
-            post_rstate = compute_link_review_state(tx.data, lk)
-            paused_now, pause_reason = is_paused(tx.data, store.pause_path)
-            overall = compute_overall_state(tx.data, store.pause_path)
-            tx.record_event(
-                "unblock",
+        ack_early_stop_round: int | None = None
+        if prev_blocker_code == "review_divergence_bound" or pre_rstate["early_stop_triggered"]:
+            ack_early_stop_round = pre_rstate["completed_rounds"]
+            lk["review_early_stop_reset_round"] = ack_early_stop_round
+
+        transition_link(lk, "running")
+        lk["blocker_reason"] = None
+        lk["blocker_code"] = None
+        att["blocker_reason"] = None
+        att["blocker_code"] = None
+        att.setdefault("unblocks", []).append(
+            {
+                "ts": now,
+                "reason": clean_reason,
+                "previous_blocker_code": prev_blocker_code,
+                "previous_blocker_reason": prev_blocker_reason,
+                "grant_review_rounds": grant_rounds,
+                "observed_health": obs["health"],
+                "early_stop_acknowledged_round": ack_early_stop_round,
+            }
+        )
+
+        post_rstate = compute_link_review_state(tx.data, lk)
+        paused_now, pause_reason = is_paused(tx.data, store.pause_path)
+        overall = compute_overall_state(tx.data, store.pause_path)
+        tx.record_event(
+            "unblock",
+            link_id=lk["id"],
+            attempt_id=att["attempt_id"],
+            detail={
+                "operator": True,
+                "reason": clean_reason,
+                "previous_blocker_code": prev_blocker_code,
+                "previous_blocker_reason": prev_blocker_reason,
+                "grant_review_rounds": grant_rounds,
+                "effective_cap": post_rstate["effective_cap"],
+                "observed_health": obs["health"],
+                "prompt_kind": obs.get("prompt_kind"),
+                "early_stop_acknowledged_round": ack_early_stop_round,
+                "paused": paused_now,
+            },
+        )
+        validate_chain_state(tx.data, chain_dir=store.chain_dir)
+        if tx.data["execution"]["single_flight"] == "repo":
+            RepoClaimStore(tx.data["repo"]["repo_hash"]).acquire(
+                chain_dir=store.chain_dir,
+                chain_id=tx.data["chain_id"],
                 link_id=lk["id"],
                 attempt_id=att["attempt_id"],
-                detail={
-                    "operator": True,
-                    "reason": clean_reason,
-                    "previous_blocker_code": prev_blocker_code,
-                    "previous_blocker_reason": prev_blocker_reason,
-                    "grant_review_rounds": grant_rounds,
-                    "effective_cap": post_rstate["effective_cap"],
-                    "observed_health": obs["health"],
-                    "prompt_kind": obs.get("prompt_kind"),
-                    "early_stop_acknowledged_round": ack_early_stop_round,
-                    "paused": paused_now,
-                },
+                host_id=host_id,
             )
-    except BaseException:
-        if claim_store is not None and claim_created:
-            keep_claim = False
-            try:
-                post_data = store.read_unlocked()
-                post_lk = find_link(post_data, args.link)
-                keep_claim = post_lk["status"] == "running" and post_lk.get("current_attempt_id") == args.attempt
-            except Exception:  # noqa: BLE001
-                pass
-            if not keep_claim:
-                try:
-                    claim_store.compare_and_release(expected_chain_dir=store.chain_dir, expected_attempt_id=args.attempt)
-                except Exception:  # noqa: BLE001
-                    pass
-        raise
 
     out: dict[str, Any] = {
         "ok": True,
