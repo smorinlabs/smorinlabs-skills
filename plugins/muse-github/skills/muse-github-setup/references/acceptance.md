@@ -20,7 +20,8 @@ Claude Action migration.
 
    Add `--with-fixes` for requested manual fixes. Add `--migrate-opencode` only
    after inspecting the legacy installation. Omitted `--model` preserves an
-   existing policy model; a fresh install defaults to the contributor tier.
+   existing active policy model (and migrates retired `muse-spark-1.3-contributor`
+   to `muse-ember-1.1`); a fresh install defaults to `muse-ember-1.1` (Standard mode).
    `--no-codeowner` replaces `--codeowner` only when ownership is managed
    separately. This is an installer command shape, not a reader task: replace
    every value and resolve the executable before handing it to a human.
@@ -129,7 +130,7 @@ result counts in job logs. These counts establish whether a tool returned a
 result or reported an error; they do not prove the result was correct. Compare
 web results with the requested public source. Raw prompts, tool arguments,
 result contents, and execution transcripts are not published by this diagnostic.
-Reviews and follow-ups allow at most 24 model turns within a 10-minute job.
+Reviews and follow-ups allow at most 48 model turns within a 10-minute job.
 The trusted prompt reserves a final comment update and prohibits placeholder
 comments for tool discovery. Turn limits and these instructions reduce failure
 risk; only live publication evidence establishes successful completion.

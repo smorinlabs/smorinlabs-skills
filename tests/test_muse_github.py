@@ -246,13 +246,14 @@ def test_cli_codeowner_choice_controls_the_plan(tmp_path):
     assert without.returncode == 0 and "CODEOWNERS" not in without.stdout
 
 
-def test_default_model_is_contributor():
-    assert installer.DEFAULT_MODEL == "muse-spark-1.3-contributor"
+def test_default_model_is_muse_ember():
+    assert installer.DEFAULT_MODEL == "muse-ember-1.1"
     assert ci.MODEL == installer.DEFAULT_MODEL
-    assert set(installer.MODELS) == {"muse-spark-1.3-contributor", "muse-spark-1.3", "muse-wonder-1.0"}
+    assert set(installer.MODELS) == {"muse-ember-1.1", "muse-spark-1.3", "muse-wonder-1.0"}
+    assert "muse-spark-1.3-contributor" in installer.RETIRED_MODELS
 
 
-@pytest.mark.parametrize("model", ["muse-spark-1.3-contributor", "muse-spark-1.3", "muse-wonder-1.0"])
+@pytest.mark.parametrize("model", ["muse-ember-1.1", "muse-spark-1.3", "muse-wonder-1.0"])
 def test_install_writes_one_model_everywhere(tmp_path, model):
     changes = installer.plan(tmp_path, "fixture-org", with_fixes=True, model=model)
     assert json.loads(changes[".github/muse-ci/policy.json"])["model"] == model
@@ -265,20 +266,29 @@ def test_install_writes_one_model_everywhere(tmp_path, model):
                     "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL"):
             assert action["env"][key] == model
     assert "opencode.json" not in changes
-    if model != installer.DEFAULT_MODEL:
-        assert not any("contributor" in body.lower() for name, body in changes.items() if name != "AGENTS.md")
+    assert not any("contributor" in body.lower() for name, body in changes.items() if name != "AGENTS.md")
 
 
-def test_install_rejects_unlisted_model(tmp_path):
+@pytest.mark.parametrize("bad_model", ["muse-spark-1.3-contributor", "muse-spark-1.2-contributor"])
+def test_install_rejects_unlisted_or_retired_model(tmp_path, bad_model):
     with pytest.raises(installer.Conflict, match="model"):
-        installer.plan(tmp_path, "fixture-org", model="muse-spark-1.2-contributor")
+        installer.plan(tmp_path, "fixture-org", model=bad_model)
     assert not (tmp_path / ".opencode").exists()
 
 
-def test_reinstall_with_another_model_is_a_conflict(tmp_path):
+def test_reinstall_with_explicit_model_switches_unmodified_and_refuses_modified(tmp_path):
     installer.apply(tmp_path, installer.plan(tmp_path, "fixture-org"))
-    with pytest.raises(installer.Conflict):
-        installer.plan(tmp_path, "fixture-org", model="muse-wonder-1.0")
+    switch = installer.plan(tmp_path, "fixture-org", model="muse-wonder-1.0")
+    assert json.loads(switch[".github/muse-ci/policy.json"])["model"] == "muse-wonder-1.0"
+    assert 'MODEL = "muse-wonder-1.0"' in switch[".github/scripts/muse_ci.py"]
+    installer.apply(tmp_path, switch)
+    assert installer.plan(tmp_path, "fixture-org") == {}
+    assert installer.plan(tmp_path, "fixture-org", model="muse-wonder-1.0") == {}
+    # A local modification still refuses model switching without writes.
+    helper = tmp_path / ".github/scripts/muse_ci.py"
+    helper.write_text(helper.read_text() + "# local edit\n")
+    with pytest.raises(installer.Conflict, match="differs"):
+        installer.plan(tmp_path, "fixture-org", model="muse-spark-1.3")
 
 
 def test_membership_and_write_are_independent_and_all_actors_checked():
@@ -550,7 +560,7 @@ def test_membership_token_is_minted_from_a_members_read_app():
 
 def test_cli_plan_names_the_rendered_model(tmp_path):
     default = run_installer(tmp_path / "default", "--codeowner", "@fixture-org/maintainers")
-    assert default.returncode == 0 and "model: muse-spark-1.3-contributor" in default.stdout
+    assert default.returncode == 0 and "model: muse-ember-1.1" in default.stdout
     standard = run_installer(tmp_path / "standard", "--codeowner", "@fixture-org/maintainers",
                              "--model", "muse-spark-1.3")
     assert standard.returncode == 0 and "model: muse-spark-1.3\n" in standard.stdout

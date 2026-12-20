@@ -17,8 +17,8 @@ def templates(tmp_path, monkeypatch):
     for name in installer.TEMPLATE_FILES:
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text('{"model":"muse-spark-1.3-contributor"}\n' if name.endswith("policy.json") else
-                        f"new {name} __MUSE_ORG__ muse-spark-1.3-contributor\n")
+        path.write_text('{"model":"muse-ember-1.1"}\n' if name.endswith("policy.json") else
+                        f"new {name} __MUSE_ORG__ muse-ember-1.1\n")
     (root / "AGENTS.muse.md").write_text(installer.MARKER + "\nnew security\n" + installer.END_MARKER + "\n")
     monkeypatch.setattr(installer, "TEMPLATES", root)
     return root
@@ -207,7 +207,7 @@ def previous_managed(root, model, fixes, baseline=0):
 
 @pytest.mark.parametrize("model", sorted(installer.MODELS))
 @pytest.mark.parametrize("fixes", [False, True])
-@pytest.mark.parametrize("baseline", [0, 1, 2], ids=["0.5.0", "0.5.1", "0.5.2"])
+@pytest.mark.parametrize("baseline", [0, 1, 2, 3], ids=["0.5.0", "0.5.1", "0.5.2", "0.6.0"])
 def test_known_claude_install_updates_preserving_model_fixes_and_unrelated_files(tmp_path, templates, model, fixes, baseline):
     previous_managed(tmp_path, model, fixes, baseline)
     unrelated = tmp_path / "opencode.json"
@@ -222,6 +222,17 @@ def test_known_claude_install_updates_preserving_model_fixes_and_unrelated_files
     assert unrelated.read_text() == '{"keep":true}\n'
     assert (tmp_path / "AGENTS.md").read_text().startswith("# Existing project guidance\n\n")
     assert (tmp_path / "AGENTS.md").read_text().endswith("\nKeep this trailing guidance.\n")
+    assert installer.plan(tmp_path, "example-org") == {}
+
+
+@pytest.mark.parametrize("baseline", [0, 1, 2, 3], ids=["0.5.0", "0.5.1", "0.5.2", "0.6.0"])
+@pytest.mark.parametrize("explicit_model", [None, "muse-spark-1.3"])
+def test_retired_contributor_claude_install_migrates_to_active_model(tmp_path, templates, baseline, explicit_model):
+    previous_managed(tmp_path, "muse-spark-1.3-contributor", False, baseline)
+    changes = installer.plan(tmp_path, "example-org", model=explicit_model)
+    expected = explicit_model or installer.DEFAULT_MODEL
+    assert json.loads(changes[installer.NEW_POLICY])["model"] == expected
+    installer.apply(tmp_path, changes)
     assert installer.plan(tmp_path, "example-org") == {}
 
 

@@ -1,6 +1,8 @@
 # Source snapshots
 
-Source review refreshed November 14, 2026. GitHub's comparison reported current
+Source review refreshed December 19, 2026 (Meta Model API retired
+`muse-spark-1.3-contributor` on December 16, 2026; default updated to
+`muse-ember-1.1`). GitHub's comparison reported current
 `v1` identical to `f3b070c88125d33dbae5653df5f143101d4ea9dc`. These are inspected
 sources, not live workflow acceptance results.
 
