@@ -116,6 +116,8 @@ They never invoke them.
 | Capture an idea | `project-add` (this bundle) |
 | Flesh out / scope / decompose | `project-refine` (this bundle) |
 | Verify state is consistent | `project-audit` (this bundle) |
+| Inspect product features / user stories (`FEATURES.md`) | `feature-catalog` (`feature-harness` plugin) |
+| Record, evolve, deprecate, or sunset a product feature | `feature-add` / `feature-refine` (`feature-harness` plugin) |
 | Write a spec or implementation plan | Superpowers (`writing-plans`) |
 | Execute a plan / write code | Superpowers (`executing-plans`), Claude Code, your editor |
 | Run tests | Your test runner directly |

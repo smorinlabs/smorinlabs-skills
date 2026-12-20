@@ -148,8 +148,11 @@ Skipped when `references_block_nudged: true`.
    block at the top linking its spec / plan / design / tracking
    ticket. Bullets are `- **<Label>:** <body>` in canonical order
    (Trunk → Spec → Design → Plan → Depends on → Successor of →
-   Tracking → Discussion → Prior art, with `Trunk` mandatory and
-   first). The full format and the search
+   Tracking → Discussion → Prior art → Features, with `Trunk`
+   mandatory and first, and `Features` using plain-text typed IDs
+   like `modifies F03-US04` when `FEATURES.md` carries
+   `<!-- feature-harness:schema=1 -->`). The full format and the
+   search
    helper are in
    `../../project-audit/references/references-block.md`. Run
    `project-audit --all --references-block` later to scan

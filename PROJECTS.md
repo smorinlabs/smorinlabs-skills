@@ -2868,3 +2868,22 @@ fail-closed accuracy guarantees (`G1`–`G6`).
 - [x] [P81-T02] Carve neighbor trigger boundaries (`session-agent-list`, `session-map`, `session-loose-ends` + their `docs/skills/` pages, plus cross-link to `session-observe`), write `docs/skills/session-sweep.md`, update `plugins/session/plugin.meta.toml` (`0.24.0` → `0.25.0`), `plugins/session/CONFORMANCE.md` (§4), and `README.md`, and regenerate manifests (`just gen`).
 - [x] [P81-TS01] Isolated offline unit & contract suite in `tests/test_session_sweep.py` (`18` tests covering CLI contract, Tier-0 rules, repo clustering, accuracy guarantees `G1`–`G6`, freshness drift detection, and `.patch` backup creation) plus live read-only smoke test against local Rex (`19` sessions, `38` windows, `15/15` GraphQL repos, `86` `brot.db` records).
 - [x] [P81-TS02] Full repository `just ci-local` (`gen-check`, `pytest`, `claude plugin validate .`, `static-checks`), authoring reference-hygiene self-check, dev placements across Claude Code and Codex, and `skill-quality` gate on `session-sweep` plus all 3 touched neighbors.
+
+
+## [x] Project P82: Add feature-harness plugin and project-harness feature integration (feature-harness 0.1.0, project-harness 0.3.0 → 0.4.0)
+
+**Goal**: Add a sibling `feature-harness` plugin for tracking a product's living
+functional contract (`FEATURES.md` + `features/F<NN>-<slug>.md`) focused on
+what users can do and why (user stories, behavioral guarantees, deprecations,
+sunsets, and durable per-story retirement without internal implementation
+details), with minimal required fields plus explicit per-feature and per-repo
+opt-out markers, and update `project-harness` to reference and use features
+opportunistically via schema-gated plain-text typed IDs.
+
+### Tests & Tasks
+
+- [x] [P82-T01] Author `plugins/feature-harness/` (`plugin.meta.toml`, templates, `feature-researcher`, `_conventions.md`, `_bootstrap.md`, `feature-catalog`, `feature-add`, `feature-refine`, `feature-audit` + deterministic stdlib `validate_features.py`, and positive/negative trigger evals).
+- [x] [P82-T02] Update `plugins/project-harness/` (`0.3.0` → `0.4.0`) with schema-gated plain-text `**Features:**` references in slot 10 (`references-block.md`, `project-refine`, `project-next`, `project-audit`, `project-auditor`, `using-project-harness`, `bootstrap.md`, and templates).
+- [x] [P82-T03] Add per-skill docs (`docs/skills/feature-*.md`), refresh `docs/skills/project-*.md`, update `README.md`, and regenerate platform manifests (`just gen`).
+- [x] [P82-TS01] Add `tests/test_feature_harness.py` covering minimal contracts, per-feature `Not applicable`/`N/A` and repo-level `unused_fields` opt-outs, orthogonal lifecycle states, splits/merges/cycles, partial story retirement, decoupled project completion, schema gating, branch ID collisions, template destination hygiene, and `session-map` non-regression.
+- [x] [P82-TS02] Repository checks (`just ci-local`, `just check-names`, `agy plugin validate`), deep cross-harness load verification across Claude Code, Codex, Muse, Antigravity, and `borg1`, and headless Codex E2E smoke test.

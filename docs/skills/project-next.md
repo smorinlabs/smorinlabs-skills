@@ -1,8 +1,10 @@
 # project-next
 
 Reads `PROJECTS.md` and the relevant `projects/` files to build a
-composite, three-part menu — in-progress projects with their next task and
-any blocking dependency, the next 2-3 lowest-ID unstarted projects, and the
+composite, three-part menu — in-progress projects with their next task,
+any blocking dependency, and linked plain-text `**Features:**` references
+(flagging deprecated, removed, or retired feature promises when a
+schema-marked `FEATURES.md` exists), the next 2-3 lowest-ID unstarted projects, and the
 2-3 most recently committed project files (by git commit time, not
 filesystem mtime) — then asks the user where to focus and points them at
 the right sibling skill or framework in text, without ever invoking it or

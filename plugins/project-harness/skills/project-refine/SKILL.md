@@ -148,15 +148,32 @@ checklist:
    (before scope/open questions). The helper searches
    `~/.claude/plans/`, `<repo>/docs/superpowers/plans/`,
    `<repo>/docs/superpowers/specs/`, `<repo>/docs/`,
-   `<repo>/specs/`, `<repo>/archive/research/`, and
-   `<repo>/projects/`, plus recent `git log` output for URLs and
-   ticket IDs, then surfaces candidates and prompts. See
+   `<repo>/specs/`, `<repo>/archive/research/`,
+   `<repo>/projects/`, and (when `FEATURES.md` contains
+   `<!-- feature-harness:schema=1 -->`) `<repo>/FEATURES.md` +
+   `<repo>/features/F*.md`, plus recent `git log` output for URLs
+   and ticket IDs, then surfaces candidates and prompts. See
    `../project-audit/references/references-block.md` for the
-   full procedure and format spec. References are gathered first
-   because the references contract starts the moment the project
-   leaves idea state — scope/tasks come *after* the prior-art
-   inventory exists.
-2. **Scope** — What's in scope? What's explicitly out?
+   full procedure and format spec. When a schema-valid
+   `FEATURES.md` exists, distinguish three cases:
+   - *Changes or relies on existing feature(s):* record plain-text
+     typed IDs in `- **Features:** <verb> F<NN>[-US<MM>]` (slot 10
+     after `Prior art`; never a local Markdown file link), read
+     those `features/F<NN>-*.md` files (`Why`, `User Stories`,
+     `Behavioral Guarantees`, `Non-goals & Boundaries`), and warn
+     immediately if targeting a `deprecated`, `removed`, or
+     `### Retired user stories` entry.
+   - *New user capability not yet in `FEATURES.md`:* describe the
+     intended user outcome in `### Scope` without inventing a
+     premature `F##`; link `introduces F<NN>` once registered via
+     `feature-add`.
+   - *Internal/infra work:* omit `Features` cleanly.
+   References are gathered first because the references contract
+   starts the moment the project leaves idea state — scope/tasks
+   come *after* the prior-art and product-contract inventory exists.
+2. **Scope** — What's in scope? What's explicitly out? (Grounded in
+   any referenced feature contracts so active user promises are
+   honored or intentionally updated.)
 3. **Open questions** — What's still unresolved?
 
 Use the **one-question-at-a-time** convention from
@@ -238,7 +255,12 @@ introduced manually later.)
 After the first task, the skill asks one task description at a
 time, prefixed with the number it has picked
 (e.g. *"Next: P21-T03. What's the description?"*). Ask, wait,
-re-evaluate, repeat. Stop when the user says they're done.
+re-evaluate, repeat. When the project's `**Features:**` bullet
+declares `introduces`, `modifies`, `deprecates`, or `sunsets` (and
+a schema-valid `FEATURES.md` exists), offer an optional closing
+task before finishing: *"Review whether `F<NN>`'s user contract
+changed; if so, update via `feature-refine`."* Stop when the user
+says they're done.
 
 When the first task lands and the project was `[ ]`, flip the
 trunk glyph to `[~]` in the same edit (companion proposal §6.4).

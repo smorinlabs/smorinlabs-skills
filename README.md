@@ -4,7 +4,7 @@ The public cross-platform plugin marketplace for **smorinlabs** — publishing a
 Claude Code marketplace (`.claude-plugin/marketplace.json`), an OpenAI Codex
 marketplace (`.agents/plugins/marketplace.json`), and Antigravity plugin
 manifests (`.agents/plugins.json` + `plugins/*/.antigravity-plugin/plugin.json`)
-from one tree. Sixteen plugins, forty skills. Plugin metadata lives in a
+from one tree. Seventeen plugins, forty-five skills. Plugin metadata lives in a
 single source of truth (`plugin.meta.toml` per plugin); the per-platform
 manifests are generated, so they can't drift.
 
@@ -48,7 +48,7 @@ ln -s "$(pwd)/smorinlabs-skills/plugins/<plugin>/skills/<skill>" ~/.claude/skill
 Codex, Antigravity, and borg1 users: dev-symlink the same skill into `~/.agents/skills`
 as well (borg1 also loads `~/.borg1/skills`). To test the whole marketplace from your clone instead of GitHub, add it
 by path in Codex (`codex plugin marketplace add ./smorinlabs-skills`) or open
-the clone in Antigravity (where `.agents/plugins.json` discovers all 16 plugins)
+the clone in Antigravity (where `.agents/plugins.json` discovers all 17 plugins)
 and validate individual plugins with `agy plugin validate ./plugins/<plugin>`.
 
 ### muse-github
@@ -97,15 +97,26 @@ Architecture-aware review, refactor, and cross-implementation dedup.
 
 ### project-harness
 
-Lightweight `PROJECTS.md` project management.
+Lightweight `PROJECTS.md` project management (with optional schema-gated `feature-harness` contract references).
 
 | Skill | Does | Details |
 |---|---|---|
 | `using-project-harness` | Bootstraps tracked project state and routes its changes; excludes VM/Lima/sandbox execution setup. | [docs/skills/using-project-harness.md](docs/skills/using-project-harness.md) |
 | `project-add` | Captures a new project idea in at most 4 questions and reserves the next `P##` with an atomic commit. | [docs/skills/project-add.md](docs/skills/project-add.md) |
-| `project-audit` | Runs 11 drift checks against `PROJECTS.md`/`projects/` and fixes per-finding on confirmation. | [docs/skills/project-audit.md](docs/skills/project-audit.md) |
-| `project-next` | Surfaces a menu of in-progress, next-up, and recently touched projects. | [docs/skills/project-next.md](docs/skills/project-next.md) |
-| `project-refine` | Refines notes, scopes an idea to ready, or decomposes a project into tasks. | [docs/skills/project-refine.md](docs/skills/project-refine.md) |
+| `project-audit` | Runs 11 drift checks against `PROJECTS.md`/`projects/` (including schema-gated plain-text `Features` refs) and fixes per-finding on confirmation. | [docs/skills/project-audit.md](docs/skills/project-audit.md) |
+| `project-next` | Surfaces a menu of in-progress, next-up, and recently touched projects, flagging deprecated or retired linked features. | [docs/skills/project-next.md](docs/skills/project-next.md) |
+| `project-refine` | Refines notes, scopes an idea to ready (reading linked `FEATURES.md` contracts when present), or decomposes a project into tasks. | [docs/skills/project-refine.md](docs/skills/project-refine.md) |
+
+### feature-harness
+
+Living `FEATURES.md` product functional contract — records what users can do, why each capability exists, user stories, deprecations, and sunsets without coupling to implementation details.
+
+| Skill | Does | Details |
+|---|---|---|
+| `feature-catalog` | Read-only view of available, preview, deprecated, sunset, and proposed features plus active project cross-references. | [docs/skills/feature-catalog.md](docs/skills/feature-catalog.md) |
+| `feature-add` | Captures proposals, registers already-shipped features, or bulk-seeds a brownfield product catalog in `FEATURES.md` and `features/`. | [docs/skills/feature-add.md](docs/skills/feature-add.md) |
+| `feature-refine` | Authors and evolves user stories, retires individual stories without breaking historical references, deprecates, sunsets, supersedes, or withdraws proposals with explicit confirmation on promise removals. | [docs/skills/feature-refine.md](docs/skills/feature-refine.md) |
+| `feature-audit` | Validates `FEATURES.md` and `features/` deterministically (honoring per-feature `Not applicable`/`N/A` and repo-level `unused_fields` opt-outs) plus optional advisory what-and-why semantic review. | [docs/skills/feature-audit.md](docs/skills/feature-audit.md) |
 
 ### guided-research
 
