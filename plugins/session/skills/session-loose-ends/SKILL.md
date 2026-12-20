@@ -1,6 +1,6 @@
 ---
 name: session-loose-ends
-description: Sweep the session for loose ends such as uncommitted or unpushed work, stale worktrees, zombie background jobs, unkept promises, and tracking drift. Reports each with a recommendation and cleans up only what the user approves. Use when the user asks "any loose ends?", "anything to clean up?", or "tie this off". Not for a full recap (session-recap) or for cleaning up objects registered in brot (brot).
+description: Sweep the session for loose ends such as uncommitted or unpushed work, stale worktrees, zombie background jobs, unkept promises, and tracking drift. Reports each with a recommendation and cleans up only what the user approves. Use when the user asks "any loose ends?", "anything to clean up?", or "tie this off". Not for auditing all open Rex sessions and windows across the machine into numbered close/clean/merge buckets (session-sweep), a full recap (session-recap), or cleaning up objects registered in brot (brot).
 ---
 
 # session-loose-ends
@@ -312,3 +312,5 @@ close-verdict.md
   stub so it survives the session.
 - `project-audit` — deep PROJECTS.md drift; this skill hands off rather than
   duplicating its eleven checks.
+- `session-sweep` — fleet-wide audit across all open Rex sessions and windows
+  into numbered close, cleanup, and merge buckets.

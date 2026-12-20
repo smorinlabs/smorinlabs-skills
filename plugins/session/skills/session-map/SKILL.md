@@ -1,6 +1,6 @@
 ---
 name: session-map
-description: Build and maintain a saved HTML map of projects and agent sessions, showing related work, current owners, progress, closure candidates, and copyable tab-navigation commands. Use for "map my sessions", "build a project and session dashboard", "update the session map", or "regenerate the map from its inventory". Supports full inventory, incremental updates, and rendering saved data. Not for a quick session listing (session-agent-list), orientation inside one conversation (session-recap), or executing cleanup (session-loose-ends).
+description: Build and maintain a saved HTML map of projects and agent sessions, showing related work, current owners, progress, closure candidates, and copyable tab-navigation commands. Use for "map my sessions", "build a project and session dashboard", "update the session map", or "regenerate the map from its inventory". Supports full inventory, incremental updates, and rendering saved data. Not for triaging all open Rex sessions/windows into numbered close/clean/merge action buckets (session-sweep), a quick session listing (session-agent-list), orientation inside one conversation (session-recap), or single-session cleanup (session-loose-ends).
 allowed-tools: Read, Bash, Write
 argument-hint: "[full|update|render] [--map-dir <path>] [--project <id>|--session <id>] [--root <path>] [--herdr-session <name>] [--source <name>] [--no-open]"
 arguments: [mode]
@@ -110,3 +110,5 @@ are in [references/adapter-contract.md](references/adapter-contract.md).
   execute separately authorized cleanup.
 - `session-handoff` — create a handoff;
   the map only records handoff relationships.
+- `session-sweep` — audit all open Rex sessions/windows into numbered close,
+  cleanup, and merge buckets and execute selected actions.

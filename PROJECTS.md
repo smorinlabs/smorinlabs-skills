@@ -2850,3 +2850,21 @@ all watched work is verified complete and cleaned up.
 - [x] [P80-T02] Update `plugins/session/plugin.meta.toml` (`0.23.0` → `0.24.0`), `plugins/session/CONFORMANCE.md`, `README.md`, and `docs/skills/session-observe.md`, and regenerate manifests (`just gen`).
 - [x] [P80-TS01] Isolated offline unit & contract suite in `tests/test_session_observe.py` (`26` tests covering CLI contract, `O1` pre-send fingerprint/cursor lock, `O2` hybrid/option1/option2/merge/destructive policies, `O3` fail-closed completion gate, `O4` CWD hazard & self-isolation, `O5` degraded-probe honesty, `O6` receipts & `kqueue` wait) plus live read-only smoke verification against local Rex.
 - [x] [P80-TS02] Full repository `just ci-local` (`gen-check`, `1,859 passed, 4 skipped` in `pytest`, `claude plugin validate .`, `static-checks`), authoring reference-hygiene self-check + standalone destination copy test, dev placements across Claude Code and Codex, cross-tool verification (`claude-code` static + deep `0` findings; `codex` static `0` errors; `agy plugin validate` `10 skills`, `0` warnings on `session-observe`), and headless fresh-session read-only E2E smoke tests on both Claude Code (`resolve` + `scan --monitor-only` across 7 live Rex tabs, zero keys sent) and Codex 0.178.0 (`SKILL.md` + `scripts/session-observe --version` & `scan --help`). Post-merge plan: fast-forward main, repoint dev symlinks, and ship via `skill-harness-release`.
+
+
+## [x] Project P81: Add session-sweep skill to plugins/session (session 0.24.0 → 0.25.0)
+
+**Goal**: Add `session-sweep` to `plugins/session` for auditing all open Rex
+sessions, windows, and hosted coding-agent panes into verified, globally
+numbered 6-bucket action tables and executing user-selected closes, cleanups,
+or merges by number — powered by a deterministic read-only stdlib Python
+collector (`scripts/session-sweep`), lightweight repo-clustered semantic-only
+subagents that never duplicate git/GitHub/`brot` probes, and six hard
+fail-closed accuracy guarantees (`G1`–`G6`).
+
+### Tests & Tasks
+
+- [x] [P81-T01] Author `plugins/session/skills/session-sweep/` (`SKILL.md`, `references/accuracy-guarantees.md`, `references/subagent-brief.md`, `references/execution-actions.md`, `scripts/session-sweep`, `scripts/session_sweep/{collect,verify,fresh,cli}.py`).
+- [x] [P81-T02] Carve neighbor trigger boundaries (`session-agent-list`, `session-map`, `session-loose-ends` + their `docs/skills/` pages, plus cross-link to `session-observe`), write `docs/skills/session-sweep.md`, update `plugins/session/plugin.meta.toml` (`0.24.0` → `0.25.0`), `plugins/session/CONFORMANCE.md` (§4), and `README.md`, and regenerate manifests (`just gen`).
+- [x] [P81-TS01] Isolated offline unit & contract suite in `tests/test_session_sweep.py` (`18` tests covering CLI contract, Tier-0 rules, repo clustering, accuracy guarantees `G1`–`G6`, freshness drift detection, and `.patch` backup creation) plus live read-only smoke test against local Rex (`19` sessions, `38` windows, `15/15` GraphQL repos, `86` `brot.db` records).
+- [x] [P81-TS02] Full repository `just ci-local` (`gen-check`, `pytest`, `claude plugin validate .`, `static-checks`), authoring reference-hygiene self-check, dev placements across Claude Code and Codex, and `skill-quality` gate on `session-sweep` plus all 3 touched neighbors.
