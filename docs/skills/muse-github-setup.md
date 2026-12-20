@@ -133,8 +133,10 @@ explains preview/apply, rollback, credentials, policy readback and required evid
 ## Validation and rollout
 
 For an existing audit-triage job, use installer `--audit-triage --migrate-opencode`.
-It preserves the workflow path, activation variable, model tier, and unrelated
-review installations while moving the helper/configuration under `.github/`.
+It preserves the workflow path, activation variable, active model tier, and
+unrelated review installations while migrating retired `muse-spark-1.3-contributor`
+policies to `muse-ember-1.1` (unless `--model` selects another supported model)
+and moving the helper/configuration under `.github/`.
 It validates changes before publishing a repair PR. See the
 [audit-triage contract](../../plugins/muse-github/skills/muse-github-setup/references/audit-triage.md)
 for its exact permissions, migration procedure, pilot checks, and rollback.

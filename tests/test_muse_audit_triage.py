@@ -245,6 +245,32 @@ def test_audited_policy_rejects_missing_tooling_and_tier_change(tmp_path):
     triage.validate_audited_policy(root, old, 'muse-spark-1.3', 'org')
     assert 'muse-spark-1.3-contributor' not in triage.MODELS
     assert 'muse-ember-1.1' in triage.MODELS
+    # Retired contributor historic policy replays cleanly under an active model
+    # for the same organization, while rejecting org mismatches or unknown models.
+    (legacy / 'policy.json').write_text(json.dumps({'schema_version': 1, 'organization': 'org', 'model': 'model_api/muse-spark-1.3-contributor'}))
+    git(root, 'add', '.')
+    git(root, 'commit', '-qm', 'legacy retired contributor')
+    legacy_retired = git(root, 'rev-parse', 'HEAD')
+    triage.validate_audited_policy(root, legacy_retired, 'muse-ember-1.1', 'org')
+    with pytest.raises(triage.RefusalError, match='different model'):
+        triage.validate_audited_policy(root, legacy_retired, 'muse-ember-1.1', 'other-org')
+    managed = root / '.github/muse-audit-triage'
+    managed.mkdir(parents=True)
+    (managed / 'policy.json').write_text(json.dumps({'schema_version': 2, 'organization': 'org', 'model': 'muse-spark-1.3-contributor'}))
+    (managed / 'triage-settings.json').write_text('{}')
+    (root / '.github/scripts/muse_audit_triage.py').write_text('# v0.6.0')
+    git(root, 'add', '.')
+    git(root, 'commit', '-qm', 'managed retired contributor')
+    managed_retired = git(root, 'rev-parse', 'HEAD')
+    triage.validate_audited_policy(root, managed_retired, 'muse-ember-1.1', 'org')
+    with pytest.raises(triage.RefusalError, match='different model'):
+        triage.validate_audited_policy(root, managed_retired, 'muse-ember-1.1', 'other-org')
+    (managed / 'policy.json').write_text(json.dumps({'schema_version': 2, 'organization': 'org', 'model': 'muse-spark-1.2-contributor'}))
+    git(root, 'add', '.')
+    git(root, 'commit', '-qm', 'unlisted retired model')
+    unlisted = git(root, 'rev-parse', 'HEAD')
+    with pytest.raises(triage.RefusalError, match='different model'):
+        triage.validate_audited_policy(root, unlisted, 'muse-ember-1.1', 'org')
 
 
 def test_guard_loading_does_not_write_bytecode_into_trusted_checkout(tmp_path, monkeypatch):
