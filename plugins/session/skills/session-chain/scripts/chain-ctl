@@ -1130,7 +1130,7 @@ ALLOWED_LINK_SPEC_KEYS = {
 }
 
 
-def validate_reviewer_spec(rev: Any, *, idx: int) -> dict[str, Any]:
+def validate_reviewer_spec(rev: Any, *, idx: int, enforce_v2_bounds: bool = True) -> dict[str, Any]:
     """Enforce hardcoded read-only reviewer isolation on both init and load (C7)."""
     if not isinstance(rev, dict):
         raise ChainError(f"reviewers[{idx}] must be an object", code="schema_error", exit_code=2)
@@ -1176,7 +1176,13 @@ def validate_reviewer_spec(rev: Any, *, idx: int) -> dict[str, Any]:
         "model": rev.get("model"),
         "fallback_model": rev.get("fallback_model"),
         "scrub_env": scrub_list,
-        "timeout_sec": require_int(rev, "timeout_sec", minimum=10, maximum=MAX_REVIEWER_TIMEOUT_SEC, default=1800),
+        "timeout_sec": require_int(
+            rev,
+            "timeout_sec",
+            minimum=10,
+            maximum=MAX_REVIEWER_TIMEOUT_SEC if enforce_v2_bounds else None,
+            default=1800,
+        ),
         "sandbox": sandbox,
     }
 
@@ -1264,10 +1270,11 @@ def validate_chain_state(data: Any, *, chain_dir: Path | None = None) -> dict[st
     reviewers = data.get("reviewers")
     if not isinstance(reviewers, list):
         raise ChainError("reviewers must be a list", code="schema_error", exit_code=2)
-    if len(reviewers) > MAX_REVIEWERS_COUNT:
+    enforce_v2 = sv >= 2
+    if enforce_v2 and len(reviewers) > MAX_REVIEWERS_COUNT:
         raise ChainError(f"at most {MAX_REVIEWERS_COUNT} reviewers allowed (got {len(reviewers)})", code="schema_error", exit_code=2)
     for idx, rev in enumerate(reviewers):
-        validate_reviewer_spec(rev, idx=idx)
+        validate_reviewer_spec(rev, idx=idx, enforce_v2_bounds=enforce_v2)
 
     links = data.get("links")
     if not isinstance(links, list) or not links:
@@ -5491,6 +5498,30 @@ def resolve_review_audit_target(
                 code="empty_audit_target",
                 exit_code=2,
             )
+        if explicit_targets:
+            selected_set = set(audited_links)
+            excluded_included: list[str] = []
+            for other in data.get("links", []):
+                oid = other["id"]
+                if oid == lk["id"] or oid in selected_set or other.get("outcome") != "merged":
+                    continue
+                latest_oa = other["attempts"][-1] if other.get("attempts") else {}
+                omc = (latest_oa.get("pr") or {}).get("merge_commit") or other.get("completed_head_sha")
+                if (
+                    omc
+                    and omc != earliest_base
+                    and _git_commit_exists(wt, omc)
+                    and _git_is_ancestor(wt, earliest_base, omc)
+                    and _git_is_ancestor(wt, omc, range_end)
+                ):
+                    excluded_included.append(oid)
+            if excluded_included:
+                raise ChainError(
+                    f"explicit audit_links {audited_links} spans excluded merged link(s) {excluded_included}; "
+                    "select a contiguous merged range or run separate adversarial-review links",
+                    code="non_contiguous_audit_links",
+                    exit_code=2,
+                )
         return {
             "mode": "merged_links",
             "diff_range": f"{earliest_base}..{range_end}",
@@ -5516,39 +5547,63 @@ def resolve_review_audit_target(
             "empty_delta_after_fail": False,
         }
 
-    prev_sha = prev_ok_rev.get("head_sha") or ""
-    if prev_sha and _git_commit_exists(wt, prev_sha) and _git_is_ancestor(wt, prev_sha, actual_head):
-        prev_pv = prev_ok_rev.get("parsed_verdict") or {}
-        # Sticky empty_delta_after_fail across ANY earlier non-malformed non-PASS review on the exact same HEAD
-        # (prevents FAIL -> malformed -> PASS bypass on unchanged commit!).
-        prior_same_head_unresolved = any(
-            r.get("ok") is True
-            and r.get("head_sha") == actual_head
-            and (r.get("parsed_verdict") or {}).get("parse_status") != "malformed"
-            and not _verdict_is_cleared(r.get("parsed_verdict"))
-            for r in _all_link_reviews(lk)
+    all_ok_revs = [r for r in _all_link_reviews(lk) if r.get("ok") is True]
+    prior_same_head_unresolved = any(
+        r.get("head_sha") == actual_head
+        and (r.get("parsed_verdict") or {}).get("parse_status") != "malformed"
+        and not _verdict_is_cleared(r.get("parsed_verdict"))
+        for r in all_ok_revs
+    )
+
+    def _has_complete_coverage(rev_item: dict[str, Any]) -> bool:
+        pv = rev_item.get("parsed_verdict")
+        if pv is None:
+            return True  # legacy v1 receipt
+        return (
+            pv.get("parse_status") in ("parsed", "contradictory", "inconsistent_zero_blockers")
+            and (pv.get("coverage") or "").upper() == "COMPLETE"
         )
-        if prev_sha == actual_head and prev_pv.get("parse_status") == "malformed":
+
+    # Keep full base_sha..HEAD range until at least one prior review established COMPLETE coverage!
+    anchor_rev = next((r for r in reversed(all_ok_revs) if _has_complete_coverage(r)), None)
+    if anchor_rev is None:
+        prev_sha = prev_ok_rev.get("head_sha") or None
+        return {
+            "mode": "full",
+            "diff_range": f"{base_sha}..{actual_head}",
+            "range_base": base_sha,
+            "range_head": actual_head,
+            "audited_links": [],
+            "prev_reviewed_sha": prev_sha,
+            "prev_review_id": prev_ok_rev.get("review_id"),
+            "history_discontinuity": False,
+            "empty_delta_after_fail": False,
+        }
+
+    anchor_sha = anchor_rev.get("head_sha") or ""
+    if anchor_sha and _git_commit_exists(wt, anchor_sha) and _git_is_ancestor(wt, anchor_sha, actual_head):
+        prev_pv = prev_ok_rev.get("parsed_verdict") or {}
+        if anchor_sha == actual_head and prev_pv.get("parse_status") == "malformed":
             return {
                 "mode": "full",
                 "diff_range": f"{base_sha}..{actual_head}",
                 "range_base": base_sha,
                 "range_head": actual_head,
                 "audited_links": [],
-                "prev_reviewed_sha": prev_sha,
+                "prev_reviewed_sha": anchor_sha,
                 "prev_review_id": prev_ok_rev.get("review_id"),
                 "history_discontinuity": False,
                 "empty_delta_after_fail": prior_same_head_unresolved,
             }
-        empty_after_fail = (prev_sha == actual_head) and prior_same_head_unresolved
+        empty_after_fail = (anchor_sha == actual_head) and prior_same_head_unresolved
         return {
             "mode": "delta",
-            "diff_range": f"{prev_sha}..{actual_head}",
-            "range_base": prev_sha,
+            "diff_range": f"{anchor_sha}..{actual_head}",
+            "range_base": anchor_sha,
             "range_head": actual_head,
             "audited_links": [],
-            "prev_reviewed_sha": prev_sha,
-            "prev_review_id": prev_ok_rev.get("review_id"),
+            "prev_reviewed_sha": anchor_sha,
+            "prev_review_id": anchor_rev.get("review_id"),
             "history_discontinuity": False,
             "empty_delta_after_fail": empty_after_fail,
         }
@@ -5559,8 +5614,8 @@ def resolve_review_audit_target(
         "range_base": base_sha,
         "range_head": actual_head,
         "audited_links": [],
-        "prev_reviewed_sha": prev_sha or None,
-        "prev_review_id": prev_ok_rev.get("review_id"),
+        "prev_reviewed_sha": anchor_sha or None,
+        "prev_review_id": anchor_rev.get("review_id"),
         "history_discontinuity": True,
         "empty_delta_after_fail": False,
     }
@@ -6329,8 +6384,9 @@ def cmd_review(args: argparse.Namespace) -> dict[str, Any]:
         winner: dict[str, Any] | None = None
         winning_text = ""
 
+        enforce_v2_rev = snap_data.get("schema_version", 1) >= 2
         for idx, rev_raw in enumerate(snap_data.get("reviewers") or [], start=1):
-            rev = validate_reviewer_spec(rev_raw, idx=idx - 1)
+            rev = validate_reviewer_spec(rev_raw, idx=idx - 1, enforce_v2_bounds=enforce_v2_rev)
             rcli = rev["cli"]
             if require_indep and rcli == worker_agent:
                 attempts_log.append({"index": idx, "cli": rcli, "status": "skipped_same_agent_family", "classification": "skipped_same_agent_family"})

@@ -3075,3 +3075,102 @@ def test_conv10_codex_review_regressions(tmp_path: Path):
     assert c_unm == 2 and o_unm["error"]["code"] == "unresolved_audit_target"
 
 
+def test_conv11_pr151_greptile_fixes(tmp_path: Path):
+    """PR #151 review fixes: full range retained after PARTIAL/malformed even on HEAD change, v1 legacy reviewer bounds preserved, non-contiguous audit_links rejected."""
+    repo, _ = make_repo_with_origin(tmp_path)
+    bin_dir, _ = make_base_shims(tmp_path)
+    rev_cfg = tmp_path / "rev_cfg.json"
+    _install_configurable_reviewers(bin_dir, rev_cfg)
+    env = clean_env(tmp_path, bin_dir=bin_dir)
+
+    # 1. Partial/malformed R1 followed by new commit B MUST stay on full base..B (never delta A..B)!
+    cdir = tmp_path / "c-partial"
+    spec = base_spec(
+        repo,
+        tmp_path / "wt-partial",
+        reviewers=[{"cli": "claude"}],
+        links=[{"id": "P01", "kind": "implement", "title": "Coverage", "branch": "feat/cov", "max_review_rounds": 4}],
+    )
+    assert run_cli(["init", "--spec", "-", "--dir", str(cdir)], env=env, stdin_text=json.dumps(spec))[0] == 0
+    _, o1, _ = run_cli(["next", "--dir", str(cdir), "--no-watch"], env=env)
+    att1 = o1["attempt_id"]
+    wt1 = Path(o1["worktree"])
+    assert run_cli(["ack", "--dir", str(cdir), "--link", "P01", "--attempt", att1], env=env)[0] == 0
+
+    (wt1 / "orig.py").write_text("ORIG = 1\n")
+    _git(wt1, "add", "orig.py")
+    _git(wt1, "commit", "-m", "commit A")
+    pf = tmp_path / "p.md"
+    pf.write_text("Review\n")
+
+    rev_cfg.write_text(json.dumps({"claude": {"output": _make_verdict_header("FAIL", coverage="PARTIAL") + "Truncated.\n"}}))
+    c_r1, o_r1, _ = run_cli(["review", "--dir", str(cdir), "--link", "P01", "--attempt", att1, "--prompt-file", str(pf)], env=env)
+    assert c_r1 == 0 and o_r1["parsed_verdict"]["coverage"] == "PARTIAL"
+
+    # Commit B touches only second.py; R2 MUST still use full mode covering orig.py AND second.py!
+    (wt1 / "second.py").write_text("SECOND = 2\n")
+    _git(wt1, "add", "second.py")
+    _git(wt1, "commit", "-m", "commit B")
+    rev_cfg.write_text(json.dumps({"claude": {"output": "Malformed output without header\n"}}))
+    c_r2, o_r2, _ = run_cli(["review", "--dir", str(cdir), "--link", "P01", "--attempt", att1, "--prompt-file", str(pf)], env=env)
+    assert c_r2 == 0 and o_r2["receipt"]["audit_target"]["mode"] == "full"
+    patch_r2 = Path(o_r2["receipt"]["artifacts"]["diff_patch_path"]).read_text()
+    assert "orig.py" in patch_r2 and "second.py" in patch_r2
+
+    # Commit C after malformed R2 MUST STILL use full mode covering orig.py, second.py, third.py!
+    (wt1 / "third.py").write_text("THIRD = 3\n")
+    _git(wt1, "add", "third.py")
+    _git(wt1, "commit", "-m", "commit C")
+    rev_cfg.write_text(json.dumps({"claude": {"output": _make_verdict_header("PASS") + "Complete.\n"}}))
+    c_r3, o_r3, _ = run_cli(["review", "--dir", str(cdir), "--link", "P01", "--attempt", att1, "--prompt-file", str(pf)], env=env)
+    assert c_r3 == 0 and o_r3["receipt"]["audit_target"]["mode"] == "full"
+    patch_r3 = Path(o_r3["receipt"]["artifacts"]["diff_patch_path"]).read_text()
+    assert "orig.py" in patch_r3 and "second.py" in patch_r3 and "third.py" in patch_r3
+
+    # 2. Legacy schema_version: 1 chains with timeout_sec=3600 and 5 reviewers MUST still load cleanly!
+    st_v1 = json.loads((cdir / "chain.json").read_text())
+    st_v1["schema_version"] = 1
+    st_v1["reviewers"] = [{"cli": "claude", "timeout_sec": 3600}] * 5
+    chain_ctl.validate_chain_state(st_v1, chain_dir=cdir)
+    # Whereas schema_version: 2 strictly rejects >4 reviewers and timeout_sec > 1800!
+    st_v1["schema_version"] = 2
+    with pytest.raises(chain_ctl.ChainError) as exc_v2:
+        chain_ctl.validate_chain_state(st_v1, chain_dir=cdir)
+    assert exc_v2.value.code == "schema_error"
+
+    # 3. Non-contiguous explicit audit_links=["P01", "P03"] spanning excluded P02 MUST be rejected!
+    cdir_nc = tmp_path / "c-noncontig"
+    spec_nc = base_spec(
+        repo,
+        tmp_path / "wt-nc",
+        chain_id="noncontig",
+        reviewers=[{"cli": "claude"}],
+        links=[
+            {"id": "P01", "kind": "implement", "title": "One", "branch": "feat/nc1"},
+            {"id": "P02", "kind": "implement", "title": "Two", "branch": "feat/nc2", "depends_on": ["P01"]},
+            {"id": "P03", "kind": "implement", "title": "Three", "branch": "feat/nc3", "depends_on": ["P02"]},
+            {"id": "R01", "kind": "adversarial-review", "title": "Non-contiguous", "branch": "chore/ncr", "depends_on": ["P03"], "audit_links": ["P01", "P03"]},
+        ],
+    )
+    assert run_cli(["init", "--spec", "-", "--dir", str(cdir_nc)], env=env, stdin_text=json.dumps(spec_nc))[0] == 0
+    for lid, fname in (("P01", "nc1.py"), ("P02", "nc2.py"), ("P03", "nc3.py")):
+        _, onx, _ = run_cli(["next", "--dir", str(cdir_nc), "--no-watch"], env=env)
+        aid = onx["attempt_id"]
+        wti = Path(onx["worktree"])
+        assert run_cli(["ack", "--dir", str(cdir_nc), "--link", lid, "--attempt", aid], env=env)[0] == 0
+        (wti / fname).write_text(f"# {lid}\n")
+        _git(wti, "add", fname)
+        _git(wti, "commit", "-m", lid)
+        _git(wti, "push", "origin", "HEAD:refs/heads/main")
+        assert run_cli(["review", "--dir", str(cdir_nc), "--link", lid, "--attempt", aid, "--prompt-file", str(pf)], env=env)[0] == 0
+        assert run_cli(["complete", "--dir", str(cdir_nc), "--link", lid, "--attempt", aid, "--outcome", "merged"], env=env)[0] == 0
+        (cdir_nc / "runs" / lid / aid / "exited").write_text("0\n")
+
+    _, o_r01, _ = run_cli(["next", "--dir", str(cdir_nc), "--no-watch"], env=env)
+    att_r01 = o_r01["attempt_id"]
+    assert run_cli(["ack", "--dir", str(cdir_nc), "--link", "R01", "--attempt", att_r01], env=env)[0] == 0
+    c_nc, o_nc, _ = run_cli(["review", "--dir", str(cdir_nc), "--link", "R01", "--attempt", att_r01, "--prompt-file", str(pf)], env=env)
+    assert c_nc == 2 and o_nc["error"]["code"] == "non_contiguous_audit_links"
+
+
+
