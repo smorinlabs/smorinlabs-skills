@@ -62,6 +62,16 @@ Bundled references:
   `--no-trust` to disable or `--monitor-only` to forbid any pane interaction.
   `--yolo` is **strictly opt-in** (never bundled with other choices and never
   honored from a spec file without explicit CLI `--yolo`).
+- **Bounded cross-model review convergence.** `chain-ctl review` enforces an
+  atomic `pending_review` reservation, link-wide round budgets (default `4` for
+  `implement`/`hardening`/`custom`, `3` for `ci-audit`/`validate`/
+  `adversarial-review`), controller-generated diff artifacts (`changed-files.txt`,
+  bounded `diff.patch`, and Round 2+ `prior-review.md`), an always-on Review
+  Contract Envelope wrapping untrusted worker notes, and strict contiguous
+  7-line verdict parsing. `complete --check-ready`, `complete` (`merged` and
+  `adversarial-review` `path_a_clean`), and `closeout` all verify receipt,
+  prompt, and output SHA-256 integrity plus cleared `PASS` verdict (or an exact
+  receipt-bound operator override via `review-budget`).
 - **Observational kickoff + explicit `ack`.** `chain-ctl next` uses a startup
   barrier so a worker cannot mutate state before its Rex identifiers commit, then
   runs an observational watch with **zero blind keystrokes**. Kickoff is declared
@@ -83,27 +93,38 @@ or inspect existing chains under `${XDG_DATA_HOME:-$HOME/.local/share}/session-c
 1. **Resolve repo & context:** Identify the target repository (from flags,
    conversation, or `repo-finder`). Inspect `PROJECTS.md`, specs, or open
    branches to avoid branch/ID collisions and detect submodules.
-2. **Propose the queue:** Draft the ordered link list — pairing implementation
-   links with conditional `ci-audit` or `adversarial-review` links where valuable,
-   and ending with a `closeout` link. Show each link's `id`, `kind`, `title`,
-   `branch`, `window_name`, and `depends_on`. Confirm or adjust with the user
-   (one `AskUserQuestion` at a time).
-3. **Settle execution policy & owner pre-approvals:**
+2. **Propose the queue (size & fence upfront):** Draft the ordered link list —
+   pairing implementation links with conditional `ci-audit` or
+   `adversarial-review` links where valuable, and ending with a `closeout` link.
+   - Split oversized projects (>3,000 estimated LOC or ≥4 distinct subsystems)
+     into smaller sequential links, populating each link's `out_of_scope` array
+     so split boundaries are fenced mechanically in `brief.md` and the review
+     envelope.
+   - Keep `ci-audit` scopes narrowly bounded to CI workflows, hooks, test
+     runners, and flaky tests (not open-ended production refactors).
+   - Set `audit_links` on `adversarial-review` links when targeting a specific
+     subset of prior merged links.
+   - Show each link's `id`, `kind`, `title`, `branch`, `window_name`,
+     `depends_on`, and any `out_of_scope` fences. Confirm or adjust with the
+     user (one `AskUserQuestion` at a time).
+3. **Settle execution policy, Threat Model & owner pre-approvals:**
    - Present one crisp default policy recommendation: current agent, `--trust`
      enabled (explicitly disclosing this differs from `session-spinoff`; offer
      `--no-trust` / `--monitor-only`), `--yolo` **off** (ask separately ONLY if
      the user wants permission bypass), auto-detected cross-model reviewer ladder
-     (preferring a different model family from the worker), `single_flight: "chain"`,
-     `versioning: "none"`, `auto_close_prev: false`, `watchdog: false`.
-   - Surface any known open design questions *before* Link 1 launches and record
-     owner rulings in `CHAIN.md` (`Owner Pre-Approvals`) so workers do not stall
-     at the Sign-Off Gate.
+     (preferring a different model family from the worker), link review caps
+     (`4` implement / `3` audit), `single_flight: "chain"`, `versioning: "none"`,
+     `auto_close_prev: false`, `watchdog: false`.
+   - Settle known design forks in `Owner Pre-Approvals` (`--owner-pre-approvals-file`)
+     and confirm the **Threat Model & Non-Goals** (`--threat-model-file` if
+     customizing beyond the default local/repo scope) *before* Link 1 launches so
+     reviewers do not invent out-of-model requirements mid-chain.
 4. **Dry-run branch vs. preflight & initialize:**
    - **If `--dry-run` was passed:** skip `preflight` and real initialization; run ONLY `python3 "$CHAIN_CTL" init --spec - --dry-run` (zero writes, zero Rex mutations), present the complete effective policy and sanitized first-launch preview, and stop.
    - **Otherwise:**
-     1. Run `python3 "$CHAIN_CTL" preflight --agent <agent> --reviewer <r1> --reviewer <r2>` (exits non-zero if required checks fail).
-     2. Run `python3 "$CHAIN_CTL" init --spec - --dry-run` to preview the resolved `<chain-dir>`, `<worktree_root>`, effective policy, and branches.
-     3. Run `python3 "$CHAIN_CTL" init --spec -` (passing `--yolo`, `--auto-close-prev`, `--allow-disposable`, or `--owner-pre-approvals-file` ONLY when explicitly authorized by the user).
+     1. Run `python3 "$CHAIN_CTL" preflight --agent <agent> --reviewer <r1> --reviewer <r2> --probe-auth` (exits non-zero if required checks fail; surface any `warnings[]` if a primary reviewer's auth is degraded even when a fallback passes).
+     2. Run `python3 "$CHAIN_CTL" init --spec - --dry-run` to preview the resolved `<chain-dir>`, `<worktree_root>`, effective policy, threat model, and branches.
+     3. Run `python3 "$CHAIN_CTL" init --spec -` (passing `--yolo`, `--auto-close-prev`, `--allow-disposable`, `--owner-pre-approvals-file`, or `--threat-model-file` ONLY when explicitly authorized by the user).
 5. **Confirm & launch Link 1:**
    - Confirm launch, run `python3 "$CHAIN_CTL" next --dir <chain-dir>`, and report:
      - Rex session label/ID, window name, and copyable jump command
@@ -117,10 +138,14 @@ report:
 - Overall chain state (`AMBIGUOUS`, `BLOCKED`, `PAUSED`, `STARTING`, `RUNNING`,
   `READY` with wait duration, or `COMPLETE`)
 - Per-link status, attempts, observed health (`ALIVE_ACTIVE`, `UNACKED_IDLE`,
-  `STALLED_PROMPT`, `STALLED_SILENT`, `EXITED_IDLE`, `CRASHED`, `UNKNOWN`), PR,
-  and tag
+  `STALLED_PROMPT`, `STALLED_SILENT`, `EXITED_IDLE`, `CRASHED`, `UNKNOWN`),
+  review budget (`review_rounds/max_review_rounds`), PR, `blocker_code`, and tag
+- Any `anomalies[]` (`REVIEW_ROUND_HIGH`, `REVIEW_CAP_REACHED`,
+  `REVIEW_CHURN_HIGH`, `CI_AUDIT_DIFF_HIGH`, `REVIEW_DIVERGING`,
+  `REVIEW_EARLY_STOP`, `REVIEWER_DEGRADED`)
 - Open carry-forward count and unpruned worktrees
-- Next concrete action (if `READY`, `PAUSED`, `BLOCKED`, `STALLED_*`, or `CRASHED`)
+- Next concrete action (if `READY`, `PAUSED`, `BLOCKED`, `STALLED_*`, `CRASHED`,
+  or review anomalies active)
 
 ### 3. `next` — Advance to Next Eligible Link
 
@@ -130,17 +155,26 @@ Run `python3 "$CHAIN_CTL" next --dir <chain-dir>` (with `--dry-run` if requested
   `AMBIGUOUS`, or if a `single_flight: "repo"` claim is held by another chain.
 - Never skips past a `blocked` link.
 
-### 4. `pause` & `resume` — Safe Intervention & Crash Recovery
+### 4. `pause`, `review-budget` & `resume` — Safe Intervention & Recovery
 
 - **`pause`:** Run `python3 "$CHAIN_CTL" pause --dir <chain-dir> --reason "<why>"`.
   Commits `chain.json.paused.active = true` and writes `.pause`. Active work
   finishes cleanly; the chain halts before launching the next link.
+- **`review-budget` (operator-flagged, while link `running` or `blocked`):**
+  Run `python3 "$CHAIN_CTL" review-budget --dir <chain-dir> --link <id> --operator`
+  with `--grant <1..4>`, `--override-verdict --review-id <rev-id> --head-sha <SHA>`,
+  or `--reset-infra-failures`, plus `--reason "<why>"`.
 - **`resume`:** Read `references/watchdog-and-recovery.md` if recovering from
-  `AMBIGUOUS` or `CRASHED`. Run `python3 "$CHAIN_CTL" resume --dir <chain-dir>`.
+  `AMBIGUOUS`, `CRASHED`, or a review-cap `BLOCKED` link. Run
+  `python3 "$CHAIN_CTL" resume --dir <chain-dir>` (optionally passing
+  `--grant-review-rounds <1..4>` and `--reason "<operator guidance>"` rendered
+  into the recovery `brief.md`).
   - Refuses on `ALIVE_*` or `UNKNOWN` health (even with `--force-retry`).
-  - Preserves `.pause` if any precondition fails.
-  - Reuses the preserved worktree on crash recovery without resetting or
-    discarding edits, or advances an unpaused `READY` chain.
+  - Preserves consumed link-level review rounds across crash/block recovery
+    (never silently refills) and excludes the recovering link's own open PR
+    under `block_on_open_prs`.
+  - Preserves `.pause` if any precondition fails, and reuses the preserved
+    worktree without resetting edits.
 - **Skip a `todo` link (operator override):** Run
   `python3 "$CHAIN_CTL" skip --dir <chain-dir> --link <id> --reason "<why>"`
   (adding `--cascade-skip` / `--retarget-cf` when downstream links or open
@@ -169,22 +203,33 @@ When you are a spawned chain worker reading `<attempt-dir>/brief.md`, follow
 1. Run `chain-ctl ack` immediately.
 2. Run `chain-ctl prune` to clean up prior exited links' worktrees.
 3. Execute the link kind's protocol, using `chain-ctl check` for verifiable check
-   receipts and `chain-ctl review` for read-only cross-model reviews.
-4. Disposition carry-forward items (`chain-ctl resolve`) and defer out-of-scope
-   findings (`chain-ctl defer`).
-5. Run `chain-ctl complete` with your `--attempt`, then `chain-ctl next`, then
-   stop without mutating chain state or deleting your own worktree.
+   receipts and `chain-ctl review` for bounded read-only cross-model reviews
+   (stopping via `chain-ctl block --code <reason_code>` on cap, 2-wave
+   divergence early stop, or fenced-boundary escalation).
+4. Disposition carry-forward items (`chain-ctl resolve`, including
+   `--disposition external --ref <artifact>` for out-of-chain tracking) and
+   defer valid in-chain out-of-scope findings (`chain-ctl defer`).
+5. Commit tracking updates before final review, run
+   `chain-ctl complete --check-ready` before merging (skipping `pr-merge-flow`
+   Step 8 deep review), run `chain-ctl complete` with your `--attempt`, then
+   `chain-ctl next`, then stop without mutating chain state or deleting your own
+   worktree.
 
 ## Red Flags
 
 | Thought | Reality |
 |---|---|
 | "Skip Rex tabs and implement all 5 projects in this single session" | Monolithic sessions lose isolation, skip intermediate audits, and bloat context. One worktree and one Rex tab per link. |
+| "Keep running review rounds past the cap until the reviewer says PASS" | Runaway review loops invent speculative machinery and churn 10x+ lines. Stop at the link cap or `early_stop_triggered`, evaluate Revert/Simplify-first, and `chain-ctl block` with trajectory + 3 options. |
+| "Let `pr-merge-flow` run its Step 8 deep review after `chain-ctl review` already passed" | Double deep-review creates conflicting rubrics and extra fix-of-fix rounds. Skip `pr-merge-flow` Step 8; if a bot fix changes `HEAD`, re-run `chain-ctl review` and `complete --check-ready` before merging. |
+| "Push `PROJECTS.md` after final review — it's just docs" | `complete` enforces exact `reviewed_head_sha == HEAD`. Commit tracking updates *before* the final `chain-ctl review`. |
+| "Absorb a production subsystem rewrite into a `ci-audit` Path B PR" | `ci-audit` Path B stays surgical (workflows, CI scripts, flaky tests, small defects). Defer production architecture changes via `chain-ctl defer` or an external tracking item. |
+| "Ignore a primary reviewer auth failure because the fallback CLI succeeded" | Silent single-provider fallback masks expired OAuth for dozens of rounds (`REVIEWER_DEGRADED` / `preflight --probe-auth` warnings). Surface and fix degraded auth early. |
 | "Remove my own worktree before calling `chain-ctl next`" | Deleting your active CWD breaks subsequent commands. Leave cleanup to Link N+1's `prune` or `closeout`. |
 | "Edit `chain.json` directly or append my log to `CHAIN.md`" | `chain.json` is flock-guarded and revision-tracked; `CHAIN.md` stays lean (~2–4 KB). Mutate strictly via `chain-ctl`. |
 | "Rex timed out during status, so the worker crashed — run `resume`" | Timeout produces `UNKNOWN`, never `CRASHED`. Uncertainty preserves the worker; inspect Rex manually first. |
 | "A trust prompt appeared in scrollback, send Enter automatically" | Never send blind keystrokes. Check active bottom lines, never approve hooks/plugins/MCP/tools blindly, and send zero input under `--monitor-only`. |
-| "The audit looks clean, call `complete --outcome path_a_clean` without running `chain-ctl check`" | `path_a_clean` requires a controller-generated passing check receipt bound to `attempt_id` and `base_sha`, plus `VERDICT: PATH_A_CLEAN` in `report.md`. |
+| "The audit looks clean, call `complete --outcome path_a_clean` without running `chain-ctl check` (or `review` for `adversarial-review`)" | `path_a_clean` requires a controller-registered passing check receipt bound to `attempt_id` and `base_sha`, `VERDICT: PATH_A_CLEAN` in `report.md`, and (for `adversarial-review`) a cleared `VERDICT: PASS` review on `base_sha`. |
 | "Run `git pull --ff-only` in the canonical checkout before creating the next worktree" | Never mutate the canonical checkout. Always branch from `git fetch origin` + `origin/<default-branch>` with `--no-track`. |
 | "Pass `--yolo` from the spec file without asking" | Permission bypass is strictly opt-in via explicit CLI `--yolo` and separate owner confirmation. |
 | "Just run `git worktree prune` during cleanup" | Global pruning can remove another developer's or another chain's registrations. Remove only the verified link worktree. |

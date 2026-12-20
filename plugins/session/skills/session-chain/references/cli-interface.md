@@ -21,8 +21,8 @@ tier **minimal** (internal skill helper, stdlib Python ≥ 3.12).
 |---:|---|
 | `0` | Success (including clean `PAUSED` or `COMPLETE` responses with explicit `"state"`) |
 | `1` | Runtime or environment error (failed required `preflight` checks, missing executable, corrupt JSON/claim, truncated git output, git/Rex command failure) |
-| `2` | Validation, argument, schema error, lock busy, or safety guard refusal (stale attempt, unacked attempt, unmet dependency, unresolved carry-forward, unauthorized elevated flag, unsafe path/permission, active link, poison-pill cap, split/active/reused window) |
-| `3` | Verification or observation failure (`kickoff_unacked_idle`, `kickoff_stalled_prompt`, `unknown_health`, `ambiguous_launch`, `check_failed`, `review_required`, `all_reviewers_failed`, `proof_failed`) |
+| `2` | Validation, argument, schema error, lock busy, or safety guard refusal (stale attempt, unacked attempt, unmet dependency, unresolved carry-forward, unauthorized elevated flag, unsafe path/permission, active link, poison-pill cap, `review_in_progress`, `review_round_cap_exceeded`, `ref_required`, split/active/reused window) |
+| `3` | Verification or observation failure (`kickoff_unacked_idle`, `kickoff_stalled_prompt`, `unknown_health`, `ambiguous_launch`, `check_failed`, `review_required`, `review_verdict_failed`, `review_persistent_provider_failure`, `review_infra_failure_cap`, `all_reviewers_failed`, `proof_failed`) |
 
 Every non-zero exit writes a structured JSON error object to stdout and a
 single terse redacted line to stderr:
@@ -38,7 +38,7 @@ single terse redacted line to stderr:
 }
 ```
 
-## Minimal Valid `init` Specification & Effective Defaults
+## Minimal Valid `init` Specification, Schema Compatibility & Effective Defaults
 
 ```json
 {
@@ -49,36 +49,36 @@ single terse redacted line to stderr:
     "trust": true,
     "single_flight": "chain",
     "versioning": "none",
-    "max_attempts": 2
+    "max_attempts": 2,
+    "max_review_rounds_implement": 4,
+    "max_review_rounds_audit": 3,
+    "max_transient_review_retries": 2,
+    "review_churn_warn_ratio": 1.0,
+    "ci_audit_diff_warn_lines": 1500
   },
   "reviewers": [
     { "cli": "claude", "scrub_env": ["ANTHROPIC_API_KEY"], "timeout_sec": 1800 },
     { "cli": "codex", "sandbox": "read-only", "timeout_sec": 1800 }
   ],
   "links": [
-    { "id": "P01", "kind": "implement", "title": "Parser hardening", "branch": "feat/p01" },
-    { "id": "P01-CI", "kind": "ci-audit", "title": "CI audit", "branch": "chore/p01-ci", "depends_on": ["P01"] },
-    { "id": "CLOSEOUT", "kind": "closeout", "title": "Chain closeout", "depends_on": ["P01-CI"] }
+    { "id": "P01", "kind": "implement", "title": "Parser hardening", "branch": "feat/p01", "out_of_scope": ["src/unrelated/"] },
+    { "id": "P01-CI", "kind": "ci-audit", "title": "CI audit", "branch": "chore/p01-ci", "depends_on": ["P01"], "max_path_b_lines": 1500 },
+    { "id": "R01", "kind": "adversarial-review", "title": "Cross-link review", "branch": "chore/r01", "depends_on": ["P01-CI"], "audit_links": ["P01"] },
+    { "id": "CLOSEOUT", "kind": "closeout", "title": "Chain closeout", "depends_on": ["R01"] }
   ]
 }
 ```
 
-Effective defaults when omitted: `agent: "agy"`, `trust: true` (`--no-trust`
-disables; `--yolo` with `--no-trust` is rejected), `yolo: false`,
-`monitor_only: false`, `auto_close_prev: false`, `single_flight: "chain"`,
-`block_on_open_prs: false`, `versioning: "none"`, `tag_prefix: "v"`,
-`max_attempts: 2`, `watchdog_stale_minutes: 20`, `ready_alert_minutes: 5`,
-`require_independent_reviewer: true`. Spec files can **never** enable `yolo`,
-`auto_close_prev`, owner pre-approvals, or non-default `disposable_ignored`
-entries without explicit CLI authorization flags (`--yolo`, `--auto-close-prev`,
-`--owner-pre-approvals-file`, `--allow-disposable`).
+- **Schema version:** Newly initialized chains write `schema_version: 2`. `chain-ctl` natively reads and operates on existing `schema_version: 1` chains (normalizing missing v2 policy fields to defaults and grandfathering legacy v1 review receipts lacking `envelope_version`).
+- **Effective defaults & bounds:** `agent: "agy"`, `trust: true` (`--no-trust` disables; `--yolo` with `--no-trust` is rejected), `yolo: false`, `monitor_only: false`, `auto_close_prev: false`, `single_flight: "chain"`, `block_on_open_prs: false`, `versioning: "none"`, `tag_prefix: "v"`, `max_attempts: 2`, `watchdog_stale_minutes: 20`, `ready_alert_minutes: 5`, `require_independent_reviewer: true`, `max_review_rounds_implement: 4` (`1..12`), `max_review_rounds_audit: 3` (`1..12`), `max_transient_review_retries: 2` (`0..3`), `review_churn_warn_ratio: 1.0` (finite `0.1..10.0`), `ci_audit_diff_warn_lines: 1500` (`100..20000`). Reviewers are capped at `len(reviewers) <= 4` with `10 <= timeout_sec <= 1800`. Optional per-link keys: `out_of_scope` (up to 32 single-line entries, no `..`), `max_review_rounds` (`1..12`), `max_path_b_lines` (`100..20000`), and `audit_links` (valid prior link IDs on `adversarial-review` links).
+- **Spec-trust & `--operator` boundary:** Spec files can **never** enable `yolo`, `auto_close_prev`, owner pre-approvals, custom threat models, or non-default `disposable_ignored` entries without explicit CLI authorization flags (`--yolo`, `--auto-close-prev`, `--owner-pre-approvals-file`, `--threat-model-file`, `--allow-disposable`). For live commands invoked under the same OS user account (`--operator` on `block`, `review-budget`, `defer`, `resolve`), `--operator` is a deliberate friction / accidental-runaway guardrail for collaborative workers — not cryptographic authentication against a hostile process running as the same UID.
 
 ## Authority, Network & Destructive Boundaries
 
 - **Single authoritative store:** `<chain-dir>/chain.json` (mode `0600`, user-owned private directory mode `0700`, `O_NOFOLLOW` regular-file verification, single hard-link check, symlinks and raw `..` traversal rejected). `events.jsonl` carries monotonic `state_revision` and self-reconciles crash gaps (`reconciled_gap`) without duplicating sequence numbers. `carry-forward.md` is a derived view regenerated atomically from `chain.json`.
-- **Bounded locking:** Nonblocking `fcntl.flock(LOCK_EX | LOCK_NB)` with 10s timeout (`code: "lock_busy"`). Zero slow external I/O (`git`, `gh`, `rex`, watch loops) runs under the lock. Both `next` and `resume` share one unified locked reservation function enforcing the global serial invariant (at most one `starting`/`running` link).
-- **Hardcoded reviewer isolation:** Only `claude` (`--permission-mode plan --tools Read,Glob,Grep --` with mandatory `ANTHROPIC_API_KEY` scrubbing) and `codex` (`exec --sandbox read-only`) are allowlisted as automated reviewers. Any non-`read-only` sandbox value or unisolated CLI is rejected at `init` and every state load.
-- **Network commands:** `init` (`git ls-remote --symref`), `next`/`resume` (attempt-isolated `git fetch` into `refs/session-chain/...`, optional `gh api` when `block_on_open_prs: true`), `complete` (`gh api`, isolated `git fetch`, optional `git ls-remote --tags` for `--tag`), `version-next` (`git ls-remote --tags`), `preflight --probe-auth`, and `review`. Every command runs under `run_bounded()` (multiplexed stdin/stdout/stderr, monotonic finite deadline, process-group `SIGTERM` → grace → `SIGKILL`).
+- **Bounded locking & atomic review reservation:** Nonblocking `fcntl.flock(LOCK_EX | LOCK_NB)` with 10s timeout (`code: "lock_busy"`). Zero slow external I/O (`git`, `gh`, `rex`, reviewers, watch loops) runs under the lock. Both `next` and `resume` share one unified locked reservation function enforcing the global serial invariant; `review` holds a locked `pending_review` reservation (reconciling dead PIDs cleanly) so concurrent reviews cannot bypass link-level budgets or race receipt writes.
+- **Hardcoded reviewer isolation & Contract Envelope:** Only `claude` (`--permission-mode plan --tools Read,Glob,Grep --` with mandatory `ANTHROPIC_API_KEY` scrubbing) and `codex` (`exec --sandbox read-only`) are allowlisted as automated reviewers. Any non-`read-only` sandbox value or unisolated CLI is rejected at `init` and every state load. `review` always injects the controller-owned Contract Envelope (`templates/review-prompt.md.tmpl`) with controller-generated `changed-files.txt`, bounded `diff.patch`, and (on Round 2+) `prior-review.md`, snapshots `threat_model` immutably at `init`, enforces strict contiguous 7-line top-header verdict parsing, and verifies SHA-256 digests of `receipt.json`, `prompt.md`, and winning review output at `complete --check-ready`, `complete`, and `closeout`.
+- **Network commands:** `init` (`git ls-remote --symref`), `next`/`resume` (attempt-isolated `git fetch` into `refs/session-chain/...`, optional `gh api` when `block_on_open_prs: true`, excluding the recovering link's own open PR on `resume`), `complete` (`gh api`, isolated `git fetch`, optional `git ls-remote --tags` for `--tag`), `version-next` (`git ls-remote --tags`), `preflight --probe-auth`, and `review`. Every command runs under `run_bounded()` (multiplexed stdin/stdout/stderr, monotonic finite deadline, process-group `SIGTERM` → grace → `SIGKILL`).
 - **Destructive commands:**
   - `prune` removes **only** explicitly recorded worktrees (`git worktree remove <wt>`, never global `git worktree prune`) after verifying caller CWD exclusion, attempt exit marker, fail-closed CWD occupancy (`lsof -a` or Linux `/proc`), unchanged branch tip, NUL-delimited untruncated `git status -z`, no lock, and no populated submodules; local branch deletion uses atomic `git update-ref -d refs/heads/<branch> <expected_sha>`.
   - `complete --delete-remote-branch` runs strictly **after** `done` commits durably under lock, using `--force-with-lease=refs/heads/<branch>:<verified_head_sha>`.
@@ -88,22 +88,23 @@ entries without explicit CLI authorization flags (`--yolo`, `--auto-close-prev`,
 
 | Verb | Key Flags | Purpose |
 |---|---|---|
-| `init` | `--spec <path\|-> [--repo] [--dir] [--session] [--yolo] [--no-trust] [--monitor-only] [--auto-close-prev] [--allow-disposable PATH] [--owner-pre-approvals-file PATH] [--dry-run]` | Validate spec, stage layout under lock, publish `chain.json` last (zero writes + complete policy preview on `--dry-run`) |
-| `preflight` | `[--dir] [--agent] [--reviewer ...] [--probe-auth]` | Read-only toolchain/Rex/gh/reviewer check; exits `1` when required checks fail |
+| `init` | `--spec <path\|-> [--repo] [--dir] [--session] [--yolo] [--no-trust] [--monitor-only] [--auto-close-prev] [--allow-disposable PATH] [--owner-pre-approvals-file PATH] [--threat-model-file PATH] [--dry-run]` | Validate spec, snapshot threat model, stage layout under lock, publish `chain.json` (`schema_version: 2`) last (zero writes + complete policy preview on `--dry-run`) |
+| `preflight` | `[--dir] [--agent] [--reviewer ...] [--probe-auth]` | Read-only toolchain/Rex/gh/reviewer check; exits `1` when required checks fail and emits `warnings[]` when a configured reviewer fails while a fallback passes |
 | `next` | `[--dir] [--link] [--no-watch] [--watch-timeout SEC] [--dry-run]` | Unified 2-phase reserve → isolated fetch → `git worktree add --no-track` from exact `base_sha` → Rex launch with bounded barrier & exit marker → observational watch |
 | `ack` | `[--dir] --link ID --attempt ATT [--conversation-id ID]` | Record worker brief acknowledgment (mandatory before `complete`) |
 | `check` | `[--dir] --link ID --attempt ATT --name LABEL [--timeout SEC] -- <cmd...>` | Run bounded command and register receipt + SHA-256 digest in `chain.json` |
-| `review` | `[--dir] --link ID --attempt ATT --prompt-file PATH [--head-sha SHA]` | Run hardcoded read-only cross-model reviewer ladder, write immutable `reviews/rev-*/` receipt |
-| `complete` | `[--dir] --link ID --attempt ATT --outcome <merged\|path_a_clean\|verified_no_change> [--pr N] [--merge-commit SHA] [--tag T] [--delete-remote-branch]` | Verify ack, review/check/merge receipts, tag policy, and carry-forward gate under lock, then optionally delete remote branch |
+| `review` | `[--dir] --link ID --attempt ATT --prompt-file PATH [--head-sha SHA] [--dry-run]` | Atomic locked reservation, link-level budget & infra gates, controller diff artifacts & Contract Envelope, read-only reviewer ladder, strict top-header verdict parsing, and convergence telemetry (`--dry-run` previews with zero writes) |
+| `review-budget` | `[--dir] --link ID --operator [--grant 1..4] [--override-verdict --review-id ID --head-sha SHA] [--reset-infra-failures] --reason TEXT` | Operator-flagged link review budget extension, exact receipt-bound verdict override, or infra-failure gate reset |
+| `complete` | `[--dir] --link ID --attempt ATT --outcome <merged\|path_a_clean\|verified_no_change> [--pr N] [--merge-commit SHA] [--tag T] [--delete-remote-branch] [--check-ready]` | Verify ack, cleared review verdict & SHA-256 digests (`merged` and `adversarial-review` `path_a_clean`), check/merge receipts, tag policy, and carry-forward gate (`--check-ready` runs read-only before PR merge) |
 | `prune` | `[--dir]` | Deferred cleanup of prior completed safe worktrees (never caller CWD, atomic `update-ref -d`) |
-| `block` | `[--dir] --link ID (--attempt ATT \| --operator [--reconciled-no-worker]) --reason TEXT` | Mark `blocked`, abort unreleased barrier, preserve worktree, halt chain |
+| `block` | `[--dir] --link ID (--attempt ATT \| --operator [--reconciled-no-worker]) [--code CODE] --reason TEXT` | Mark `blocked` with machine-readable `blocker_code`, abort unreleased barrier, preserve worktree, halt chain |
 | `skip` | `[--dir] --link ID --reason TEXT [--cascade-skip] [--retarget-cf TARGET]` | Operator-only `todo → skipped` with dependency & carry-forward checks |
 | `pause` | `[--dir] [--reason TEXT]` | Commit `paused.active=true` and write `.pause` atomically inside lock |
-| `resume` | `[--dir] [--force-retry] [--no-watch] [--watch-timeout SEC]` | Unified reservation recovering `CRASHED`/`blocked` links (reusing preserved worktree) or advancing `READY` |
+| `resume` | `[--dir] [--force-retry] [--grant-review-rounds 1..4] [--reason TEXT] [--no-watch] [--watch-timeout SEC]` | Unified reservation recovering `CRASHED`/`blocked` links (reusing preserved worktree, preserving consumed review rounds unless granted, excluding own open PR under `block_on_open_prs`, rendering `--reason` into `brief.md`) or advancing `READY` |
 | `defer` | `[--dir] --from ID (--attempt ATT \| --operator) --to <todo-id\|any> --severity <critical\|important\|minor> --summary TEXT [--ref REF]` | Record open carry-forward item (running worker required unless `--operator`) |
-| `resolve` | `[--dir] --item CF-N --by ID (--attempt ATT \| --operator) --disposition <fixed\|deferred\|dropped> [--retarget TARGET] [--note TEXT]` | Disposition carry-forward item (`deferred` requires eligible future `--retarget`) |
+| `resolve` | `[--dir] --item CF-N --by ID (--attempt ATT \| --operator) --disposition <fixed\|deferred\|external\|dropped> [--retarget TARGET] [--ref ARTIFACT] [--note TEXT]` | Disposition carry-forward item (`deferred` requires eligible future `--retarget`; `external` is terminal and requires `--ref`) |
 | `version-next` | `[--dir \| --repo] [--bump minor\|patch] [--prefix v]` | Read-only remote tag candidate calculator (`--bump` defaults to chain versioning policy) |
 | `watchdog` | `[--dir] (--scheduler NAME --ref ID [--replace] \| --clear)` | Register or clear single per-chain watchdog metadata |
-| `status` | `[--dir] [-o json\|text]` | Read-only dashboard with overall state, pane health, screen tail, and transcript staleness |
-| `closeout` | `[--dir] [--close-tabs]` | Revalidate all receipts & 0 open carry-forward under final lock, prune safe worktrees, close verified single-pane tabs when `--close-tabs`, release claim |
+| `status` | `[--dir] [-o json\|text]` | Read-only dashboard with overall state, pane health, `REV` rounds (`completed/cap`), convergence telemetry, `anomalies[]`, screen tail, and transcript staleness |
+| `closeout` | `[--dir] [--close-tabs]` | Revalidate all check & review clearance digests + 0 open carry-forward under final lock, prune safe worktrees, close verified single-pane tabs when `--close-tabs`, release claim |
 | `claim-release` | `[--dir] [--force-orphan]` | Atomic compare-and-delete reconciliation of stale local repo claim after verifying owner stopped |

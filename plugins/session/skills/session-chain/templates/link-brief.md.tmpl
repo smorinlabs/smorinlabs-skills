@@ -9,7 +9,7 @@
 - **Protocol reference:** `${SKILL_DIR}/references/link-protocols.md`
 
 ${RECOVERY_NOTE}
-
+${OPERATOR_RECOVERY_DIRECTION}
 ## Step 0 — Acknowledge Immediately (Required)
 
 Run this first so kickoff verification succeeds (completion requires acknowledgement):
@@ -20,16 +20,26 @@ ${ACK_CMD}
 
 ## Step 1 — Orient & Deferred Prune
 
-1. Read `${CHAIN_MD}` and `${SKILL_DIR}/references/link-protocols.md` (section for `${LINK_KIND}`).
+1. Read `${CHAIN_MD}` and `${SKILL_DIR}/references/link-protocols.md` (section for `${LINK_KIND}` and Phase 4 Bounded Convergence Loop).
 2. Safely prune any prior completed worktrees whose agents have exited:
    ```sh
    ${PRUNE_CMD}
    ```
-3. Inspect scope pointers and open carry-forward items below.
+3. Inspect scope pointers, fenced out-of-scope boundaries, review budget, and open carry-forward items below.
 
 ## Scope
 
 ${SCOPE_LIST}
+
+## Out of Scope (Fenced)
+
+${OUT_OF_SCOPE_LIST}
+
+## Review Budget & Convergence Rules
+
+- **Link review budget:** `${REVIEW_ROUNDS_CONSUMED}` / `${MAX_REVIEW_ROUNDS}` rounds consumed (`chain-ctl review` refuses round `${NEXT_OVER_CAP}` without explicit operator budget grant).
+- **Mandatory protocol:** Follow Phase 4 (Bounded Convergence Loop) in `${SKILL_DIR}/references/link-protocols.md` — two-stage Evidence → Scope/Value triage, Revert/Simplify-first on review-added code, stop on `early_stop_triggered` or cap, commit tracking updates (`PROJECTS.md`, `projects/*.md`) *before* final review, skip `pr-merge-flow` Step 8 deep review, and run `chain-ctl complete --check-ready` *before* `gh pr merge`.
+${KIND_REVIEW_GUARD}
 
 ## Open Carry-Forward Items Targeting `${LINK_ID}` (or `any`)
 
@@ -43,8 +53,8 @@ ${ACTION_COMMANDS}
 
 ## Hard Stop (Preserve Worktree, Do Not Advance)
 
-Append a concise quoted blocker reason to:
+Pass a concise quoted blocker reason and a machine-readable `--code` (`review_round_cap_exceeded`, `review_divergence_bound`, `review_infra_failure`, `spec_departure`, `build_failure`, `pr_escalation`, `operator_hold`, or `other`):
 
 ```sh
-${BLOCK_PREFIX} "Describe the blocker clearly"
+${BLOCK_PREFIX} "Describe the blocker clearly" --code <reason_code>
 ```
