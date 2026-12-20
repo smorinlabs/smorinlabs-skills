@@ -3172,5 +3172,40 @@ def test_conv11_pr151_greptile_fixes(tmp_path: Path):
     c_nc, o_nc, _ = run_cli(["review", "--dir", str(cdir_nc), "--link", "R01", "--attempt", att_r01, "--prompt-file", str(pf)], env=env)
     assert c_nc == 2 and o_nc["error"]["code"] == "non_contiguous_audit_links"
 
+    # 4. COMPLETE(A) -> PARTIAL(B) -> retry(B): review evidence stays A..B, while cumulative churn counts A..B only once!
+    cdir_ch = tmp_path / "c-churn-partial"
+    spec_ch = base_spec(
+        repo,
+        tmp_path / "wt-ch",
+        chain_id="churn-partial",
+        reviewers=[{"cli": "claude"}],
+        links=[{"id": "P01", "kind": "implement", "title": "Churn partial", "branch": "feat/chp", "max_review_rounds": 4}],
+    )
+    assert run_cli(["init", "--spec", "-", "--dir", str(cdir_ch)], env=env, stdin_text=json.dumps(spec_ch))[0] == 0
+    _, o_ch, _ = run_cli(["next", "--dir", str(cdir_ch), "--no-watch"], env=env)
+    att_ch = o_ch["attempt_id"]
+    wt_ch = Path(o_ch["worktree"])
+    assert run_cli(["ack", "--dir", str(cdir_ch), "--link", "P01", "--attempt", att_ch], env=env)[0] == 0
+    (wt_ch / "base_mod.py").write_text("".join(f"BASE_{i} = {i}\n" for i in range(10)))
+    _git(wt_ch, "add", "base_mod.py")
+    _git(wt_ch, "commit", "-m", "commit A")
+    rev_cfg.write_text(json.dumps({"claude": {"output": _make_verdict_header("FAIL", important=1) + "Fix needed\n"}}))
+    assert run_cli(["review", "--dir", str(cdir_ch), "--link", "P01", "--attempt", att_ch, "--prompt-file", str(pf)], env=env)[0] == 0
+
+    (wt_ch / "fix_mod.py").write_text("".join(f"FIX_{i} = {i}\n" for i in range(6)))
+    _git(wt_ch, "add", "fix_mod.py")
+    _git(wt_ch, "commit", "-m", "commit B")
+    rev_cfg.write_text(json.dumps({"claude": {"output": _make_verdict_header("FAIL", coverage="PARTIAL") + "Partial\n"}}))
+    c_ch2, o_ch2, _ = run_cli(["review", "--dir", str(cdir_ch), "--link", "P01", "--attempt", att_ch, "--prompt-file", str(pf)], env=env)
+    assert c_ch2 == 0 and o_ch2["convergence"]["cumulative_fix_insertions"] == 6
+
+    rev_cfg.write_text(json.dumps({"claude": {"output": _make_verdict_header("PASS") + "Complete pass\n"}}))
+    c_ch3, o_ch3, _ = run_cli(["review", "--dir", str(cdir_ch), "--link", "P01", "--attempt", att_ch, "--prompt-file", str(pf)], env=env)
+    assert c_ch3 == 0 and o_ch3["receipt"]["audit_target"]["mode"] == "delta"
+    assert "fix_mod.py" in Path(o_ch3["receipt"]["artifacts"]["diff_patch_path"]).read_text()
+    assert o_ch3["convergence"]["cumulative_fix_insertions"] == 6
+    assert o_ch3["convergence"]["cumulative_churn_ratio"] == 0.6
+
+
 
 

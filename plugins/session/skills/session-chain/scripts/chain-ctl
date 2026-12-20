@@ -6356,10 +6356,8 @@ def cmd_review(args: argparse.Namespace) -> dict[str, Any]:
             wt,
             audit_target["diff_range"] if audit_target["mode"] == "merged_links" else f"{base_sha}..{actual_head}",
         )
-        prev_sha_for_churn = audit_target.get("prev_reviewed_sha")
-        if audit_target["mode"] == "delta":
-            diff_vs_prev = compute_git_diff_stats(wt, audit_target["diff_range"])
-        elif audit_target["mode"] == "full_after_discontinuity" and prev_sha_for_churn and _git_commit_exists(wt, prev_sha_for_churn):
+        prev_sha_for_churn = (prev_ok_rev or {}).get("head_sha")
+        if audit_target["mode"] != "merged_links" and prev_sha_for_churn and _git_commit_exists(wt, prev_sha_for_churn):
             diff_vs_prev = compute_git_diff_stats(wt, f"{prev_sha_for_churn}..{actual_head}")
         else:
             diff_vs_prev = None
