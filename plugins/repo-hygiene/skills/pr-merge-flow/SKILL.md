@@ -503,7 +503,74 @@ Survey the target repositories, their registered worktrees, and supporting
 files already known from the task or session. Do not expand this into a
 machine-wide cleanup audit.
 
-Typical needs-cleanup findings:
+**Check brot before recommending any Git delete.** `brot` is a per-machine
+registry of the worktrees, branches, and PRs that agent sessions create, with
+its own safety-checked cleanup. The brot identifiers below were verified
+against brot 0.11.0; `brot skill view cleanup -o table` is authoritative.
+
+When `command -v brot` succeeds, run `brot status --repo <repo> -o json` once
+per surveyed repository; `<repo>` is its main checkout or any of its
+worktrees. The command is read-only and scoped to that repository. Each entry
+in `items[]` has an `id` (`obj_<n>`), `type`, `status`, `locator`, and
+`checks[]`; a repository brot has never seen returns an empty `items[]`.
+Match each worktree, branch, and PR in the survey to an item of the same
+kind by locator, comparing paths after `realpath` and branches by ref name.
+A remote branch matches only a locator with `@origin=` (however the URL is
+spelled), and a local branch only one without it. `<git-common-dir>` is
+`git rev-parse --path-format=absolute --git-common-dir`.
+
+| Survey item | Locator |
+|---|---|
+| Worktree | `<worktree-path>?repo=<git-common-dir>` |
+| Local branch | `<git-common-dir>#refs/heads/<branch>` |
+| Remote branch | `<git-common-dir>#refs/heads/<branch>@origin=<remote-url>` |
+| PR | the PR URL |
+
+Each survey item then takes exactly one route:
+
+- **No `brot`, or no item matches** → the Git command in the list below.
+- **Matched, `status` `quarantined` or `cleaned`** → already clean through
+  brot (a quarantined item is restorable); no action.
+- **Matched merged PR still `active`, or matched branch or worktree already
+  gone from Git** → the reconcile item below, never `brot object clean`.
+- **Matched otherwise** → the command is `brot object clean <obj>` plus the
+  consent flags that `brot skill view cleanup -o table` gives for the dry
+  run's `effective_policy`; show the full line. The plan or refusal from
+  `brot object clean <obj> --dry-run -o json` is evidence. Never a raw Git
+  delete, whether or not brot's raw-delete warning (`[guard]`) is on.
+- **Tracking unknown** → blocked, never treated as untracked: `brot status`
+  exits non-zero or prints output that does not parse (exit 5 means the
+  database is behind schema; suggest `brot doctor`), or a survey worktree
+  has the same directory name as a worktree object at a different resolved
+  path.
+
+A brot `[guard]` warning on a Git command may mean matching missed a tracked
+item; report it in the item's result.
+
+Ownership is session-origin evidence. Read it from the item's `K401` check
+(disposal authority) in the same `brot status` output and from `orphaned` in
+`brot object view <obj> -o json`:
+
+| `K401` | `orphaned` | Owner | Recommendation |
+|---|---|---|---|
+| pass | — | current session | clean |
+| block | `true` | an ended session | adopt, then clean: `brot object adopt <obj>` is the first step of the item's command |
+| block | `false` | a live session | retain, naming the session if brot shows one |
+| absent | — | unknown | retain |
+
+Adoption needs its own consent. It runs only when the user selects that C ID
+after the survey showed the object as orphaned; earlier or blanket cleanup
+authorization, "PR cleanup", and `--auto` never cover it.
+
+`gh pr merge` normally closes the PR's object itself. If `brot status` still
+lists it as `active`, or lists a branch the merge's `delete-branch` removed,
+add one C item for `brot reconcile --open-only`. Reconcile acts only on
+current-session objects, so an orphaned object first needs its own adopt
+consent (table above); before that, its change set is empty. Show the
+`--dry-run -o json` change set as evidence. The item runs only if every
+change maps to it; an empty change set is reported as a no-op, not run.
+
+Typical needs-cleanup findings, with the Git command for untracked items:
 
 - Local PR branch still present → `git branch -d <branch>` (`-d`, never
   `-D`: a refusal means unmerged commits — surface it, don't force).
@@ -537,6 +604,19 @@ operation state. Changed targets or failed guards invalidate execution.
 
 Do not use broad removal or pruning commands unless their complete affected
 set has been shown and authorized. Never force a refused deletion.
+
+For tracked items, selecting the C ID is the explicit user approval that
+`--on-behalf-of user` records. A tracked branch whose worktree has its own C
+item depends on that item: brot refuses to delete a checked-out branch, so
+the branch's survey-time dry run shows that refusal as the dependency, not as
+a blocker. Immediately before executing, after any dependency or adopt step,
+re-run `brot object clean <obj> --dry-run -o json`; a plan that differs from
+the one shown is a changed target. Any other brot refusal is a blocker like a
+`-d` refusal: report it and the remedy it names. Never answer a refusal with
+a force or override flag (`--force`, `--override`, `--force-agent`,
+`--mode hard`) or with a raw Git delete. `brot sweep` is a broad command:
+use it only when its `--dry-run` set is shown in full and every entry maps to
+a selected C ID.
 
 `--auto` shows the same inline recommendations and executes no cleanup
 without explicit cleanup authorization. After authorized actions, report
@@ -592,6 +672,7 @@ this skill's.
 | "CI was green before this push, so merge now" | CI and review readiness belong to the evaluated head. Refresh state and bind the merge with `--match-head-commit`. |
 | "One clean pass, merge" | A push can spawn new reviews. Re-check after every push; merge only from a clean, current pass. |
 | "Merged — I'll just tidy the branches too" | Always show the C-numbered survey inline. Execute only explicitly authorized actions; preserve dirty state and unapproved targets. |
+| "brot tracks it, but `git branch -d` is one command" | A raw delete skips brot's checks and backup ref and leaves its registry stale. Tracked items clean through `brot object clean <obj>`; a brot refusal is a blocker, never a cue to fall back to Git. |
 | "I'll quickly pull main while I'm at it" | The sync is offered, guarded, re-checked at execution, and ff-only — never a side effect. |
 | "GraphQL is rate-limited — nothing to do but report" | The two thread ops have no REST equivalent, but the web UI is a different quota pool. Check the reset clock, then wait or use the gated browser fallback. |
 | "GraphQL 403 — open Chrome" | 403 alone is not the trigger. Quota resets hourly; a near reset makes a bounded wait cheaper and safer. `decide_fallback_route` makes the call. |
@@ -634,6 +715,9 @@ this skill's.
   not with this plugin; the availability table in `browser-fallback.md` picks
   between them, and where neither exists the run degrades to a ready-report.
 - `ci-fix` — failing checks and workflow debugging belong there.
+- `brot` — the cleanup path for every item brot tracks in step 9;
+  `brot skill view cleanup -o table` covers policy, refusals, adoption, and
+  restore.
 - superpowers `receiving-code-review` — the discipline step 4 applies.
 - `/code-review` · pr-review-toolkit · Codex — deep-mode engines
   (availability varies by tool).

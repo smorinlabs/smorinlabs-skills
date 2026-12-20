@@ -34,6 +34,27 @@ axis that matters: did anyone agree to it, and who has to move next.
      ahead/behind), `git stash list`, `git log @{upstream}..HEAD --oneline`
      (unpushed), `git worktree list` (stale/orphaned), scratch files created
      during recent work.
+     - **brot tracking**, only when `command -v brot` succeeds. `brot` is a
+       per-machine registry of the worktrees, branches, and PRs that agent
+       sessions create, with its own safety-checked cleanup. The brot
+       identifiers in this skill were verified against brot 0.11.0;
+       `brot skill view cleanup -o table` is authoritative. For each repo the
+       probes covered, run `brot status --repo <repo> -o json`; it is
+       read-only, and `<repo>` may be the main checkout or any worktree. Each
+       `items[]` entry has an `id` (`obj_<n>`), `type`, `status`, `locator`,
+       and `checks[]`; a repo brot has never seen returns an empty
+       `items[]`. Match each worktree, branch, and PR finding to an item of
+       the same kind by locator, comparing paths after `realpath` and
+       branches by ref name: `<worktree-path>?repo=<git-common-dir>`,
+       `<git-common-dir>#refs/heads/<branch>` for a local branch, the same
+       plus `@origin=<remote-url>` for a remote branch (never matched
+       across), or the PR URL, where `<git-common-dir>` is
+       `git rev-parse --path-format=absolute --git-common-dir`. Tracking is
+       unknown when the query exits non-zero or prints output that does not
+       parse (render `⚠ couldn't check brot tracking`), or when a worktree
+       finding has the same directory name as a worktree object at a
+       different resolved path. A finding with unknown tracking is 🔒 Keep,
+       never offered as untracked.
    - **Default-branch freshness** — for repos in the touched set only (see
      below). `git status` reports the **current** branch, so a repo parked on
      a feature branch says nothing about `main`. Ask the default branch
@@ -105,6 +126,7 @@ axis that matters: did anyone agree to it, and who has to move next.
    | Scratch file / patch backing a PR | that PR read back as `merged=true`; until then the file may be the only copy of content not yet upstream |
    | Scratch file backing nothing | immediately — no dependent, no wait |
    | Background job / browser tab | the work it was opened for is complete |
+   | brot object still `active` for a merged PR, or for a branch or worktree already gone from Git | the PR read back as `merged=true`, **and** the `brot reconcile --open-only --dry-run -o json` change set is non-empty and touches only that object |
 
    **Verifying `merged=true` is a probe, not an assumption.** Read it back
    REST-first — GraphQL (`gh pr view` / `gh pr list`) rate-limits on this
@@ -132,9 +154,45 @@ axis that matters: did anyone agree to it, and who has to move next.
    still overrule with their own verification when the item comes up in the
    per-item confirm.
 
+   **A brot-tracked artifact is cleared through brot.** The release
+   conditions above still gate it; brot's checks add to them. Its 🧹 row's
+   command is `brot object clean <obj>` plus the consent flags that
+   `brot skill view cleanup -o table` gives for the dry run's
+   `effective_policy`, shown in full; the plan or refusal from
+   `brot object clean <obj> --dry-run -o json` is evidence. It never falls
+   back to a raw `git worktree remove`, `git branch -d`,
+   `git push origin --delete`, or `gh pr close`. An item brot lists as
+   `quarantined` or `cleaned` is already clear. Ownership comes from the
+   item's `K401` check (disposal authority) and from `orphaned` in
+   `brot object view <obj> -o json`:
+
+   | `K401` | `orphaned` | Owner | Recommendation |
+   |--------|------------|-------|----------------|
+   | pass | — | this session | per its release condition |
+   | block | `true` | an ended session | per its release condition, with `brot object adopt <obj>` as the first step of its command |
+   | block | `false` | a live session | 🔒 Keep |
+   | absent | — | unknown | 🔒 Keep |
+
+   Adoption needs its own consent: it runs only on the user's yes to that
+   row, never under "clean all recommended". A merged PR's brot object, or a
+   tracked branch or worktree already gone from Git, that is still `active`
+   gets a 🧹 row for `brot reconcile --open-only` instead of
+   `brot object clean` (release condition in the table above). Reconcile
+   acts only on this session's objects, so an orphaned one first needs its
+   own adopt consent; before that, its dry-run change set is empty. The
+   dry-run change set is the evidence, and an empty one is reported as a
+   no-op, not run.
+
    **Order is load-bearing, not cosmetic:** worktree → local branch → remote
-   branch. A worktree holding a branch makes `git branch -d` refuse, so
-   removing it first is what makes the next step possible.
+   branch. A worktree holding a branch makes `git branch -d` refuse, and brot
+   refuses to delete a checked-out branch, so removing the worktree first is
+   what makes the next step possible on either route. A tracked branch's
+   dry run shows that `checked-out` refusal until its worktree is cleared:
+   that is the ordering, not a blocker.
+
+   For a brot-tracked branch, `brot object clean` replaces only
+   `git branch -d` and the `-D` escalation below; the `origin/<default>`
+   ancestry check still verifies its release condition.
 
    **`git branch -d` is HEAD-relative.** It tests merge-into-**HEAD**, not
    into the default branch, so in a repo parked on a feature branch it reports
@@ -174,6 +232,8 @@ axis that matters: did anyone agree to it, and who has to move next.
    directions. Recommending *keep* is a first-class outcome — unpushed
    commits ahead of a broken remote, a dirty tree mid-experiment, or a
    worktree another session owns are loose ends to *report*, not to remove.
+   The one exception is a brot orphan, offered only with explicit adoption
+   (step 2).
 
    **Never fence real sweep output.** The skeleton below is shown inside a
    code fence so its raw structure stays legible for documentation; live
@@ -234,8 +294,17 @@ axis that matters: did anyone agree to it, and who has to move next.
    just at survey time — a PR can be reverted and a worktree can be re-created
    between the two. Execute git artifacts in dependency order (worktree →
    local branch → remote branch) regardless of the order the user selected
-   them in; selection is consent, not a sequence. Close out with **every ID
-   accounted for** — cleaned, kept, skipped, or handed off:
+   them in; selection is consent, not a sequence. For a brot-tracked item,
+   the user's yes is the explicit approval that `--on-behalf-of user`
+   records. Immediately before running it, after any worktree or adopt step
+   it waits on, re-run its dry run; a plan that differs from the one shown
+   is a changed target and goes back to the user. Verify it by re-running
+   `brot status --repo <repo> -o json` (the item's `status` is no longer
+   `active`) as well as the probe that found it. A refusal at that re-run is
+   that item's result, reported with the remedy brot names; never answer a
+   refusal with a force or override flag (`--force`, `--override`,
+   `--force-agent`, `--mode hard`) or with a raw Git delete. Close out with
+   **every ID accounted for** — cleaned, kept, skipped, or handed off:
 
    | ID | Finding | Decision | Result |
    |----|---------|----------|--------|
@@ -286,12 +355,14 @@ close-verdict.md
 | "`git status` came back clean, so the repo is current" | It reports the *current* branch. A repo sitting on a feature branch says nothing about `main` — ask the default branch directly. |
 | "It's behind, so `--ff-only` will fix it" | Only when `ahead=0`. Test divergence before naming the remedy; on a diverged branch `--ff-only` refuses and `reset --hard` destroys commits. |
 | "I merged it, so my local default branch is current" | A merge lands on the remote. The local branch is a separate fact, and it is the one that bites next session. |
-| "This worktree looks stale, remove it" | It belongs to session X — parallel work. Report it as 🔒 Keep, never offer it for cleanup. |
+| "This worktree looks stale, remove it" | It belongs to session X — parallel work. Report it as 🔒 Keep, never offer it for cleanup — unless brot shows it orphaned, and then only with explicit adoption (step 2). |
 | "It's just a temp file, deleting it is free" | A patch or scratch file backing an unmerged PR may be the only copy of that work. Free only once the PR is verified merged. |
 | "The PR is merged, so the branch and its files are disposable" | *Verified* merged — read back via `gh api` per the merge-verification probe above, never assumed. A merge you believe in but never confirmed is the failure this gate exists to catch. |
 | "`git branch -d` refused, so it has unmerged commits" | `-d` tests merge-into-HEAD. On a repo parked on a feature branch it refuses for fully-merged branches. Ask `git merge-base --is-ancestor <branch> origin/<default>` instead — after `git fetch`. |
 | "I'll check ancestry against the local default branch" | The local default is the thing this skill says can be stale. A branch merged upstream is not its ancestor until you pull, so the check false-negatives and strands the branch. Always `origin/<default>`. |
 | "I'll delete the branch, then remove the worktree" | Wrong order — the worktree makes the deletion refuse. Worktree → local → remote, every time. |
+| "brot tracks it, but `git branch -d` is quicker" | A raw delete skips brot's checks and backup ref and leaves its registry stale. A tracked artifact clears through `brot object clean <obj>`. |
+| "brot refused, so I'll do it with Git" | The refusal is the finding. Report it with the remedy brot names; a raw delete or `--force` overrides the check you were meant to respect. |
 | "The user wants cleanup, skip per-item confirmation" | Per-item is the contract; only an explicit "clean all recommended" batches. |
 | "I cleaned it, moving on" | Verify each action landed. A silent no-op is a finding, not a success. |
 | "This needs the full recap treatment" | Orientation is session-recap's job. This skill reports only what's actionable. |
@@ -314,3 +385,6 @@ close-verdict.md
   duplicating its eleven checks.
 - `session-sweep` — fleet-wide audit across all open Rex sessions and windows
   into numbered close, cleanup, and merge buckets.
+- `brot` — the cleanup path for every artifact brot tracks;
+  `brot skill view cleanup -o table` covers policy, refusals, adoption, and
+  restore.

@@ -2887,3 +2887,29 @@ opportunistically via schema-gated plain-text typed IDs.
 - [x] [P82-T03] Add per-skill docs (`docs/skills/feature-*.md`), refresh `docs/skills/project-*.md`, update `README.md`, and regenerate platform manifests (`just gen`).
 - [x] [P82-TS01] Add `tests/test_feature_harness.py` covering minimal contracts, per-feature `Not applicable`/`N/A` and repo-level `unused_fields` opt-outs, orthogonal lifecycle states, splits/merges/cycles, partial story retirement, decoupled project completion, schema gating, branch ID collisions, template destination hygiene, and `session-map` non-regression.
 - [x] [P82-TS02] Repository checks (`just ci-local`, `just check-names`, `agy plugin validate`), deep cross-harness load verification across Claude Code, Codex, Muse, Antigravity, and `borg1`, and headless Codex E2E smoke test.
+
+
+## [x] Project P83: Hand brot-tracked cleanup to brot in pr-merge-flow and session-loose-ends (repo-hygiene 0.18.1 → 0.19.0, session 0.25.0 → 0.26.0)
+
+**Goal**: When `brot` is installed, worktrees, branches, and PRs that brot
+tracks are cleaned through `brot object clean` (and merged PR objects through
+`brot reconcile --open-only`), never through raw `git worktree remove`,
+`git branch -d`, `git push origin --delete`, or `gh pr close`. Without brot,
+and for untracked items, behavior is unchanged. Source: the brot Level 2
+retrospective audit (`smorinlabs/bitrot-sanitation-skill`
+`evals/level2/retrospective-audit-report.md`), root causes 1 (`pr-merge-flow`
+§9 raw-delete takeover, 80 misses, 42.6%) and 5 (`session-loose-ends`
+routing, 1 miss), recommendation 2.
+
+**Out of Scope**
+- Any skill description (the brot skill's description is changed separately).
+- brot itself and its `[guard]` config.
+- Releasing.
+
+### Tests & Tasks
+
+- [x] [P83-TS01] Add eight acceptance traces to `pr-merge-flow/references/validation-scenarios.md`: tracked worktree plus dependent branch, brot absent or item untracked, tracked local branch with untracked remote branch, orphan versus live owner, unknown tracking (failed status or same-name worktree at a different resolved path), refusal or changed plan at the pre-execution re-run, still-active PR or deleted-branch object via reconcile, and an already quarantined or cleaned item.
+- [x] [P83-T01] `pr-merge-flow` §9: read-only `brot status --repo <repo> -o json` lookup with same-kind locator matching (realpath for paths, ref name for branches, local and remote never crossed), one route per item (untracked, already clean, reconcile, tracked, tracking unknown → blocked), a `K401`/`orphaned` ownership table, adoption only on a per-ID selection, `brot reconcile --open-only` (adopt-first for orphans, empty change set reported as a no-op) and `brot sweep` treated as broad commands, a pre-execution dry-run re-run, a no-force refusal rule, a Red Flags row, and a See also entry. Step 7's `delete-branch` preference is unchanged (brot's `G202` guard is opt-in by default); its leftover branch object is reconciled in §9.
+- [x] [P83-T02] `session-loose-ends`: brot-tracking probe nested under step 1's working state, brot routing in step 2 with the same ownership table, a reconcile release condition, the `-d`/`-D` guidance scoped to untracked branches while the `origin/<default>` ancestry check still applies, the brot-orphan exception to the keep-other-sessions rule, brot execution and verification in step 5, two Red Flags rows, and a See also entry.
+- [x] [P83-T03] Refresh `docs/skills/pr-merge-flow.md` and `docs/skills/session-loose-ends.md`, bump both plugins, and regenerate manifests (`just gen`).
+- [x] [P83-TS02] Repository checks (`just all`: 1950 passed, 4 skipped; `just static-checks`), cross-tool static load verification on Claude Code and Codex for both skills, and a `skill-quality` gate pointed at the worktree paths with an independent `skill-reviewer` pass. Its findings were applied except the step 7 `delete-branch` change, left for the owner's decision.
