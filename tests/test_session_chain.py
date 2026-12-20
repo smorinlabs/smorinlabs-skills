@@ -3613,17 +3613,25 @@ sys.exit(1)
     reacq = claims.inspect()
     assert reacq is not None and reacq["attempt_id"] == att_rc and reacq["owner_chain_dir"] == os.path.realpath(cdir_rc)
 
-    # Race rollback: claim absent at pre-check, then acquire raises repo_claimed after tx commit -> rolls back cleanly!
+    # Claim contention: worker commands MUST NOT run while claim acquisition is in progress or contested!
     assert run_cli(["block", "--dir", str(cdir_rc), "--link", "R01", "--attempt", att_rc, "--code", "review_round_cap_exceeded", "--reason", "cap"], env=env)[0] == 0
     claims.claim_path.unlink()
+    rev_before_contention = json.loads((cdir_rc / "chain.json").read_text())["revision"]
     orig_acquire = chain_ctl.RepoClaimStore.acquire
+    worker_during_contention: list[tuple[int, Any]] = []
 
-    def _fail_acquire(self: Any, **kw: Any) -> Any:
+    def _contend_acquire(self: Any, **kw: Any) -> Any:
+        # Simulate live worker attempting `chain-ctl check` while unblock is acquiring/contending for the repo claim!
+        c_chk, o_chk, _ = run_cli(
+            ["check", "--dir", str(cdir_rc), "--link", "R01", "--attempt", att_rc, "--name", "during_contention", "--", "true"],
+            env=env,
+        )
+        worker_during_contention.append((c_chk, o_chk))
         raise chain_ctl.ChainError("concurrent claimant won", code="repo_claimed", exit_code=2)
 
     old_env = dict(os.environ)
     os.environ.update(env)
-    chain_ctl.RepoClaimStore.acquire = _fail_acquire  # type: ignore[method-assign]
+    chain_ctl.RepoClaimStore.acquire = _contend_acquire  # type: ignore[method-assign]
     try:
         ns_ub = chain_ctl.build_parser().parse_args(
             ["unblock", "--dir", str(cdir_rc), "--link", "R01", "--attempt", att_rc, "--operator", "--grant-review-rounds", "1", "--reason", "race test"]
@@ -3636,14 +3644,43 @@ sys.exit(1)
         os.environ.clear()
         os.environ.update(old_env)
 
+    # Worker command during claim contention MUST have been refused (link never became running without claim)!
+    assert len(worker_during_contention) == 1
+    assert worker_during_contention[0][0] == 2
+    assert worker_during_contention[0][1]["error"]["code"] == "illegal_transition"
     st_rb = json.loads((cdir_rc / "chain.json").read_text())
     lk_rb = st_rb["links"][0]
+    assert st_rb["revision"] == rev_before_contention
     assert lk_rb["status"] == "blocked"
     assert lk_rb["blocker_code"] == "review_round_cap_exceeded" and lk_rb["blocker_reason"] == "cap"
     assert lk_rb.get("review_extra_rounds_granted", 0) == 0
     assert not (lk_rb.get("review_budget_grants") or [])
-    evs_rb = [json.loads(ln) for ln in (cdir_rc / "events.jsonl").read_text().splitlines() if ln.strip()]
-    assert evs_rb[-1]["verb"] == "unblock_rolled_back"
+    assert not (lk_rb["attempts"][0].get("checks") or [])
+
+    # If a freshly restored claim fails inside store.transaction() (e.g. worker exited mid-unblock), the fresh claim is released!
+    orig_acquire2 = chain_ctl.RepoClaimStore.acquire
+
+    def _acquire_then_worker_exits(self: Any, **kw: Any) -> Any:
+        res = orig_acquire2(self, **kw)
+        (cdir_rc / "runs" / "R01" / att_rc / "exited").write_text("0\n")
+        return res
+
+    old_env2 = dict(os.environ)
+    os.environ.update(env)
+    chain_ctl.RepoClaimStore.acquire = _acquire_then_worker_exits  # type: ignore[method-assign]
+    try:
+        ns_ub2 = chain_ctl.build_parser().parse_args(
+            ["unblock", "--dir", str(cdir_rc), "--link", "R01", "--attempt", att_rc, "--operator", "--reason", "tx fails after acquire"]
+        )
+        with pytest.raises(chain_ctl.ChainError) as exc_ex:
+            chain_ctl.cmd_unblock(ns_ub2)
+        assert exc_ex.value.code == "pane_not_alive"
+    finally:
+        chain_ctl.RepoClaimStore.acquire = orig_acquire2  # type: ignore[method-assign]
+        os.environ.clear()
+        os.environ.update(old_env2)
+        (cdir_rc / "runs" / "R01" / att_rc / "exited").unlink(missing_ok=True)
+    assert claims.inspect() is None
 
 
 def test_unblock4_review_budget_override_infra_reset_and_early_stop_window(tmp_path: Path):
