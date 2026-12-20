@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "repo-hygiene",
   "displayName": "Repo Hygiene",
-  "version": "0.18.1",
+  "version": "0.19.0",
   "description": "Repo & release-readiness checks \u2014 CI fix and audit (measured, targeted, escalating), version drift, README sync, manual test guides, a PR merge flow that resolves every review thread before merging, and a Dependabot sweep that clears open dependency PRs across configured orgs.",
   "author": {
     "name": "Steve Morin"

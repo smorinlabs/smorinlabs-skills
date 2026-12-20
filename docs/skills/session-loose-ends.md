@@ -13,6 +13,14 @@ safe), 🟡 Not yet — gated on <what> (with what gates it), or 🔒 Keep (with
 via the `question-walkthrough` engine, executed, and verified ("no change" is
 a failure to investigate, never success).
 
+When `brot` is installed, worktrees, branches, and PRs that brot tracks are
+cleared through `brot object clean <obj>` inside the same per-item consent,
+never through a raw Git delete. An orphaned object is adopted only when the
+user approves that row, and an object another live session owns is kept.
+Untracked artifacts, and machines without brot, keep the Git commands. A
+brot refusal is overridden only when the user asks for that item, and
+gitignored files a clean would delete are listed under a warning.
+
 Findings are *gathered* by evidence source but *reported* by what's owed, in
 four ID'd sections split by whether the skill can act: 🧹 cleanup pending and
 📌 committed-but-not-done feed the per-item walkthrough, while ❓ decisions
