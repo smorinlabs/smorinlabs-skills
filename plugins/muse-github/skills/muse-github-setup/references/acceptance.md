@@ -130,7 +130,7 @@ result counts in job logs. These counts establish whether a tool returned a
 result or reported an error; they do not prove the result was correct. Compare
 web results with the requested public source. Raw prompts, tool arguments,
 result contents, and execution transcripts are not published by this diagnostic.
-Reviews and follow-ups allow at most 24 model turns within a 10-minute job.
+Reviews and follow-ups allow at most 48 model turns within a 10-minute job.
 The trusted prompt reserves a final comment update and prohibits placeholder
 comments for tool discovery. Turn limits and these instructions reduce failure
 risk; only live publication evidence establishes successful completion.

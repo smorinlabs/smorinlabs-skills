@@ -90,7 +90,7 @@ jobs:
             --permission-mode default
             --allowedTools "Read,Glob,Grep,WebFetch,WebSearch,ToolSearch,ListMcpResourcesTool,ReadMcpResourceTool,LSP,WaitForMcpServers,CronList,ListAgents,TaskGet,TaskList,Edit,Write"
             --disallowedTools "Bash,PowerShell,Agent,Task,Skill,mcp__github_file_ops__commit_files,mcp__github_file_ops__delete_files"
-            --max-turns 16
+            --max-turns 32
       - name: Validate fix outcome and publish a separate PR
         if: always() && steps.prepare.outcome == 'success'
         run: python3 "$MUSE_CI_HELPER" finish fix
