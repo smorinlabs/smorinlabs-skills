@@ -247,59 +247,64 @@ def _extract_requested_subject_raw(
     search_start = max(0, end - 50)
 
     # 1. Antigravity / generic "Requesting permission for:" block above the active menu.
+    # Only applies to permission prompts (never borrow a prior command for a later question/trust menu).
     # Do not stop on arbitrary numbered lines (e.g. heredoc content inside a shell command);
     # only stop when crossing a completed turn bullet or a second (earlier) prompt cue.
-    seen_cue = False
-    for i in range(end - 1, search_start - 1, -1):
-        ln = lines[i]
-        if ACTIVITY_BULLET_RE.match(ln):
-            break
-        if PROMPT_CUE_STOP_RE.match(ln):
-            if seen_cue:
+    if kind in ("permission_cmd", "permission_tool"):
+        seen_cue = False
+        for i in range(end - 1, search_start - 1, -1):
+            ln = lines[i]
+            if ACTIVITY_BULLET_RE.match(ln):
                 break
-            seen_cue = True
-            continue
-        if "Requesting permission for:" in ln:
-            after = ln.split("Requesting permission for:", 1)[1].strip()
-            collected: list[str] = [after] if after else []
-            for nxt in lines[i + 1 : end]:
-                if any(
-                    stop in nxt
-                    for stop in (
-                        "Run this command?",
-                        "Grant requested permission?",
-                        "Allow this",
-                        "Do you want to",
-                    )
-                ) or (menu_start_idx is None and MENU_OPTION_RE.match(nxt)):
+            if PROMPT_CUE_STOP_RE.match(ln):
+                if seen_cue:
                     break
-                collected.append(nxt.strip())
-            subj = " ".join(p for p in collected if p).strip()
-            if subj:
-                return subj
+                seen_cue = True
+                continue
+            if "Requesting permission for:" in ln:
+                after = ln.split("Requesting permission for:", 1)[1].strip()
+                collected: list[str] = [after] if after else []
+                for nxt in lines[i + 1 : end]:
+                    if any(
+                        stop in nxt
+                        for stop in (
+                            "Run this command?",
+                            "Grant requested permission?",
+                            "Allow this",
+                            "Do you want to",
+                        )
+                    ) or (menu_start_idx is None and MENU_OPTION_RE.match(nxt)):
+                        break
+                    collected.append(nxt.strip())
+                subj = " ".join(p for p in collected if p).strip()
+                if subj:
+                    return subj
 
     # 2. Tool name inside joined option text (e.g. "grant permission for 'tool:update_steps' in this conversation")
-    if options:
-        for opt in options:
-            opt_raw = str(opt.get("_raw_text") or opt.get("text") or "")
-            if "commands that start with" in opt_raw.lower():
+    if kind == "permission_tool":
+        if options:
+            for opt in options:
+                opt_raw = str(opt.get("_raw_text") or opt.get("text") or "")
+                if "commands that start with" in opt_raw.lower():
+                    continue
+                m_tool = re.search(r"for\s+'([^']+)'\s+in\s+this\s+conversation", opt_raw, re.I)
+                if m_tool:
+                    return m_tool.group(1).strip()
+
+        for ln in reversed(lines[search_start:]):
+            if "commands that start with" in ln.lower():
                 continue
-            m_tool = re.search(r"for\s+'([^']+)'\s+in\s+this\s+conversation", opt_raw, re.I)
+            m_tool = re.search(r"for\s+'([^']+)'\s+in\s+this\s+conversation", ln, re.I)
             if m_tool:
                 return m_tool.group(1).strip()
-
-    for ln in reversed(lines[search_start:]):
-        if "commands that start with" in ln.lower():
-            continue
-        m_tool = re.search(r"for\s+'([^']+)'\s+in\s+this\s+conversation", ln, re.I)
-        if m_tool:
-            return m_tool.group(1).strip()
 
     # 3. Claude / Codex / generic prompt lines immediately above the active menu's Option 1
     if menu_start_idx is not None and menu_start_idx > 0:
         ctx: list[str] = []
         for ln in reversed(lines[max(0, menu_start_idx - 8) : menu_start_idx]):
-            if ACTIVITY_BULLET_RE.match(ln):
+            if ACTIVITY_BULLET_RE.match(ln) or (
+                kind not in ("permission_cmd", "permission_tool") and MENU_OPTION_RE.match(ln)
+            ):
                 break
             if ln.strip():
                 ctx.append(ln.strip())
@@ -391,15 +396,11 @@ def classify_capture(
     if menu_is_active:
         start_idx = menu_meta.get("start_idx", max(0, len(lines) - 14))
         cue_start = start_idx
-        cue_seen = False
         for i in range(start_idx - 1, max(-1, start_idx - 13), -1):
             ln = lines[i]
-            if ACTIVITY_BULLET_RE.match(ln):
+            # Fail-closed: never cross an earlier menu or completed-turn bullet to borrow a cue.
+            if MENU_OPTION_RE.match(ln) or ACTIVITY_BULLET_RE.match(ln):
                 break
-            if PROMPT_CUE_STOP_RE.match(ln):
-                if cue_seen:
-                    break
-                cue_seen = True
             cue_start = i
         cue_text = "\n".join(lines[cue_start:])
         # Distinguish command permission, tool permission, trust dialog, and question menus.

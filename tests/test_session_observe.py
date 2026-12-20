@@ -1322,6 +1322,26 @@ Grant requested permission?
     assert cl3["state"] == "blocked_permission_tool"
     assert cl3["subject"] == "tool:manage_task"
 
+    # Earlier permission menu above a new Yes/No question (even with only plain text between them)
+    # must NOT supply its permission cue or subject to authorize the new question.
+    earlier_menu_then_question = """\
+Requesting permission for:
+   echo hello
+Run this command?
+> 1. Yes, run command
+  2. No, cancel
+Done running echo.
+Should we delete the customer billing records?
+> 1. Yes, delete them
+  2. No, keep them
+"""
+    cl4 = classify_capture(earlier_menu_then_question)
+    assert cl4["state"] == "blocked_question_open"
+    assert cl4["prompt_kind"] == "question_open"
+    assert "echo hello" not in cl4["subject"]
+    assert "Should we delete the customer billing records?" in cl4["subject"]
+    assert evaluate_approval_policy(cl4)["decision"] == "HOLD"
+
 
 def test_wrapped_recommended_tag_and_stale_scrollback_list_rejection() -> None:
     wrapped_rec = """\
