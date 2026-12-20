@@ -10,7 +10,7 @@ from typing import Any
 
 from . import __version__
 from .collect import build_clusters, collect_fleet
-from .fresh import backup_dirty, check_fresh, render_tables_markdown, write_private_file
+from .fresh import backup_dirty, check_fresh, ensure_private_dir, render_tables_markdown, write_private_file
 from .verify import verify_verdicts
 
 MAX_INDEX_RANGE_SPAN = 10000
@@ -101,11 +101,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _ensure_private_dir(path: Path) -> None:
-    path.mkdir(parents=True, exist_ok=True)
-    try:
-        os.chmod(path, 0o700)
-    except OSError:
-        pass
+    ensure_private_dir(path)
 
 
 def main(argv: list[str] | None = None) -> int:

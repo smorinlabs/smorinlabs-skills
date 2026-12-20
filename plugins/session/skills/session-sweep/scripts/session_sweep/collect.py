@@ -750,9 +750,9 @@ query($owner:String!, $repo:String!) {
         isCrossRepository
         headRepository { nameWithOwner }
         mergeable mergeStateStatus reviewDecision updatedAt mergedAt closedAt
-        files(first:50) { pageInfo { hasNextPage } nodes { path } }
+        files(first:50) { pageInfo { hasNextPage endCursor } nodes { path } }
         reviewThreads(first:50) {
-          pageInfo { hasNextPage }
+          pageInfo { hasNextPage endCursor }
           nodes { isResolved isOutdated path line }
         }
         commits(last:1) {
@@ -761,7 +761,7 @@ query($owner:String!, $repo:String!) {
               statusCheckRollup {
                 state
                 contexts(first:40) {
-                  pageInfo { hasNextPage }
+                  pageInfo { hasNextPage endCursor }
                   nodes {
                     __typename
                     ... on CheckRun { name status conclusion }
@@ -786,9 +786,9 @@ query($owner:String!, $repo:String!, $num:Int!) {
       isCrossRepository
       headRepository { nameWithOwner }
       mergeable mergeStateStatus reviewDecision updatedAt mergedAt closedAt
-      files(first:50) { pageInfo { hasNextPage } nodes { path } }
+      files(first:50) { pageInfo { hasNextPage endCursor } nodes { path } }
       reviewThreads(first:50) {
-        pageInfo { hasNextPage }
+        pageInfo { hasNextPage endCursor }
         nodes { isResolved isOutdated path line }
       }
       commits(last:1) {
@@ -797,7 +797,7 @@ query($owner:String!, $repo:String!, $num:Int!) {
             statusCheckRollup {
               state
               contexts(first:40) {
-                pageInfo { hasNextPage }
+                pageInfo { hasNextPage endCursor }
                 nodes {
                   __typename
                   ... on CheckRun { name status conclusion }
@@ -814,7 +814,172 @@ query($owner:String!, $repo:String!, $num:Int!) {
 """
 
 
-def _summarize_gh_pr_node(node: dict[str, Any], repo_slug: str) -> dict[str, Any]:
+GH_PR_THREADS_PAGE_QUERY = """
+query($owner:String!, $repo:String!, $num:Int!, $cursor:String!) {
+  repository(owner:$owner, name:$repo) {
+    pullRequest(number:$num) {
+      reviewThreads(first:100, after:$cursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes { isResolved isOutdated path line }
+      }
+    }
+  }
+}
+"""
+
+GH_PR_FILES_PAGE_QUERY = """
+query($owner:String!, $repo:String!, $num:Int!, $cursor:String!) {
+  repository(owner:$owner, name:$repo) {
+    pullRequest(number:$num) {
+      files(first:100, after:$cursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes { path }
+      }
+    }
+  }
+}
+"""
+
+GH_PR_CHECKS_PAGE_QUERY = """
+query($owner:String!, $repo:String!, $num:Int!, $cursor:String!) {
+  repository(owner:$owner, name:$repo) {
+    pullRequest(number:$num) {
+      commits(last:1) {
+        nodes {
+          commit {
+            statusCheckRollup {
+              contexts(first:100, after:$cursor) {
+                pageInfo { hasNextPage endCursor }
+                nodes {
+                  __typename
+                  ... on CheckRun { name status conclusion }
+                  ... on StatusContext { context state }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+
+
+def paginate_pr_node(
+    node: dict[str, Any],
+    repo_slug: str,
+    *,
+    include_files: bool = True,
+    timeout: int = 20,
+    runner: Any = None,
+) -> dict[str, Any]:
+    """Fetch remaining pages for open PRs so >50 files/threads or >40 checks never permanently fail."""
+    if node.get("state") != "OPEN":
+        return node
+    owner, _, repo = repo_slug.partition("/")
+    num = node.get("number")
+    if not owner or not repo or not isinstance(num, int):
+        return node
+    run_fn = runner or run_cmd
+
+    # 1. Review threads pagination
+    rt_obj = node.get("reviewThreads")
+    if isinstance(rt_obj, dict):
+        pi = rt_obj.get("pageInfo") or {}
+        pages = 0
+        while pi.get("hasNextPage") and pi.get("endCursor") and pages < 20:
+            pages += 1
+            rc, out, _ = run_fn(
+                [
+                    "gh", "api", "graphql",
+                    "-f", f"query={GH_PR_THREADS_PAGE_QUERY}",
+                    "-F", f"owner={owner}", "-F", f"repo={repo}", "-F", f"num={num}",
+                    "-F", f"cursor={pi['endCursor']}",
+                ],
+                timeout=timeout,
+            )
+            if rc != 0 or not out.strip():
+                break
+            try:
+                nxt = (((json.loads(out).get("data") or {}).get("repository") or {}).get("pullRequest") or {}).get("reviewThreads")
+            except ValueError:
+                break
+            if not isinstance(nxt, dict):
+                break
+            rt_obj["nodes"] = list(rt_obj.get("nodes") or []) + list(nxt.get("nodes") or [])
+            pi = nxt.get("pageInfo") or {}
+            rt_obj["pageInfo"] = pi
+
+    # 2. Files pagination (only when requested, e.g. collect migration detection)
+    files_obj = node.get("files")
+    if include_files and isinstance(files_obj, dict):
+        pi = files_obj.get("pageInfo") or {}
+        pages = 0
+        while pi.get("hasNextPage") and pi.get("endCursor") and pages < 20:
+            pages += 1
+            rc, out, _ = run_fn(
+                [
+                    "gh", "api", "graphql",
+                    "-f", f"query={GH_PR_FILES_PAGE_QUERY}",
+                    "-F", f"owner={owner}", "-F", f"repo={repo}", "-F", f"num={num}",
+                    "-F", f"cursor={pi['endCursor']}",
+                ],
+                timeout=timeout,
+            )
+            if rc != 0 or not out.strip():
+                break
+            try:
+                nxt = (((json.loads(out).get("data") or {}).get("repository") or {}).get("pullRequest") or {}).get("files")
+            except ValueError:
+                break
+            if not isinstance(nxt, dict):
+                break
+            files_obj["nodes"] = list(files_obj.get("nodes") or []) + list(nxt.get("nodes") or [])
+            pi = nxt.get("pageInfo") or {}
+            files_obj["pageInfo"] = pi
+
+    # 3. Status check contexts pagination
+    rollup_nodes = (node.get("commits") or {}).get("nodes") or []
+    rollup = ((rollup_nodes[-1].get("commit") or {}).get("statusCheckRollup") or {}) if rollup_nodes else {}
+    ctx_obj = rollup.get("contexts")
+    if isinstance(ctx_obj, dict):
+        pi = ctx_obj.get("pageInfo") or {}
+        pages = 0
+        while pi.get("hasNextPage") and pi.get("endCursor") and pages < 10:
+            pages += 1
+            rc, out, _ = run_fn(
+                [
+                    "gh", "api", "graphql",
+                    "-f", f"query={GH_PR_CHECKS_PAGE_QUERY}",
+                    "-F", f"owner={owner}", "-F", f"repo={repo}", "-F", f"num={num}",
+                    "-F", f"cursor={pi['endCursor']}",
+                ],
+                timeout=timeout,
+            )
+            if rc != 0 or not out.strip():
+                break
+            try:
+                pr_d = (((json.loads(out).get("data") or {}).get("repository") or {}).get("pullRequest") or {})
+                cnodes = (pr_d.get("commits") or {}).get("nodes") or []
+                nxt = (((cnodes[-1].get("commit") or {}).get("statusCheckRollup") or {}).get("contexts")) if cnodes else None
+            except ValueError:
+                break
+            if not isinstance(nxt, dict):
+                break
+            ctx_obj["nodes"] = list(ctx_obj.get("nodes") or []) + list(nxt.get("nodes") or [])
+            pi = nxt.get("pageInfo") or {}
+            ctx_obj["pageInfo"] = pi
+
+    return node
+
+
+def _summarize_gh_pr_node(
+    node: dict[str, Any],
+    repo_slug: str,
+    *,
+    check_files_completeness: bool = True,
+) -> dict[str, Any]:
     rt_obj = node.get("reviewThreads") or {}
     threads = rt_obj.get("nodes") or []
     unresolved = [t for t in threads if not t.get("isResolved")]
@@ -844,12 +1009,13 @@ def _summarize_gh_pr_node(node: dict[str, Any], repo_slug: str) -> dict[str, Any
             pending_checks.append(name)
 
     incomplete_reasons: list[str] = []
-    if (rt_obj.get("pageInfo") or {}).get("hasNextPage"):
-        incomplete_reasons.append("reviewThreads truncated (>50)")
-    if (files_obj.get("pageInfo") or {}).get("hasNextPage"):
-        incomplete_reasons.append("files truncated (>50)")
-    if (ctx_obj.get("pageInfo") or {}).get("hasNextPage"):
-        incomplete_reasons.append("status checks truncated (>40)")
+    if node.get("state") == "OPEN":
+        if (rt_obj.get("pageInfo") or {}).get("hasNextPage"):
+            incomplete_reasons.append("reviewThreads truncated (>50)")
+        if check_files_completeness and (files_obj.get("pageInfo") or {}).get("hasNextPage"):
+            incomplete_reasons.append("files truncated (>50)")
+        if (ctx_obj.get("pageInfo") or {}).get("hasNextPage"):
+            incomplete_reasons.append("status checks truncated (>40)")
 
     head_repo = ((node.get("headRepository") or {}).get("nameWithOwner")) or ""
     is_cross_repo = bool(node.get("isCrossRepository")) or (bool(head_repo) and head_repo.lower() != repo_slug.lower())
@@ -916,7 +1082,13 @@ def collect_github_prs(
             pr_conn = ((data.get("data") or {}).get("repository") or {}).get("pullRequests") or {}
             nodes = pr_conn.get("nodes") or []
             has_more = bool((pr_conn.get("pageInfo") or {}).get("hasNextPage"))
-            return slug, [_summarize_gh_pr_node(n, slug) for n in nodes if isinstance(n, dict)], has_more, ""
+            summarized: list[dict[str, Any]] = []
+            for n in nodes:
+                if not isinstance(n, dict):
+                    continue
+                n = paginate_pr_node(n, slug, include_files=True, timeout=timeout)
+                summarized.append(_summarize_gh_pr_node(n, slug))
+            return slug, summarized, has_more, ""
         except ValueError as exc:
             return slug, None, False, str(exc)
 
@@ -957,7 +1129,10 @@ def collect_github_prs(
             return None
         try:
             node = ((json.loads(out).get("data") or {}).get("repository") or {}).get("pullRequest")
-            return _summarize_gh_pr_node(node, slug) if isinstance(node, dict) else None
+            if not isinstance(node, dict):
+                return None
+            node = paginate_pr_node(node, slug, include_files=True, timeout=timeout)
+            return _summarize_gh_pr_node(node, slug)
         except ValueError:
             return None
 

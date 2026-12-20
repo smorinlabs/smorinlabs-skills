@@ -11,18 +11,31 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .collect import GH_SINGLE_PR_QUERY, _summarize_gh_pr_node, inspect_git_dir, run_cmd, run_cmd_bytes
+from .collect import GH_SINGLE_PR_QUERY, _summarize_gh_pr_node, inspect_git_dir, paginate_pr_node, run_cmd, run_cmd_bytes
 
 EMPTY_TREE_OID = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 
+def ensure_private_dir(path: Path) -> None:
+    """Create missing directory tree with mode 0700 without modifying existing directories."""
+    if path.exists():
+        return
+    missing: list[Path] = []
+    cur = path
+    while not cur.exists() and cur != cur.parent:
+        missing.append(cur)
+        cur = cur.parent
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for created in missing:
+        try:
+            os.chmod(created, 0o700)
+        except OSError:
+            pass
+
+
 def write_private_file(path: Path, data: bytes | str) -> None:
-    """Create or replace file with mode 0600 (CWE-732 protection)."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        os.chmod(path.parent, 0o700)
-    except OSError:
-        pass
+    """Create or replace file with mode 0600 without chmodding pre-existing parent directories."""
+    ensure_private_dir(path.parent)
     raw = data.encode("utf-8") if isinstance(data, str) else data
     tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
     fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -35,11 +48,7 @@ def write_private_file(path: Path, data: bytes | str) -> None:
 
 def _create_unique_private_file(out_dir: Path, stem: str, suffix: str) -> Path:
     """Atomically reserve a unique 0600 filename (never overwrites prior backups)."""
-    out_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        os.chmod(out_dir, 0o700)
-    except OSError:
-        pass
+    ensure_private_dir(out_dir)
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
     for _ in range(16):
         tok = secrets.token_hex(3)
@@ -234,36 +243,40 @@ def check_fresh(
                     if not isinstance(node, dict):
                         changes.append(f"PR {ref} not found in GraphQL response")
                         continue
-                    live_pr = _summarize_gh_pr_node(node, slug)
-                    if live_pr.get("incomplete_evidence"):
-                        changes.append(
-                            f"PR {ref} recheck evidence incomplete ({', '.join(live_pr.get('incomplete_reasons') or [])})"
-                        )
+                    node = paginate_pr_node(node, slug, include_files=False, timeout=timeout, runner=run_cmd)
+                    live_pr = _summarize_gh_pr_node(node, slug, check_files_completeness=False)
                     if live_pr.get("state") != pfp.get("state"):
                         changes.append(f"PR {ref} state changed ({pfp.get('state')} -> {live_pr.get('state')})")
-                    if pfp.get("isDraft") is not None and live_pr.get("isDraft") != pfp.get("isDraft"):
-                        changes.append(f"PR {ref} draft state changed ({pfp.get('isDraft')} -> {live_pr.get('isDraft')})")
                     if live_pr.get("headRefOid") != pfp.get("head_oid"):
                         changes.append(
                             f"PR {ref} head moved ({str(pfp.get('head_oid'))[:7]} -> {str(live_pr.get('headRefOid'))[:7]})"
                         )
-                    if pfp.get("mergeable") is not None and live_pr.get("mergeable") != pfp.get("mergeable"):
-                        changes.append(f"PR {ref} mergeable changed ({pfp.get('mergeable')} -> {live_pr.get('mergeable')})")
-                    if pfp.get("mergeStateStatus") is not None and live_pr.get("mergeStateStatus") != pfp.get("mergeStateStatus"):
-                        changes.append(
-                            f"PR {ref} mergeStateStatus changed ({pfp.get('mergeStateStatus')} -> {live_pr.get('mergeStateStatus')})"
-                        )
-                    if (
-                        pfp.get("unresolved_thread_count") is not None
-                        and live_pr.get("unresolved_thread_count") != pfp.get("unresolved_thread_count")
-                    ):
-                        changes.append(
-                            f"PR {ref} unresolved threads changed ({pfp.get('unresolved_thread_count')} -> {live_pr.get('unresolved_thread_count')})"
-                        )
-                    if pfp.get("failing_checks") is not None and sorted(live_pr.get("failing_checks") or []) != sorted(pfp.get("failing_checks") or []):
-                        changes.append(f"PR {ref} failing checks changed")
-                    if pfp.get("pending_checks") is not None and sorted(live_pr.get("pending_checks") or []) != sorted(pfp.get("pending_checks") or []):
-                        changes.append(f"PR {ref} pending checks changed")
+                    # Only check merge-readiness fields & pagination completeness for OPEN PRs;
+                    # unchanged MERGED/CLOSED PRs in Bucket 3 must not block cleanup.
+                    if live_pr.get("state") == "OPEN" or pfp.get("state") == "OPEN":
+                        if live_pr.get("incomplete_evidence"):
+                            changes.append(
+                                f"PR {ref} recheck evidence incomplete ({', '.join(live_pr.get('incomplete_reasons') or [])})"
+                            )
+                        if pfp.get("isDraft") is not None and live_pr.get("isDraft") != pfp.get("isDraft"):
+                            changes.append(f"PR {ref} draft state changed ({pfp.get('isDraft')} -> {live_pr.get('isDraft')})")
+                        if pfp.get("mergeable") is not None and live_pr.get("mergeable") != pfp.get("mergeable"):
+                            changes.append(f"PR {ref} mergeable changed ({pfp.get('mergeable')} -> {live_pr.get('mergeable')})")
+                        if pfp.get("mergeStateStatus") is not None and live_pr.get("mergeStateStatus") != pfp.get("mergeStateStatus"):
+                            changes.append(
+                                f"PR {ref} mergeStateStatus changed ({pfp.get('mergeStateStatus')} -> {live_pr.get('mergeStateStatus')})"
+                            )
+                        if (
+                            pfp.get("unresolved_thread_count") is not None
+                            and live_pr.get("unresolved_thread_count") != pfp.get("unresolved_thread_count")
+                        ):
+                            changes.append(
+                                f"PR {ref} unresolved threads changed ({pfp.get('unresolved_thread_count')} -> {live_pr.get('unresolved_thread_count')})"
+                            )
+                        if pfp.get("failing_checks") is not None and sorted(live_pr.get("failing_checks") or []) != sorted(pfp.get("failing_checks") or []):
+                            changes.append(f"PR {ref} failing checks changed")
+                        if pfp.get("pending_checks") is not None and sorted(live_pr.get("pending_checks") or []) != sorted(pfp.get("pending_checks") or []):
+                            changes.append(f"PR {ref} pending checks changed")
 
         if changes:
             drifted.append(
@@ -296,11 +309,7 @@ def backup_dirty(
 ) -> dict[str, Any]:
     """Guarantee G6: Save full binary patches + untracked archives with unique 0600 files."""
     out_path = Path(out_dir)
-    out_path.mkdir(parents=True, exist_ok=True)
-    try:
-        os.chmod(out_path, 0o700)
-    except OSError:
-        pass
+    ensure_private_dir(out_path)
     backups: list[dict[str, Any]] = []
 
     if worktree:

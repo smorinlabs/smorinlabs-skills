@@ -172,4 +172,4 @@ Accuracy contract: [skills/session-observe/references/accuracy-guarantees.md](sk
 
 | Date | Standard version | Mode | Result |
 |---|---|---|---|
-| 2026-12-19 | 1.4.14 | plan + review | Implemented stdlib Python ≥ 3.11 helper (`collect`, `clusters`, `verify`, `render-tables`, `check-fresh`, `backup-dirty`), 26 isolated offline tests in `tests/test_session_sweep.py` covering CLI contract, hardening invariants, and hard accuracy guarantees `G1`–`G6`, plus live read-only smoke test against local Rex |
+| 2026-12-19 | 1.4.14 | plan + review | Implemented stdlib Python ≥ 3.11 helper (`collect`, `clusters`, `verify`, `render-tables`, `check-fresh`, `backup-dirty`), 28 isolated offline tests in `tests/test_session_sweep.py` covering CLI contract, hardening invariants, and hard accuracy guarantees `G1`–`G6`, plus live read-only smoke test against local Rex |

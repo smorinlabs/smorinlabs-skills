@@ -38,7 +38,7 @@ from session_sweep.collect import (  # noqa: E402
     parse_etime_seconds,
     parse_transcript_summary,
 )
-from session_sweep.fresh import backup_dirty, check_fresh, render_tables_markdown  # noqa: E402
+from session_sweep.fresh import backup_dirty, check_fresh, render_tables_markdown, write_private_file  # noqa: E402
 from session_sweep.verify import verify_verdicts  # noqa: E402
 
 
@@ -1352,5 +1352,149 @@ def test_cli_range_bounds_and_private_verified_output(tmp_path: Path) -> None:
     payload = json.loads(p_huge.stdout)
     assert payload["ok"] is False
     assert payload["error"]["code"] == "USAGE_ERROR"
+
+
+def test_check_fresh_paginates_large_open_pr_and_allows_large_merged_pr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("session_sweep.fresh.shutil.which", lambda n: f"/usr/bin/{n}")
+
+    # Case 1: Large MERGED PR (>50 files, >50 threads) must NOT block Bucket 3 check-fresh
+    verified_merged = {
+        "items": [{"index": 1, "session_label": "s", "window_label": "w"}],
+        "fingerprints": {
+            "1": {
+                "session_id": "session:1",
+                "window_id": "window:1",
+                "block_ids": ["block:1"],
+                "blocks": [
+                    {
+                        "block_id": "block:1",
+                        "program_state": "done",
+                        "program_updated_at": "2026-12-19T00:00:00Z",
+                        "cwd": "",
+                    }
+                ],
+                "prs": [{"ref": "org/r#50", "state": "MERGED", "head_oid": "abc1234"}],
+            }
+        },
+    }
+
+    def fake_merged(argv: list[str], **_kw):
+        if "window" in argv and "ls" in argv:
+            return 0, json.dumps([{"window_id": "window:1"}]), ""
+        if "block" in argv and "ls" in argv:
+            return 0, json.dumps([{"window_id": "window:1", "block_id": "block:1"}]), ""
+        if "program_status" in argv:
+            return 0, json.dumps({"records": [{"state": "done", "updated_at": "2026-12-19T00:00:00Z"}]}), ""
+        if argv[0] == "gh":
+            node = {
+                "number": 50,
+                "state": "MERGED",
+                "isDraft": False,
+                "headRefOid": "abc1234",
+                "files": {"pageInfo": {"hasNextPage": True, "endCursor": "c1"}, "nodes": []},
+                "reviewThreads": {"pageInfo": {"hasNextPage": True, "endCursor": "c2"}, "nodes": []},
+                "commits": {"nodes": []},
+            }
+            return 0, json.dumps({"data": {"repository": {"pullRequest": node}}}), ""
+        return 1, "", "unexpected"
+
+    monkeypatch.setattr("session_sweep.fresh.run_cmd", fake_merged)
+    r_merged = check_fresh(verified_merged, [1])
+    assert r_merged["ok"] is True
+    assert r_merged["safe_to_act"] == [1]
+
+    # Case 2: Large OPEN PR with >50 review threads paginates cleanly via endCursor
+    verified_open = {
+        "items": [{"index": 1, "session_label": "s", "window_label": "w"}],
+        "fingerprints": {
+            "1": {
+                "session_id": "session:1",
+                "window_id": "window:1",
+                "block_ids": ["block:1"],
+                "blocks": [
+                    {
+                        "block_id": "block:1",
+                        "program_state": "done",
+                        "program_updated_at": "2026-12-19T00:00:00Z",
+                        "cwd": "",
+                    }
+                ],
+                "prs": [
+                    {
+                        "ref": "org/r#51",
+                        "state": "OPEN",
+                        "isDraft": False,
+                        "head_oid": "def5678",
+                        "mergeable": "MERGEABLE",
+                        "mergeStateStatus": "CLEAN",
+                        "unresolved_thread_count": 0,
+                        "failing_checks": [],
+                        "pending_checks": [],
+                    }
+                ],
+            }
+        },
+    }
+
+    page2_unresolved = False
+
+    def fake_open_paginated(argv: list[str], **_kw):
+        if "window" in argv and "ls" in argv:
+            return 0, json.dumps([{"window_id": "window:1"}]), ""
+        if "block" in argv and "ls" in argv:
+            return 0, json.dumps([{"window_id": "window:1", "block_id": "block:1"}]), ""
+        if "program_status" in argv:
+            return 0, json.dumps({"records": [{"state": "done", "updated_at": "2026-12-19T00:00:00Z"}]}), ""
+        if argv[0] == "gh" and "cursor=rt_p1" in argv:
+            rt = {
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                "nodes": [{"isResolved": not page2_unresolved}],
+            }
+            return 0, json.dumps({"data": {"repository": {"pullRequest": {"reviewThreads": rt}}}}), ""
+        if argv[0] == "gh":
+            node = {
+                "number": 51,
+                "state": "OPEN",
+                "isDraft": False,
+                "headRefOid": "def5678",
+                "mergeable": "MERGEABLE",
+                "mergeStateStatus": "CLEAN",
+                "files": {"pageInfo": {"hasNextPage": True, "endCursor": "f1"}, "nodes": []},
+                "reviewThreads": {
+                    "pageInfo": {"hasNextPage": True, "endCursor": "rt_p1"},
+                    "nodes": [{"isResolved": True}],
+                },
+                "commits": {"nodes": []},
+            }
+            return 0, json.dumps({"data": {"repository": {"pullRequest": node}}}), ""
+        return 1, "", "unexpected"
+
+    monkeypatch.setattr("session_sweep.fresh.run_cmd", fake_open_paginated)
+    assert check_fresh(verified_open, [1])["ok"] is True
+
+    # New unresolved thread on page 2 is detected via pagination!
+    page2_unresolved = True
+    r_drift = check_fresh(verified_open, [1])
+    assert r_drift["ok"] is False
+    assert any("unresolved threads changed (0 -> 1)" in c for c in r_drift["drifted"][0]["changes"])
+
+
+def test_write_private_file_preserves_existing_parent_dir_mode(tmp_path: Path) -> None:
+    existing_shared = tmp_path / "shared_parent"
+    existing_shared.mkdir(mode=0o755)
+    os.chmod(existing_shared, 0o755)
+    out_existing = existing_shared / "verified.json"
+    write_private_file(out_existing, '{"ok": true}\n')
+    assert stat.S_IMODE(existing_shared.stat().st_mode) == 0o755
+    assert stat.S_IMODE(out_existing.stat().st_mode) == 0o600
+
+    new_nested = tmp_path / "new_private_root" / "sub" / "facts.json"
+    write_private_file(new_nested, '{"ok": true}\n')
+    assert stat.S_IMODE((tmp_path / "new_private_root").stat().st_mode) == 0o700
+    assert stat.S_IMODE((tmp_path / "new_private_root" / "sub").stat().st_mode) == 0o700
+    assert stat.S_IMODE(new_nested.stat().st_mode) == 0o600
+
 
 
