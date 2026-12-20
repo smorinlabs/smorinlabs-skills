@@ -1,6 +1,6 @@
 # Multi-Agent Prompt Patterns (`agy`, `claude`, `codex`, `muse`, `borg1`)
 
-`session-observe` parses active prompt menus from the bottom tail of `rex capture --trim --unwrap` output (ANSI-stripped, box-drawing rules removed). Option 1 must appear inside the bottom 14 non-empty lines so stale numbered lists in older scrollback are never mistaken for live modals.
+`session-observe` parses active prompt menus from the bottom tail of `rex capture --trim --unwrap` output (ANSI-stripped, box-drawing rules removed), joining wrapped continuation lines onto each numbered option before evaluating `O2` safety checks (`Persist to settings.json`, conversation-scoped wording, deny lines, and `(Recommended)` tags). The bottom of the menu must terminate at the active tail (skipping modal footer chrome while rejecting stale numbered lists buried above scrollback prose).
 
 ## Recognized prompt shapes
 

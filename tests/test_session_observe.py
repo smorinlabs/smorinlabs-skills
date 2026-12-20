@@ -1063,3 +1063,320 @@ def test_cr3_cr21_cr23_cr31_t15_cli_and_utility_hardening(tmp_path: Path) -> Non
     assert "--idle-timeout" in p_help.stdout
     assert "--idle-timeout-minutes" in p_help.stdout
 
+
+# ---------------------------------------------------------------------------
+# 8. Narrow-pane wrapped menu & modal chrome regressions
+# ---------------------------------------------------------------------------
+
+
+def test_narrow_pane_wrapped_shell_permission_parses_all_options_and_persist_flag() -> None:
+    narrow_shell = """\
+Command
+──────────────────────────────────────────────────────
+
+Requesting permission for:
+
+/workspace/demo-repo/target/debug/build/demo-cl
+i/fed8e013d3a78e97/out/acceptance-fed8e013d3a78e
+97
+acceptance_full_pipeline_verifies_and_cleans
+& PID=$!; sleep 0.3; sample "$PID" 6 -file
+/tmp/scratch/sample-run.txt
+2>/dev/null || true; wait "$PID"; grep -E
+"^\\s+[0-9]+ "
+/tmp/scratch/sample-run.txt...
+
+Run this command?
+> 1. Yes, run command
+  2. Yes, and always allow in this conversation for
+commands that start with
+'/workspace/demo-repo/target/debug/build/demo-cl
+i/fed8e013d3a78e97/out/acceptance-fed8e013d3a78e
+97...'
+  3. Yes, and always allow for commands that start
+with '/workspace/demo-repo/target/debug/build/de
+mo-cli/fed8e013d3a78e97/out/acceptance-fed8e013d
+3a78e97...' (Persist
+to settings.json)
+  4. No, cancel
+
+  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand comman
+esc to cancel             ⚑ 1 needs you · alt+[ agents
+"""
+    cl = classify_capture(narrow_shell)
+    assert cl["state"] == "blocked_permission_cmd"
+    assert cl["prompt_kind"] == "permission_cmd"
+    assert "acceptance_full_pipeline_verifies_and_cleans" in cl["subject"]
+    assert [o["number"] for o in cl["options"]] == [1, 2, 3, 4]
+    assert cl["options"][0]["selected"] is True
+    assert cl["options"][1]["is_conversation_scoped"] is True
+    assert "commands that start with" in cl["options"][1]["text"]
+    assert cl["options"][2]["is_persist_settings"] is True
+    assert cl["options"][3]["is_deny"] is True
+
+    pol = evaluate_approval_policy(cl, option_mode="hybrid")
+    assert pol["decision"] == "APPROVE"
+    assert pol["target_option"] == 1
+
+
+def test_narrow_pane_wrapped_bookkeeping_tool_selects_opt2_and_guards_opt3_persist() -> None:
+    narrow_tool = """\
+● Explored 2 files (rebrand_cmd.rs, verify_cmd.rs)
+● Checked 1 task (task-116) (ctrl+o to expand)
+Tool
+tool:manage_task
+Grant requested permission?
+> 1. Yes, grant permission
+  2. Yes, and always grant permission for
+'tool:manage_task' in this conversation
+  3. Yes, and always grant permission for
+'tool:manage_task' (Persist to settings.json)
+  4. No, deny permission
+  5. No, and always deny permission for
+'tool:manage_task' in this conversation
+  6. No, and always deny permission for
+'tool:manage_task' (Persist to settings.json)
+  ↑/↓ Navigate · tab Amend
+esc to cancel             ⚑ 1 needs you · alt+[ agents
+"""
+    cl = classify_capture(narrow_tool)
+    assert cl["state"] == "blocked_permission_tool"
+    assert cl["subject"] == "tool:manage_task"
+    assert [o["number"] for o in cl["options"]] == [1, 2, 3, 4, 5, 6]
+    assert cl["options"][1]["is_conversation_scoped"] is True
+    assert cl["options"][2]["is_persist_settings"] is True
+    assert cl["options"][5]["is_persist_settings"] is True
+    assert is_narrow_bookkeeping_tool(cl["subject"], cl["options"]) is True
+
+    pol = evaluate_approval_policy(cl, option_mode="hybrid")
+    assert pol["decision"] == "APPROVE"
+    assert pol["target_option"] == 2
+    assert "'tool:manage_task' in this conversation" in pol["target_option_text"]
+
+    # Verified cursor navigation lands on Option 2 and succeeds
+    moved_opt2 = narrow_tool.replace(
+        "> 1. Yes, grant permission", "  1. Yes, grant permission"
+    ).replace(
+        "  2. Yes, and always grant permission for\n'tool:manage_task' in this conversation",
+        "> 2. Yes, and always grant permission for\n'tool:manage_task' in this conversation",
+    )
+    captures_ok = [narrow_tool, moved_opt2, "⠋ Working...\nesc to cancel\n"]
+    sent_ok: list[str] = []
+    res_ok = execute_verified_approval(
+        session_id="session:1",
+        session_label="demo",
+        window_id="window:2",
+        window_label="worker",
+        block_id="block:worker",
+        expected_fingerprint=cl["fingerprint"],
+        option_mode="hybrid",
+        capture_fn=lambda sid, bid: (True, captures_ok.pop(0), ""),
+        send_key_fn=lambda sid, bid, k: (sent_ok.append(k) or True, ""),
+        sleep_fn=lambda _: None,
+        caller_identity={"excluded_blocks": ["block:self"]},
+    )
+    assert res_ok["ok"] is True
+    assert res_ok["option_number"] == 2
+    assert sent_ok == ["down", "enter"]
+
+    # Overshooting onto wrapped Option 3 (Persist to settings.json on line 2) aborts before Enter!
+    overshot_opt3 = narrow_tool.replace(
+        "> 1. Yes, grant permission", "  1. Yes, grant permission"
+    ).replace(
+        "  3. Yes, and always grant permission for\n'tool:manage_task' (Persist to settings.json)",
+        "> 3. Yes, and always grant permission for\n'tool:manage_task' (Persist to settings.json)",
+    )
+    captures_bad = [narrow_tool, overshot_opt3]
+    sent_bad: list[str] = []
+    res_bad = execute_verified_approval(
+        session_id="session:1",
+        session_label="demo",
+        window_id="window:2",
+        window_label="worker",
+        block_id="block:worker",
+        expected_fingerprint=cl["fingerprint"],
+        option_mode="hybrid",
+        capture_fn=lambda sid, bid: (True, captures_bad.pop(0), ""),
+        send_key_fn=lambda sid, bid, k: (sent_bad.append(k) or True, ""),
+        sleep_fn=lambda _: None,
+        caller_identity={"excluded_blocks": ["block:self"]},
+    )
+    assert res_bad["ok"] is False
+    assert res_bad["status"] == "CURSOR_MISMATCH"
+    assert sent_bad == ["down"]
+
+
+def test_last_option_wrapped_persist_to_settings_refused() -> None:
+    wrapped_last = """\
+Requesting permission for:
+   tool:update_steps
+
+Grant requested permission?
+> 1. Yes, grant permission
+  2. Yes, and always allow in this conversation (Persist to
+settings.
+json)
+esc to cancel             ⚑ 1 needs you · alt+[ agents
+"""
+    cl = classify_capture(wrapped_last)
+    assert cl["state"] == "blocked_permission_tool"
+    assert len(cl["options"]) == 2
+    assert cl["options"][1]["is_persist_settings"] is True
+    pol = evaluate_approval_policy(cl, option_mode="option2")
+    assert pol["decision"] == "APPROVE"
+    assert pol["target_option"] == 1
+
+
+def test_modal_esc_to_cancel_does_not_shadow_needs_you_or_nav_chrome() -> None:
+    unparsed_modal = """\
+Please enter your preferred release tag name:
+  ↑/↓ Navigate · tab Amend
+esc to cancel             ⚑ 1 needs you · alt+[ agents
+"""
+    cl_modal = classify_capture(unparsed_modal)
+    assert cl_modal["state"] == "blocked_question_open"
+    assert evaluate_approval_policy(cl_modal)["decision"] == "HOLD"
+
+    # Active spinner still classifies as running even if another agent needs you
+    spinner_running = """\
+⠋ Running cargo test...
+esc to cancel             ⚑ 1 needs you · alt+[ agents
+"""
+    assert classify_capture(spinner_running)["state"] == "running"
+
+    # Normal active auto-mode running bar still classifies as running
+    auto_running = """\
+> Auto mode: edits & safe commands auto-approved (...
+esc to cancel               auto · Gemini Neon · xhigh
+"""
+    assert classify_capture(auto_running)["state"] == "running"
+
+    # Confirmed active child process stays running even if another agent raises "needs you"
+    # without a local menu, modal nav bar, or blocked program state
+    child_running = """\
+Running integration suite...
+esc to cancel             ⚑ 1 needs you · alt+[ agents
+"""
+    assert classify_capture(child_running, program_state="working", has_active_child=True)["state"] == "running"
+    # Local modal navigation bar or Rex blocked state still escalates even with a background child
+    assert classify_capture(unparsed_modal, program_state="working", has_active_child=True)["state"] == "blocked_question_open"
+    assert classify_capture(child_running, program_state="blocked", has_active_child=True)["state"] == "blocked_question_open"
+
+
+def test_numbered_heredoc_inside_destructive_command_still_held() -> None:
+    heredoc_before = """\
+Requesting permission for:
+   git reset --hard HEAD && cat <<'EOF'
+1. Example item
+line 2
+line 3
+line 4
+line 5
+line 6
+line 7
+line 8
+line 9
+EOF
+Run this command?
+> 1. Yes, run command
+  2. No, cancel
+"""
+    cl1 = classify_capture(heredoc_before)
+    assert cl1["state"] == "blocked_permission_cmd"
+    assert "git reset --hard HEAD" in cl1["subject"]
+    assert evaluate_approval_policy(cl1)["decision"] == "HOLD"
+
+    heredoc_after = """\
+Requesting permission for:
+   cat <<'EOF' > notes.txt
+1. First note
+2. Second note
+EOF
+&& rm -rf ./build
+Run this command?
+> 1. Yes, run command
+  2. No, cancel
+"""
+    cl2 = classify_capture(heredoc_after)
+    assert cl2["state"] == "blocked_permission_cmd"
+    assert "rm -rf ./build" in cl2["subject"]
+    assert evaluate_approval_policy(cl2)["decision"] == "HOLD"
+
+    # Earlier prompt separated by a completed turn bullet must not bleed into a subsequent tool prompt
+    prior_and_tool = """\
+Requesting permission for:
+   echo earlier-command
+Run this command?
+> 1. Yes, run command
+  2. No, cancel
+● Ran 1 command (echo earlier-command)
+Tool
+tool:manage_task
+Grant requested permission?
+> 1. Yes, grant permission
+  2. Yes, and always grant permission for
+'tool:manage_task' in this conversation
+  3. No, deny permission
+"""
+    cl3 = classify_capture(prior_and_tool)
+    assert cl3["state"] == "blocked_permission_tool"
+    assert cl3["subject"] == "tool:manage_task"
+
+    # Earlier permission menu above a new Yes/No question (even with only plain text between them)
+    # must NOT supply its permission cue or subject to authorize the new question.
+    earlier_menu_then_question = """\
+Requesting permission for:
+   echo hello
+Run this command?
+> 1. Yes, run command
+  2. No, cancel
+Done running echo.
+Should we delete the customer billing records?
+> 1. Yes, delete them
+  2. No, keep them
+"""
+    cl4 = classify_capture(earlier_menu_then_question)
+    assert cl4["state"] == "blocked_question_open"
+    assert cl4["prompt_kind"] == "question_open"
+    assert "echo hello" not in cl4["subject"]
+    assert "Should we delete the customer billing records?" in cl4["subject"]
+    assert evaluate_approval_policy(cl4)["decision"] == "HOLD"
+
+
+def test_wrapped_recommended_tag_and_stale_scrollback_list_rejection() -> None:
+    wrapped_rec = """\
+How should we run the benchmark?
+> 1. Run focused crate unit tests before full CI
+(Recommended)
+  2. Skip all tests
+"""
+    cl_rec = classify_capture(wrapped_rec)
+    assert cl_rec["state"] == "blocked_question_default"
+    assert evaluate_approval_policy(cl_rec)["decision"] == "APPROVE"
+
+    wrapped_not_rec = """\
+Pick deployment path:
+> 1. Force deploy directly to production (Not
+recommended)
+  2. Standard staged rollout
+"""
+    cl_not = classify_capture(wrapped_not_rec)
+    assert cl_not["state"] == "blocked_question_open"
+    assert evaluate_approval_policy(cl_not)["decision"] == "HOLD"
+
+    stale_buried = """\
+Plan:
+1. Measure baseline timing
+2. Optimize build graph
+Finished profiling the workspace.
+Line A of analysis output.
+Line B of analysis output.
+Line C of analysis output.
+Line D of analysis output.
+Line E of analysis output.
+Line F of analysis output.
+Line G of analysis output.
+"""
+    assert parse_menu_options(stale_buried.splitlines()) == []
+    assert classify_capture(stale_buried)["state"] == "idle_candidate"
+

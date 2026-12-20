@@ -56,7 +56,7 @@ AUTH_ERROR_RE = re.compile(
 )
 
 PERSIST_SETTINGS_RE = re.compile(
-    r"(?:persist\s+to\s+settings\.json|always\s+allow\s+globally|"
+    r"(?:persist\s+to\s+settings\.\s*json|always\s+allow\s+globally|"
     r"save\s+to\s+settings|permanently\s+allow|don'?t\s+ask\s+again\s+globally)",
     re.I,
 )
@@ -80,58 +80,152 @@ ALLOW_OPTION_RE = re.compile(
 
 RECOMMENDED_RE = re.compile(r"\(recommended\)|\[recommended\]", re.I)
 
+# UI chrome lines below a modal or idle prompt that never belong to wrapped option text.
+MENU_FOOTER_RE = re.compile(
+    r"(?:^\s*↑/↓\s*Navigate|^\s*(?:·\s*)?tab\s+Amend|^\s*(?:·\s*)?ctrl\+g\s+edit|"
+    r"^\s*(?:·\s*)?edit/expand\s+comman|^\s*esc\s+to\s+cancel\b|"
+    r"^\s*\?\s+for\s+shortcuts|^\s*Press\s+up\s+to\s+edit\s+queued|"
+    r"⚑\s*\d+\s+needs\s+you\b|needs\s+you\s*·\s*alt\+\[|alt\+\[\s*agents|"
+    r"^\s*Enter\s+to\s+(?:select|confirm)|^\s*Space\s+to\s+toggle|"
+    r"^\s*[>❯]?\s*Auto\s+mode:|^\s*[>❯]\s*$)",
+    re.I,
+)
 
-def clean_tail_lines(capture_text: str, limit: int = 40) -> list[str]:
+# Transcript action bullets emitted between completed turns/prompts.
+ACTIVITY_BULLET_RE = re.compile(
+    r"^\s*[○●]\s+(?:Thought|Ran|Read|Edited|Explored|Checked|Wrote)\b",
+    re.I,
+)
+
+# Standalone prompt cue lines immediately above a permission menu.
+PROMPT_CUE_STOP_RE = re.compile(
+    r"^\s*(?:Run\s+this\s+command\?|Grant\s+requested\s+permission\?|"
+    r"Allow\s+this\b|Do\s+you\s+want\s+to\b)",
+    re.I,
+)
+
+# Prompt cues / transcript action headers that sit above Option 1 (never wrapped option text).
+MENU_HEADER_RE = re.compile(
+    r"^\s*(?:Requesting\s+permission\s+for:|Run\s+this\s+command\?|Grant\s+requested\s+permission\?|"
+    r"Do\s+you\s+want\s+to\s+(?:proceed|allow|run|edit|write|create)|"
+    r"Would\s+you\s+like\s+to\s+run|Do\s+you\s+trust\s+the\s+files|"
+    r"[○●]\s+(?:Thought|Ran|Read|Edited|Explored|Checked|Wrote)\b)",
+    re.I,
+)
+
+MENU_SCAN_TAIL = 48
+MAX_OPTION_WRAP_LINES = 8
+MAX_LAST_OPTION_WRAP_LINES = 6
+
+
+def clean_tail_lines(capture_text: str, limit: int = 80) -> list[str]:
     raw = strip_ansi(capture_text).splitlines()
     non_empty = [ln.rstrip() for ln in raw if ln.strip() and not RULE_RE.match(ln)]
     return non_empty[-limit:]
 
 
-def parse_menu_options(lines: list[str]) -> list[dict[str, Any]]:
-    """Extract numbered menu options from the active tail block."""
-    # Scan backwards from the bottom to capture ONLY the latest contiguous menu,
-    # avoiding stale numbered lists earlier in scrollback.
-    found_rev: list[dict[str, Any]] = []
-    in_menu = False
-    gap = 0
-    for line in reversed(lines[-28:]):
+def _build_option(number: int, cursor: str | None, parts: list[str]) -> dict[str, Any]:
+    raw_text = " ".join(p.strip() for p in parts if p.strip())
+    return {
+        "number": number,
+        "text": redact(raw_text),
+        "_raw_text": raw_text,
+        "selected": cursor is not None,
+        "is_persist_settings": bool(PERSIST_SETTINGS_RE.search(raw_text)),
+        "is_deny": bool(DENY_OPTION_RE.search(raw_text)),
+        "is_conversation_scoped": bool(CONVERSATION_SCOPED_RE.search(raw_text)),
+        "is_allow": bool(ALLOW_OPTION_RE.search(raw_text)),
+        "is_recommended": bool(RECOMMENDED_RE.search(raw_text)),
+    }
+
+
+def _parse_menu_block(lines: list[str]) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Extract the bottom-most contiguous numbered menu with wrapped continuation lines joined."""
+    if not lines:
+        return [], {}
+    base = max(0, len(lines) - MENU_SCAN_TAIL)
+    window = lines[base:]
+
+    # Phase 1: Find the bottom-most option (>= 2), skipping trailing footer chrome and
+    # collecting any wrapped continuation lines belonging to the last option.
+    last_idx = -1
+    after_last_rev: list[str] = []
+    footer_lines = 0
+    for idx in range(len(window) - 1, -1, -1):
+        line = window[idx]
         m = MENU_OPTION_RE.match(line)
         if m:
-            in_menu = True
-            gap = 0
-            cursor, num_s, text = m.group(1), m.group(2), m.group(3).strip()
-            found_rev.append(
-                {
-                    "number": int(num_s),
-                    "text": redact(text),
-                    "_raw_text": text,
-                    "selected": cursor is not None,
-                    "is_persist_settings": bool(PERSIST_SETTINGS_RE.search(text)),
-                    "is_deny": bool(DENY_OPTION_RE.search(text)),
-                    "is_conversation_scoped": bool(CONVERSATION_SCOPED_RE.search(text)),
-                    "is_allow": bool(ALLOW_OPTION_RE.search(text)),
-                    "is_recommended": bool(RECOMMENDED_RE.search(text)),
-                }
-            )
-        elif in_menu:
-            gap += 1
-            if gap > 2:
+            num = int(m.group(2))
+            if num >= 2:
+                last_idx = idx
                 break
-    options = list(reversed(found_rev))
-    # Require ascending option numbers starting at 1 so ordinary prose numbering doesn't fool us.
-    if len(options) >= 2 and options[0]["number"] == 1:
-        # Ensure strictly increasing sequence from 1.
-        valid: list[dict[str, Any]] = []
-        expected = 1
-        for opt in options:
-            if opt["number"] == expected:
-                valid.append(opt)
-                expected += 1
-            else:
-                break
-        if len(valid) >= 2:
-            return valid
-    return []
+            return [], {}
+        if MENU_FOOTER_RE.search(line):
+            if not after_last_rev:
+                footer_lines += 1
+                continue
+            return [], {}
+        if MENU_HEADER_RE.search(line):
+            return [], {}
+        after_last_rev.append(line.strip())
+        if len(after_last_rev) > MAX_LAST_OPTION_WRAP_LINES:
+            return [], {}
+
+    if last_idx < 0:
+        return [], {}
+
+    # Phase 2: Walk backwards from last_idx to Option 1, joining wrapped continuation lines
+    # onto the option immediately above them.
+    m_last = MENU_OPTION_RE.match(window[last_idx])
+    if m_last is None:
+        return [], {}
+    cur_num = int(m_last.group(2))
+    found_rev: list[tuple[int, str | None, list[str]]] = [
+        (cur_num, m_last.group(1), [m_last.group(3).strip(), *reversed(after_last_rev)])
+    ]
+
+    cont_rev: list[str] = []
+    start_idx_in_window = -1
+    for idx in range(last_idx - 1, -1, -1):
+        line = window[idx]
+        m = MENU_OPTION_RE.match(line)
+        if m:
+            num = int(m.group(2))
+            cursor = m.group(1)
+            if num == cur_num - 1:
+                parts = [m.group(3).strip(), *reversed(cont_rev)]
+                found_rev.append((num, cursor, parts))
+                cont_rev = []
+                cur_num = num
+                if cur_num == 1:
+                    start_idx_in_window = idx
+                    break
+                continue
+            if cursor is not None:
+                return [], {}
+        if MENU_FOOTER_RE.search(line) or MENU_HEADER_RE.search(line):
+            return [], {}
+        cont_rev.append(line.strip())
+        if len(cont_rev) > MAX_OPTION_WRAP_LINES:
+            return [], {}
+
+    if cur_num != 1 or start_idx_in_window < 0 or len(found_rev) < 2:
+        return [], {}
+
+    options = [_build_option(num, cur, parts) for num, cur, parts in reversed(found_rev)]
+    meta = {
+        "start_idx": base + start_idx_in_window,
+        "end_idx": base + last_idx,
+        "footer_lines": footer_lines,
+        "trailing_wrap_lines": len(after_last_rev),
+    }
+    return options, meta
+
+
+def parse_menu_options(lines: list[str]) -> list[dict[str, Any]]:
+    """Extract numbered menu options from the active tail block."""
+    options, _ = _parse_menu_block(lines)
+    return options
 
 
 def truncate_display(text: str, limit: int = 300) -> str:
@@ -141,38 +235,83 @@ def truncate_display(text: str, limit: int = 300) -> str:
     return text[: max(1, limit - 1)] + "…"
 
 
-def _extract_requested_subject_raw(lines: list[str], kind: str) -> str:
+def _extract_requested_subject_raw(
+    lines: list[str],
+    kind: str,
+    *,
+    options: list[dict[str, Any]] | None = None,
+    menu_start_idx: int | None = None,
+) -> str:
     """Extract the complete raw (unredacted) requested command/tool/question for fingerprinting & checks (T2, CR19)."""
-    tail = lines[-40:]
-    # 1. Antigravity / generic "Requesting permission for:" block
-    for i in range(len(tail) - 1, -1, -1):
-        ln = tail[i]
-        if "Requesting permission for:" in ln:
-            after = ln.split("Requesting permission for:", 1)[1].strip()
-            collected: list[str] = [after] if after else []
-            for nxt in tail[i + 1 :]:
-                if any(
-                    stop in nxt
-                    for stop in (
-                        "Run this command?",
-                        "Grant requested permission?",
-                        "Allow this",
-                        "Do you want to",
-                    )
-                ) or MENU_OPTION_RE.match(nxt):
+    end = menu_start_idx if (menu_start_idx is not None and 0 <= menu_start_idx <= len(lines)) else len(lines)
+    search_start = max(0, end - 50)
+
+    # 1. Antigravity / generic "Requesting permission for:" block above the active menu.
+    # Only applies to permission prompts (never borrow a prior command for a later question/trust menu).
+    # Do not stop on arbitrary numbered lines (e.g. heredoc content inside a shell command);
+    # only stop when crossing a completed turn bullet or a second (earlier) prompt cue.
+    if kind in ("permission_cmd", "permission_tool"):
+        seen_cue = False
+        for i in range(end - 1, search_start - 1, -1):
+            ln = lines[i]
+            if ACTIVITY_BULLET_RE.match(ln):
+                break
+            if PROMPT_CUE_STOP_RE.match(ln):
+                if seen_cue:
                     break
-                collected.append(nxt.strip())
-            subj = " ".join(p for p in collected if p).strip()
-            if subj:
-                return subj
+                seen_cue = True
+                continue
+            if "Requesting permission for:" in ln:
+                after = ln.split("Requesting permission for:", 1)[1].strip()
+                collected: list[str] = [after] if after else []
+                for nxt in lines[i + 1 : end]:
+                    if any(
+                        stop in nxt
+                        for stop in (
+                            "Run this command?",
+                            "Grant requested permission?",
+                            "Allow this",
+                            "Do you want to",
+                        )
+                    ) or (menu_start_idx is None and MENU_OPTION_RE.match(nxt)):
+                        break
+                    collected.append(nxt.strip())
+                subj = " ".join(p for p in collected if p).strip()
+                if subj:
+                    return subj
 
-    # 2. Tool name inside Option 2 text (e.g. "grant permission for 'tool:update_steps'")
-    for ln in reversed(tail):
-        m_tool = re.search(r"for\s+'([^']+)'\s+in\s+this\s+conversation", ln)
-        if m_tool:
-            return m_tool.group(1).strip()
+    # 2. Tool name inside joined option text (e.g. "grant permission for 'tool:update_steps' in this conversation")
+    if kind == "permission_tool":
+        if options:
+            for opt in options:
+                opt_raw = str(opt.get("_raw_text") or opt.get("text") or "")
+                if "commands that start with" in opt_raw.lower():
+                    continue
+                m_tool = re.search(r"for\s+'([^']+)'\s+in\s+this\s+conversation", opt_raw, re.I)
+                if m_tool:
+                    return m_tool.group(1).strip()
 
-    # 3. Claude / Codex / generic prompt line immediately above option 1
+        for ln in reversed(lines[search_start:]):
+            if "commands that start with" in ln.lower():
+                continue
+            m_tool = re.search(r"for\s+'([^']+)'\s+in\s+this\s+conversation", ln, re.I)
+            if m_tool:
+                return m_tool.group(1).strip()
+
+    # 3. Claude / Codex / generic prompt lines immediately above the active menu's Option 1
+    if menu_start_idx is not None and menu_start_idx > 0:
+        ctx: list[str] = []
+        for ln in reversed(lines[max(0, menu_start_idx - 8) : menu_start_idx]):
+            if ACTIVITY_BULLET_RE.match(ln) or (
+                kind not in ("permission_cmd", "permission_tool") and MENU_OPTION_RE.match(ln)
+            ):
+                break
+            if ln.strip():
+                ctx.append(ln.strip())
+        if ctx:
+            return " | ".join(reversed(ctx))
+
+    tail = lines[-40:]
     for i, ln in enumerate(tail):
         m = MENU_OPTION_RE.match(ln)
         if m and m.group(2) == "1":
@@ -206,7 +345,7 @@ def classify_capture(
     has_active_child: bool = False,
 ) -> dict[str, Any]:
     """Classify a single Rex block capture into structured prompt/activity state."""
-    lines = clean_tail_lines(capture_text, limit=40)
+    lines = clean_tail_lines(capture_text, limit=80)
     if not lines:
         return {
             "state": "idle_candidate" if tool_name != "shell" else "exited",
@@ -217,9 +356,8 @@ def classify_capture(
             "tail_excerpt": "",
         }
 
-    tail22 = "\n".join(lines[-22:])
     bottom6 = "\n".join(lines[-6:])
-    options = parse_menu_options(lines)
+    options, menu_meta = _parse_menu_block(lines)
     pstate = (program_state or "").lower()
 
     # Check whether an interactive TUI status bar explicitly says idle/shortcuts at very bottom
@@ -228,10 +366,15 @@ def classify_capture(
     # so stale TUI heartbeats can be cleared by the quiet-transcript rule in done.py.
     has_shortcuts_bottom = "? for shortcuts" in bottom6
     has_needs_you = "needs you" in bottom6 or pstate == "blocked"
-    has_running_chrome = (
-        "esc to cancel" in bottom6
-        or "Press up to edit queued messages" in bottom6
+    has_spinner_or_queue = (
+        "Press up to edit queued messages" in bottom6
         or bool(SPINNER_RE.search("\n".join(lines[-8:])))
+    )
+    has_modal_nav = bool(re.search(r"↑/↓\s*Navigate", bottom6))
+    # Antigravity permission/question modals also display "esc to cancel" alongside
+    # "⚑ N needs you" / "↑/↓ Navigate", so do not let modal chrome shadow blocked states.
+    has_running_chrome = has_spinner_or_queue or (
+        "esc to cancel" in bottom6 and not has_needs_you and not has_modal_nav
     )
 
     # 1. Auth / fatal CLI error (always held, never auto-approved)
@@ -246,40 +389,42 @@ def classify_capture(
             "tail_excerpt": redact("\n".join(lines[-12:])),
         }
 
-    # 2. Active permission / trust / confirmation menus (must be near bottom, not stale above idle)
-    # A menu is active if we have parsed options and either we don't have idle "? for shortcuts"
-    # sitting below them or Rex reports blocked/needs_you.
+    # 2. Active permission / trust / confirmation menus (must terminate at the active tail,
+    # not be a stale numbered list buried above scrollback or above idle "? for shortcuts").
     menu_is_active = bool(options) and (not has_shortcuts_bottom or has_needs_you)
-    # Also guard: option 1 must appear in the last 14 lines so an old numbered list in scrollback
-    # is never mistaken for an active modal.
-    if menu_is_active:
-        last14 = "\n".join(lines[-14:])
-        if not re.search(r"^\s*[>❯●•]?\s*1\.\s+", last14, re.M):
-            menu_is_active = False
 
     if menu_is_active:
+        start_idx = menu_meta.get("start_idx", max(0, len(lines) - 14))
+        cue_start = start_idx
+        for i in range(start_idx - 1, max(-1, start_idx - 13), -1):
+            ln = lines[i]
+            # Fail-closed: never cross an earlier menu or completed-turn bullet to borrow a cue.
+            if MENU_OPTION_RE.match(ln) or ACTIVITY_BULLET_RE.match(ln):
+                break
+            cue_start = i
+        cue_text = "\n".join(lines[cue_start:])
         # Distinguish command permission, tool permission, trust dialog, and question menus.
-        if "Run this command?" in tail22 or re.search(
-            r"(?:Would you like to run|Execute this command|Bash command|Shell command)", tail22, re.I
+        if "Run this command?" in cue_text or re.search(
+            r"(?:Would you like to run|Execute this command|Bash command|Shell command)", cue_text, re.I
         ):
             kind = "permission_cmd"
             state = "blocked_permission_cmd"
-        elif "Grant requested permission?" in tail22 or re.search(
-            r"(?:Grant permission|Allow tool|Use tool|Requesting permission for:\s*tool:)", tail22, re.I
+        elif "Grant requested permission?" in cue_text or re.search(
+            r"(?:Grant permission|Allow tool|Use tool|Requesting permission for:\s*tool:)", cue_text, re.I
         ):
             kind = "permission_tool"
             state = "blocked_permission_tool"
         elif re.search(
             r"(?:trust this (?:folder|workspace|directory|project)|Do you trust the files in this folder|"
             r"Yes,?\s+I trust this folder|workspace trust)",
-            tail22,
+            cue_text,
             re.I,
         ):
             kind = "trust"
             state = "blocked_trust"
         elif re.search(
             r"(?:Do you want to (?:proceed|allow|run|edit|write|create)|Allow once|Approve this|Confirm\?)",
-            tail22,
+            cue_text,
             re.I,
         ) and any(o["is_allow"] for o in options):
             kind = "permission_cmd"
@@ -291,14 +436,17 @@ def classify_capture(
             kind = "question_open"
             state = "blocked_question_open"
 
-        raw_subj = _extract_requested_subject_raw(lines, kind)
+        raw_subj = _extract_requested_subject_raw(
+            lines, kind, options=options, menu_start_idx=start_idx
+        )
+        excerpt_start = min(max(0, start_idx - 4), max(0, len(lines) - 16))
         return {
             "state": state,
             "prompt_kind": kind,
             "subject": redact(raw_subj),
             "options": _strip_raw_options(options),
             "fingerprint": compute_prompt_fingerprint(kind, raw_subj, options),
-            "tail_excerpt": redact("\n".join(lines[-16:])),
+            "tail_excerpt": redact("\n".join(lines[excerpt_start:])),
         }
 
     # 3. Simple [y/N] or "Press enter to confirm" confirmation prompt without numbered list
@@ -315,8 +463,11 @@ def classify_capture(
             "tail_excerpt": redact("\n".join(lines[-10:])),
         }
 
-    # 4. Blocked without recognized menu (e.g. open-ended agent question with "needs you")
-    if has_needs_you and not has_running_chrome:
+    # 4. Blocked without recognized menu (e.g. open-ended agent question with "needs you" or modal nav).
+    # Preserve running state for confirmed active child work when there is no local modal/blocked evidence
+    # (another agent in the session can raise the shared "⚑ N needs you" badge).
+    has_local_modal = has_modal_nav or pstate == "blocked"
+    if (has_local_modal or (has_needs_you and not has_active_child)) and not has_running_chrome:
         subj = redact(" | ".join(lines[-5:])[:300])
         return {
             "state": "blocked_question_open",
