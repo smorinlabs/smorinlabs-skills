@@ -267,6 +267,18 @@ def test_reclaim_never_deletes_a_replacement_directory(tmp_path: Path, monkeypat
     assert (wt / "target" / "someone-elses.txt").read_text() == "keep" and res["leftover_dirs"] == []
 
 
+def test_a_bind_mount_inside_target_is_detected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    root = tmp_path / "target"
+    (root / "my data").mkdir(parents=True)
+    info = tmp_path / "mountinfo"
+    escaped = os.path.realpath(root / "my data").replace(" ", "\\040")
+    monkeypatch.setattr(chain_ctl, "LINUX_MOUNTINFO", info)
+    info.write_text("22 1 8:1 / / rw - ext4 /dev/sda1 rw\n")
+    assert chain_ctl._scan_build_dir(root)[1] is None
+    info.write_text(info.read_text() + f"40 22 8:1 /data {escaped} rw - ext4 /dev/sda1 rw\n")
+    assert "mounted volume" in chain_ctl._scan_build_dir(root)[1]
+
+
 def test_leftovers_are_reported_and_never_deleted(tmp_path: Path):
     ch = Chain(tmp_path)
     wt, _, _ = ch.finish_first()
@@ -559,7 +571,7 @@ def test_low_disk_retry_command_keeps_the_owners_direction(tmp_path: Path):
     ch.set_execution(min_free_disk_gib=HUGE_GIB)
     _, res, _ = ch.cli("resume", "--no-watch", "--force-retry", "--grant-review-rounds", "2", "--reason", "use option B")
     argv = shlex.split(res["error"]["details"]["recovery_command"])
-    assert "--force-retry" in argv
+    assert "--force-retry" in argv and argv[argv.index("--link") + 1] == "P01" and argv[argv.index("--attempt") + 1] == att
     assert argv[argv.index("--grant-review-rounds") + 1] == "2" and argv[argv.index("--reason") + 1] == "use option B"
     # One launch can be allowed through without editing chain.json.
     assert ch.cli("resume", "--no-watch", "--min-free-disk-gib", "0", "--reason", "use option B")[0] == 0
@@ -607,7 +619,8 @@ def test_recovery_grants_a_round_when_the_pass_was_for_an_older_commit(tmp_path:
     (wt / "late.py").write_text("A = 1\n")
     _git(wt, "add", "late.py")
     _git(wt, "commit", "-m", "late")
-    assert "--grant-review-rounds" in _recovery(ch)["commands"][0]
+    rec = _recovery(ch)
+    assert "--grant-review-rounds" in rec["commands"][0] and "override" not in rec["note"]
 
 
 def test_a_directed_resume_clears_an_earlier_divergence_stop(tmp_path: Path):

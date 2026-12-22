@@ -2937,14 +2937,14 @@ faults first (phase 1), then pilot looser review rules on one link (phase 2).
 
 Phase 1: mechanical fixes
 
-- [ ] [P84-TS01] Add `tests/test_session_chain_sturdiness.py`: reclaim with a live agent, refusal after any change to the worktree, low disk on `next` and `resume`, working recovery commands, renames, split patches, and reviewer login checks.
-- [ ] [P84-T01] `prune` deletes `target/` from finished, merged links whose agent is still open, after the same identity, commit, lock, and cleanliness checks as worktree removal.
-- [ ] [P84-T02] `next` and `resume` check free space (`min_free_disk_gib`), reclaim when low, then refuse and leave the link `todo`.
-- [ ] [P84-T03] `environment` blocker code, printed recovery commands on `block` and `status`, and repeated block alerts at growing gaps.
-- [ ] [P84-T04] Rename-aware review diffs, oversized patches split into parts, and one consistent coverage rule.
-- [ ] [P84-T05] Reviewer login check at each launch.
-- [ ] [P84-T06] Skill references, templates, `docs/skills/session-chain.md`, conformance record, plugin version, and generated manifests.
-- [ ] [P84-TS02] Repository checks and adversarial review by Codex and Claude before merge.
+- [x] [P84-TS01] Add `tests/test_session_chain_sturdiness.py`: reclaim with a live agent, refusal after any change to the worktree, low disk on `next` and `resume`, working recovery commands, renames, split patches, and reviewer login checks.
+- [x] [P84-T01] `prune` deletes `target/` from finished, merged links whose agent is still open, after the same identity, commit, lock, and cleanliness checks as worktree removal.
+- [x] [P84-T02] `next` and `resume` check free space (`min_free_disk_gib`), reclaim when low, then refuse and leave the link `todo`.
+- [x] [P84-T03] `environment` blocker code, printed recovery commands on `block` and `status`, and repeated block alerts at growing gaps.
+- [x] [P84-T04] Rename-aware review diffs, oversized patches split into parts, and one consistent coverage rule.
+- [x] [P84-T05] Reviewer login check at each launch.
+- [x] [P84-T06] Skill references, templates, `docs/skills/session-chain.md`, conformance record, plugin version, and generated manifests.
+- [x] [P84-TS02] Repository checks and adversarial review by Codex and Claude before merge.
 
 Phase 2: judgment pilot on one link
 

@@ -154,6 +154,7 @@ DEFAULT_DISPOSABLE_IGNORED = (
 # Large build output that a finished link's worktree may lose while its agent is still open.
 # Applies only to entries the chain also lists in `disposable_ignored`.
 RECLAIMABLE_BUILD_DIRS = ("target",)
+LINUX_MOUNTINFO = Path("/proc/self/mountinfo")
 
 # Bounded startup barrier + attempt exit marker + CWD-relocating post-exit login shell wrapper.
 # Positional args: $0=shell, $1=fallback_cwd, $2=release_file, $3=abort_file, $4=exited_marker, $5..=agent argv.
@@ -7223,11 +7224,23 @@ def _verify_finished_worktree(data: dict[str, Any], lk: dict[str, Any], register
     return None, st["disposable_ignored"]
 
 
+def _mounts_below(root: Path) -> list[str]:
+    """Linux mount points under `root`; a bind mount on the same filesystem is invisible to a device check."""
+    try:
+        lines = LINUX_MOUNTINFO.read_text(encoding="utf-8", errors="surrogateescape").splitlines()
+    except FileNotFoundError:
+        return []
+    points = [re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), ln.split()[4]) for ln in lines if len(ln.split()) > 4]
+    return [pt for pt in points if pt.startswith(os.path.realpath(root) + "/")]
+
+
 def _scan_build_dir(root: Path) -> tuple[int, str | None]:
     """Allocated bytes under `root` (hard links once, symlinks never followed) and why it must not be deleted, if so."""
     total = 0
     seen: set[tuple[int, int]] = set()
-    problems: list[str] = []
+    problems = [f"contains a mounted volume at {pt}" for pt in _mounts_below(root)]
+    if problems:
+        return 0, problems[0]
     root_dev = os.lstat(root).st_dev
     for dirpath, dirnames, filenames in os.walk(root, onerror=lambda exc: problems.append(f"unreadable: {exc}")):
         if ".git" in dirnames or ".git" in filenames:
@@ -7485,7 +7498,9 @@ def operator_recovery(data: dict[str, Any], link: dict[str, Any], chain_dir: Pat
     head = run_bounded(["git", "-C", link["worktree"], "rev-parse", "HEAD"], timeout=10.0).stdout.strip() if link.get("worktree") else ""
     cleared = rstate["latest_cleared"] and att is not None and head == att.get("reviewed_head_sha")
     if link["kind"] != "closeout" and rstate["rounds_remaining"] <= 0 and not cleared:
-        notes.append("No review rounds remain: set how many to grant (1-4), or use review-budget --override-verdict and drop that flag.")
+        notes.append("No review rounds remain: set how many to grant (1-4).")
+        if att is not None and head and head == att.get("reviewed_head_sha"):
+            notes.append("Or accept the last review with review-budget --override-verdict and drop that flag.")
         extra += ["--grant-review-rounds", "<1-4>"]
 
     alive = health in ("ALIVE_ACTIVE", "ALIVE_IDLE", "UNACKED_IDLE", "STALLED_PROMPT", "STALLED_SILENT")
@@ -8020,8 +8035,8 @@ def cmd_resume(args: argparse.Namespace) -> dict[str, Any]:
         raise ChainError("--grant-review-rounds must be an integer in [1, 4]", code="schema_error", exit_code=2)
     operator_reason = getattr(args, "reason", None)
     reject_placeholder_reason(operator_reason)
-    retry = ["resume"]
-    for flag, value in (("--link", args.link), ("--attempt", args.attempt), ("--grant-review-rounds", grant_rounds), ("--reason", operator_reason)):
+    retry: list[str] = []
+    for flag, value in (("--grant-review-rounds", grant_rounds), ("--reason", operator_reason)):
         if value is not None:
             retry += [flag, str(value)]
     if args.force_retry:
@@ -8134,7 +8149,7 @@ def cmd_resume(args: argparse.Namespace) -> dict[str, Any]:
                 verify_worktree_git_identity(wt, expected_common_dir=pre["repo"]["common_dir"], expected_branch=lk["branch"])
                 is_recovery_wt = True
 
-        _ensure_launch_disk_space(store, pre, lk, caps=caps, override_gib=args.min_free_disk_gib, retry=retry)
+        _ensure_launch_disk_space(store, pre, lk, caps=caps, override_gib=args.min_free_disk_gib, retry=["resume", "--link", lk["id"], *(["--attempt", lk["current_attempt_id"]] if lk.get("current_attempt_id") else []), *retry])
         login_failures = _check_reviewer_logins(pre, lk)
 
         observed_att_id = lk.get("current_attempt_id")
@@ -8199,7 +8214,7 @@ def cmd_resume(args: argparse.Namespace) -> dict[str, Any]:
     login_failures = []
     candidate = select_next_todo(pre)
     if candidate is not None:
-        _ensure_launch_disk_space(store, pre, candidate, caps=caps, override_gib=args.min_free_disk_gib, retry=retry)
+        _ensure_launch_disk_space(store, pre, candidate, caps=caps, override_gib=args.min_free_disk_gib, retry=["resume", "--link", candidate["id"], *retry])
         login_failures = _check_reviewer_logins(pre, candidate)
 
     # Unpaused or paused READY chain -> reserve through unified _reserve_attempt_tx!
