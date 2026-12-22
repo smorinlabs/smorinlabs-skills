@@ -385,6 +385,9 @@ def base_spec(
         ],
     }
     spec.update(extra)
+    # Host free space must not decide test results; disk tests set this explicitly.
+    if isinstance(spec["execution"], dict):
+        spec["execution"].setdefault("min_free_disk_gib", 0)
     return spec
 
 
@@ -2548,14 +2551,14 @@ def test_conv6_diff_artifacts_truncation_history_discontinuity_and_dry_run(tmp_p
     assert stat.S_IMODE(Path(o_r1["receipt"]["artifacts"]["diff_patch_path"]).stat().st_mode) == 0o600
     assert captured_prompt.read_text().find("<worker_context>") < captured_prompt.read_text().find("Authoritative Blocking Bar")
 
-    # Round 2 on large commit (>512 KiB) writes prior-review.md and truncates diff.patch with banner!
-    (wt1 / "big.txt").write_text(("A" * 1023 + "\n") * 600)
+    # Round 2 on a commit past the total patch cap (8 parts of 512 KiB) writes prior-review.md and a truncation banner!
+    (wt1 / "big.txt").write_text(("A" * 1023 + "\n") * 5000)
     _git(wt1, "add", "big.txt")
     _git(wt1, "commit", "-m", "large commit")
     c_r2, o_r2, _ = run_cli(["review", "--dir", str(cdir), "--link", "P01", "--attempt", att1, "--prompt-file", str(pf)], env=env)
     assert c_r2 == 0 and o_r2["receipt"]["audit_target"]["mode"] == "delta"
     assert o_r2["receipt"]["artifacts"]["diff_truncated"] is True
-    assert "TRUNCATED:" in Path(o_r2["receipt"]["artifacts"]["diff_patch_path"]).read_text()
+    assert "TRUNCATED:" in Path(o_r2["receipt"]["artifacts"]["diff_patch_paths"][-1]).read_text()
     assert o_r2["receipt"]["artifacts"]["prior_review_path"] is not None
     assert "Finding alpha" in Path(o_r2["receipt"]["artifacts"]["prior_review_path"]).read_text()
 

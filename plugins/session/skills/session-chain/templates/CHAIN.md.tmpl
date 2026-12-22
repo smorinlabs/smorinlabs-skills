@@ -28,7 +28,7 @@ ${THREAT_MODEL}
 ## Standing Rules
 
 1. **One worktree per non-closeout link.** Work strictly inside your assigned worktree (`closeout` links run inside `${CHAIN_DIR}`). Never commit, stash, pull, or edit inside the canonical checkout `${REPO_ROOT}`.
-2. **Never delete your own worktree.** Link N+1's Orient step or `closeout` prunes prior completed worktrees once your agent has exited cleanly and written its exit marker.
+2. **Never delete your own worktree.** Link N+1's Orient step or `closeout` prunes prior completed worktrees once your agent has exited cleanly and written its exit marker. If your agent stays open, only git-ignored `target/` is deleted.
 3. **Pass immutable attempt identity on every mutation.** Pass `--link <id> --attempt <attempt_id>` to `ack`, `check`, `review`, `complete`, and `block`; pass `--from <id> --attempt <attempt_id>` to `defer`; pass `--by <id> --attempt <attempt_id>` to `resolve`.
 4. **Explicit push destination.** Worktrees are created with `--no-track`. First push must name the feature branch explicitly: `git push -u origin <branch>`.
 5. **Carry-forward discipline.** Disposition every open item in `${CHAIN_DIR}/carry-forward.md` targeting your link via `chain-ctl resolve` (`fixed`, `deferred`, `external --ref <artifact>`, or `dropped`) before calling `complete`.

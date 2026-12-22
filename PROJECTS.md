@@ -2918,3 +2918,38 @@ routing, 1 miss), recommendation 2.
 - [x] [P83-T06] Both skills show every gitignored path a tracked clean's dry-run plan lists (its `ignored` list), with any summary brot gives, under a warning in the item's entry, and say whether brot archives it. The configurable brot-side handling (stateful files archived locally then deleted by default, nested repos `delete-clean` by default, same rule in `sweep` and `status`) is a separate brot change.
 - [x] [P83-TS03] Add three acceptance traces: a user-requested override of a named refusal, a `delete-branch` preference deferred to step 9 for tracked items, and gitignored content listed under a warning.
 - [x] [P83-T07] PR review fixes (cycle 1): `session-loose-ends` offers an orphan's reconcile row with adoption as its first step and checks the change set after adoption; one shared reconcile row (or C item) names every object one reconcile run touches; the pre-execution re-run uses the item's own dry run (`brot reconcile --open-only --dry-run` for reconcile items); a user-requested override is previewed with `--dry-run` before it runs; step 7's guard also covers a tracked remote branch.
+
+## [~] Project P84: Make session-chain sturdier and less rigid (session 0.26.0 → 0.27.0)
+
+**Goal**: A chain no longer stops for reasons that need no decision, and review
+effort matches what the worker wrote. Source: a chain that filled the disk
+because finished agents never exit, so `prune` removed nothing, then stayed
+blocked for more than 29 hours. Owner decision (2026-12-22): fix the mechanical
+faults first (phase 1), then pilot looser review rules on one link (phase 2).
+
+**Out of Scope**
+- Raising review round caps, worker self-unblock, or automatic review clearance.
+- Any gate on removing a whole worktree.
+- `pr-merge-flow` changes (separate owner decision, still open).
+- Releasing.
+
+### Tests & Tasks
+
+Phase 1: mechanical fixes
+
+- [ ] [P84-TS01] Add `tests/test_session_chain_sturdiness.py`: reclaim with a live agent, refusal after any change to the worktree, low disk on `next` and `resume`, working recovery commands, renames, split patches, and reviewer login checks.
+- [ ] [P84-T01] `prune` deletes `target/` from finished, merged links whose agent is still open, after the same identity, commit, lock, and cleanliness checks as worktree removal.
+- [ ] [P84-T02] `next` and `resume` check free space (`min_free_disk_gib`), reclaim when low, then refuse and leave the link `todo`.
+- [ ] [P84-T03] `environment` blocker code, printed recovery commands on `block` and `status`, and repeated block alerts at growing gaps.
+- [ ] [P84-T04] Rename-aware review diffs, oversized patches split into parts, and one consistent coverage rule.
+- [ ] [P84-T05] Reviewer login check at each launch.
+- [ ] [P84-T06] Skill references, templates, `docs/skills/session-chain.md`, conformance record, plugin version, and generated manifests.
+- [ ] [P84-TS02] Repository checks and adversarial review by Codex and Claude before merge.
+
+Phase 2: judgment pilot on one link
+
+- [ ] [P84-T07] Core-purpose test before fixing a finding, with a warning when owner pre-approvals contradict it.
+- [ ] [P84-T08] After merging the default branch, review authored commits plus the conflict resolution, with one bounded round beyond the cap.
+- [ ] [P84-T09] Size signals no longer trigger the early stop; decision blocks ask every question at once.
+- [ ] [P84-T10] Malformed reviewer replies and one same-reviewer re-judgment of an unchanged commit (preventive; not seen in the source run).
+- [ ] [P84-TS03] Pilot on one link and record the result before wider use.

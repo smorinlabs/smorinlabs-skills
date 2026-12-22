@@ -54,6 +54,10 @@ Bundled references:
   Orient step or `closeout` runs `chain-ctl prune` — removing a worktree only
   after proving the prior agent exited, no process holds CWD there, the branch
   tip is unchanged, and zero dirty or unexpected ignored files exist.
+- **Build output does not wait for agent exit.** Interactive agents often stay
+  open at their prompt, so `prune` cannot remove their worktree. For a finished
+  link it still deletes git-ignored `target/` once the branch, commit, lock, and
+  cleanliness checks pass, and reports `reclaimed_bytes`.
 - **Permission & trust defaults (explicitly disclosed).** Unlike
   `session-spinoff` (where `--trust` is opt-in), `session-chain` enables
   per-run CLI folder trust flags by default (`--trust`) because unattended chains
@@ -114,7 +118,9 @@ or inspect existing chains under `${XDG_DATA_HOME:-$HOME/.local/share}/session-c
      the user wants permission bypass), auto-detected cross-model reviewer ladder
      (preferring a different model family from the worker), link review caps
      (`4` implement / `3` audit), `single_flight: "chain"`, `versioning: "none"`,
-     `auto_close_prev: false`, `watchdog: false`.
+     `auto_close_prev: false`, `watchdog: false`, `min_free_disk_gib: 10`. For
+     repositories with large build output (Rust `target/` can exceed 50 GiB per
+     link), recommend a minimum larger than one link's output.
    - Settle known design forks in `Owner Pre-Approvals` (`--owner-pre-approvals-file`)
      and confirm the **Threat Model & Non-Goals** (`--threat-model-file` if
      customizing beyond the default local/repo scope) *before* Link 1 launches so
@@ -142,7 +148,9 @@ report:
   review budget (`review_rounds/max_review_rounds`), PR, `blocker_code`, and tag
 - Any `anomalies[]` (`REVIEW_ROUND_HIGH`, `REVIEW_CAP_REACHED`,
   `REVIEW_CHURN_HIGH`, `CI_AUDIT_DIFF_HIGH`, `REVIEW_DIVERGING`,
-  `REVIEW_EARLY_STOP`, `REVIEWER_DEGRADED`)
+  `REVIEW_EARLY_STOP`, `REVIEWER_DEGRADED`, `REVIEWER_LOGIN_FAILED`,
+  `LOW_DISK_SPACE`)
+- For a `blocked` link, the ready-to-paste `operator_recovery` command
 - Open carry-forward count and unpruned worktrees
 - Next concrete action (if `READY`, `PAUSED`, `BLOCKED`, `STALLED_*`, `CRASHED`,
   or review anomalies active)
@@ -154,6 +162,11 @@ Run `python3 "$CHAIN_CTL" next --dir <chain-dir>` (with `--dry-run` if requested
 - Refuses (exit `2`) if any link is `blocked`, `starting`, `running`, or
   `AMBIGUOUS`, or if a `single_flight: "repo"` claim is held by another chain.
 - Never skips past a `blocked` link.
+- Refuses with `low_disk_space` (exit `2`, link stays `todo`) when free space is
+  below `min_free_disk_gib` even after reclaiming finished links' build output.
+  Report the `recovery_command` from the error details.
+- Re-checks each reviewer's login and lists failures in `warnings[]`. Relay them;
+  they do not stop the launch.
 
 ### 4. `pause`, `review-budget`, `unblock` & `resume` — Safe Intervention & Recovery
 
@@ -226,7 +239,7 @@ Run `python3 "$CHAIN_CTL" next --dir <chain-dir>` (with `--dry-run` if requested
 When you are a spawned chain worker reading `<attempt-dir>/brief.md`, follow
 `references/link-protocols.md`:
 1. Run `chain-ctl ack` immediately.
-2. Run `chain-ctl prune` to clean up prior exited links' worktrees.
+2. Run `chain-ctl prune` to clean up prior links' worktrees and build output.
 3. Execute the link kind's protocol, using `chain-ctl check` for verifiable check
    receipts and `chain-ctl review` for bounded read-only cross-model reviews
    (stopping via `chain-ctl block --code <reason_code>` on cap, 2-wave

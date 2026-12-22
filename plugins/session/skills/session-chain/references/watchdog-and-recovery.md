@@ -48,7 +48,8 @@ python3 <skill-dir>/scripts/chain-ctl status --dir <chain-dir> -o json
 
 Alert **only** on state transitions or deduplicated anomalies:
 - `state == "READY"` and `ready_alert == true` (`ready_seconds >= ready_alert_minutes * 60`)
-- `state in ("BLOCKED", "AMBIGUOUS", "COMPLETE")`
+- `state in ("AMBIGUOUS", "COMPLETE")`
+- `state == "BLOCKED"`: alert when `block_alerts_due` is higher than at the last alert for that attempt, or once when it is `null`. It rises when the block starts and after 1, 3, 7, 15, and 31 hours, then stops. Include `blocker_reason` and the `operator_recovery` command.
 - Any active link with `health in ("STALLED_PROMPT", "STALLED_SILENT", "UNACKED_IDLE", "CRASHED")`
 - Any active link with `health == "UNKNOWN"` on **2 consecutive** polls
 - Any new entry in top-level `anomalies[]` (deduplicate alerts on the 4-tuple `(link_id, attempt_id, code, round)` so each round/condition alerts once):
@@ -59,10 +60,12 @@ Alert **only** on state transitions or deduplicated anomalies:
   - `REVIEW_DIVERGING` (same-reviewer blockers non-decreasing or majority of blockers targeting review-added code)
   - `REVIEW_EARLY_STOP` (2 successive rounds tripped divergence signals without `PASS`)
   - `REVIEWER_DEGRADED` (a configured primary/fallback reviewer failed ≥ 2 consecutive review calls, e.g., expired OAuth silently falling back to another CLI; excludes skipped same-agent-family reviewers)
+  - `REVIEWER_LOGIN_FAILED` (a reviewer failed its login check when the active link launched)
+  - `LOW_DISK_SPACE` (the chain is `READY`, but free space is below `min_free_disk_gib`, so the next launch will be refused)
 
-Stop the recurring watchdog automatically once `state in ("COMPLETE", "BLOCKED")`.
+Keep the watchdog running through `BLOCKED`, polling hourly instead of every 5 minutes. Stop it once `state == "COMPLETE"`, or after the last block alert (`block_alerts_due == 6`).
 Register at most one active watchdog per chain via `chain-ctl watchdog --dir <dir> --scheduler <name> --ref <job-id>` (and `--clear` on completion) to avoid duplicate monitors.
-**Re-arming after `BLOCKED` recovery:** When you resolve a `BLOCKED` link and call `chain-ctl unblock --dir <dir> --link <id> --attempt <att> --operator --reason "..."` (live tab) or `chain-ctl resume --dir <dir>` (fresh attempt), clear the prior stopped watchdog (`chain-ctl watchdog --dir <dir> --clear`) and register a fresh recurring watchdog if you still want automated monitoring during the rest of the chain.
+**Re-arming:** A watchdog that is still running needs nothing after `unblock` or `resume`; return it to the 5-minute interval. If it stopped after the last block alert, run `chain-ctl watchdog --dir <dir> --clear` and register a new one.
 
 ## Crash, Cap & Reboot Recovery Playbook
 
@@ -83,6 +86,8 @@ Register at most one active watchdog per chain via `chain-ctl watchdog --dir <di
      - `resume` refuses while the prior attempt pane is still alive (`unsafe_resume`); exit the old tab cleanly first if you intentionally want a fresh `att-02`, or use `chain-ctl unblock --operator` to stay in the live tab.
      - `resume` verifies worktree ownership/branch, preserves all existing commits and uncommitted edits in place (never resets or recreates the branch), allocates a fresh `attempt_id`, and relaunches with recovery instructions in `brief.md`.
      - If `attempt >= max_attempts`, inspect why it failed repeatedly before passing `--force-retry` (`--force-retry` overrides `max_attempts` only — it never refills review budget or overrides `UNKNOWN` health).
+   - **For the exact command:** copy `operator_recovery` from `chain-ctl status`. It already holds the attempt ID and required flags, and matches whether the tab is alive.
+   - **If `blocker_code` is `environment` or a launch failed with `low_disk_space`:** no design decision is needed. Repair the condition, then run the printed command. `prune` reports `reclaimed_bytes`, and each `skipped[]` entry says why a worktree or its build output was kept. Worktrees left by other chains are never touched.
 4. **If `REVIEWER_DEGRADED` or `review_infra_failure`:**
    - Re-authenticate or fix quota for the degraded reviewer CLI, verify with `chain-ctl preflight --dir <dir> --probe-auth`, and clear the infra gate via `chain-ctl review-budget --dir <dir> --link <id> --operator --reset-infra-failures --reason "re-authenticated <cli>"`. If the link is `blocked` in a live tab, also run `chain-ctl unblock --dir <dir> --link <id> --attempt <attempt_id> --operator --reason "reviewer auth restored"` so the live tab can run `chain-ctl review` again (or exit the tab and run `chain-ctl resume` for a fresh attempt).
 5. **If `AMBIGUOUS`:**

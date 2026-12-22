@@ -28,6 +28,7 @@ import sys
 sys.dont_write_bytecode = True
 
 import argparse
+import concurrent.futures
 import contextlib
 import dataclasses
 import datetime
@@ -67,7 +68,11 @@ DEFAULT_REVIEW_CHURN_WARN_RATIO = 1.0
 DEFAULT_CI_AUDIT_DIFF_WARN_LINES = 1500
 MAX_REVIEWERS_COUNT = 4
 MAX_REVIEWER_TIMEOUT_SEC = 1800
-REVIEW_DIFF_PATCH_MAX_BYTES = 512 * 1024
+REVIEW_DIFF_PATCH_MAX_BYTES = 512 * 1024  # per part; larger patches are split
+REVIEW_DIFF_PATCH_MAX_PARTS = 8
+DEFAULT_MIN_FREE_DISK_GIB = 10
+MAX_MIN_FREE_DISK_GIB = 1_000_000
+BLOCK_ALERT_HOURS = (0, 1, 3, 7, 15, 31)
 MAX_OUT_OF_SCOPE_ENTRIES = 32
 MAX_THREAT_MODEL_CHARS = 8000
 
@@ -80,6 +85,7 @@ BLOCKER_CODES = (
     "build_failure",
     "pr_escalation",
     "operator_hold",
+    "environment",
     "max_attempts_reached",
     "other",
 )
@@ -145,6 +151,9 @@ DEFAULT_DISPOSABLE_IGNORED = (
     "node_modules",
     ".venv",
 )
+# Large build output that a finished link's worktree may lose while its agent is still open.
+# Applies only to entries the chain also lists in `disposable_ignored`.
+RECLAIMABLE_BUILD_DIRS = ("target",)
 
 # Bounded startup barrier + attempt exit marker + CWD-relocating post-exit login shell wrapper.
 # Positional args: $0=shell, $1=fallback_cwd, $2=release_file, $3=abort_file, $4=exited_marker, $5..=agent argv.
@@ -932,6 +941,13 @@ def normalize_execution_policy(exec_cfg: dict[str, Any]) -> dict[str, Any]:
             maximum=20000,
             default=DEFAULT_CI_AUDIT_DIFF_WARN_LINES,
         ),
+        "min_free_disk_gib": require_int(
+            exec_cfg,
+            "min_free_disk_gib",
+            minimum=0,
+            maximum=MAX_MIN_FREE_DISK_GIB,
+            default=DEFAULT_MIN_FREE_DISK_GIB,
+        ),
     }
 
 
@@ -1100,6 +1116,7 @@ ALLOWED_EXECUTION_KEYS = {
     "max_transient_review_retries",
     "review_churn_warn_ratio",
     "ci_audit_diff_warn_lines",
+    "min_free_disk_gib",
 }
 
 ALLOWED_REVIEWER_KEYS = {
@@ -2248,6 +2265,10 @@ def transition_link(link: dict[str, Any], target_status: str) -> None:
     if target_status not in TRANSITIONS[cur]:
         raise ChainError(f"illegal transition for link {link['id']!r}: {cur} -> {target_status}", code="illegal_transition", exit_code=2)
     link["status"] = target_status
+    if target_status == "blocked":
+        link["blocked_at"] = utc_now()
+    else:
+        link.pop("blocked_at", None)
 
 
 def is_paused(data: dict[str, Any], pause_path: Path) -> tuple[bool, str | None]:
@@ -2290,6 +2311,11 @@ def select_next_todo(data: dict[str, Any], requested_id: str | None = None) -> d
         if lk["status"] == "todo" and deps_satisfied(data, lk):
             return lk
     return None
+
+
+def block_alerts_due(blocked_seconds: int) -> int:
+    """How many owner alerts a block of this age should have produced (gaps grow, then stop)."""
+    return sum(1 for hours in BLOCK_ALERT_HOURS if blocked_seconds >= hours * 3600)
 
 
 def compute_overall_state(data: dict[str, Any], pause_path: Path) -> dict[str, Any]:
@@ -3759,13 +3785,13 @@ def cmd_preflight(args: argparse.Namespace) -> dict[str, Any]:
     return {"ok": True, "verb": "preflight", "checks": checks, "warnings": warnings}
 
 
-def _probe_reviewer_auth(cli: str) -> dict[str, Any]:
+def _probe_reviewer_auth(cli: str, *, cwd: str | None = None) -> dict[str, Any]:
     env = dict(os.environ)
     if cli == "claude":
         env.pop("ANTHROPIC_API_KEY", None)
-        res = run_bounded(["claude", "-p", "--permission-mode", "plan", "--tools", "", "--", "Reply with exactly OK"], env=env, timeout=30.0)
+        res = run_bounded(["claude", "-p", "--permission-mode", "plan", "--tools", "", "--", "Reply with exactly OK"], cwd=cwd, env=env, timeout=30.0)
     elif cli == "codex":
-        res = run_bounded(["codex", "exec", "--sandbox", "read-only", "-"], stdin_bytes=b"Reply with exactly OK\n", env=env, timeout=45.0)
+        res = run_bounded(["codex", "exec", "--sandbox", "read-only", "-"], stdin_bytes=b"Reply with exactly OK\n", cwd=cwd, env=env, timeout=45.0)
     else:
         return {"probed": False, "note": f"no auth probe for {cli}"}
     combined = (res.stdout + "\n" + res.stderr).strip()
@@ -4365,6 +4391,7 @@ def _launch_reserved_attempt(
     watch: bool,
     watch_timeout: float,
     caps: SiblingCapabilities,
+    login_failures: list[dict[str, str]],
 ) -> dict[str, Any]:
     """2-phase launch with complete pre-dispatch exception recovery, startup barrier, and attempt-ID merge (C1, C4, C5)."""
     data = store.read_unlocked()
@@ -4380,6 +4407,10 @@ def _launch_reserved_attempt(
 
     # Phase 2: ALL pre-dispatch external work wrapped so exceptions NEVER strand `starting` or claims (C4)!
     try:
+        if login_failures:
+            with store.transaction() as tx:
+                find_attempt(find_link(tx.data, link_id), attempt_id)["reviewer_login_failures"] = login_failures
+                tx.record_event("reviewer_login_failed", link_id=link_id, attempt_id=attempt_id, detail={"failures": login_failures})
         verify_remote_unchanged(repo_cfg)
         shell_path = resolve_login_shell()
         whoami = rex_json(["whoami", "--json"])
@@ -4612,6 +4643,10 @@ def _launch_reserved_attempt(
         "cli_trust_note": cli_trust_note,
         "sibling_spinoff": caps.mode,
         "kickoff": kickoff,
+        "warnings": [
+            f"reviewer {f['cli']!r} failed its login check ({f['classification']}); reviews will use the remaining reviewers"
+            for f in login_failures
+        ],
     }
     if not out["ok"]:
         raise ChainError(
@@ -4882,6 +4917,64 @@ def _acquire_claim_or_rollback(
         raise
 
 
+def free_disk_gib(path: Path) -> float | None:
+    """Free space on the volume holding `path` or its nearest existing parent (None when unreadable)."""
+    probe = path
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    try:
+        return shutil.disk_usage(probe).free / 1024**3
+    except OSError:
+        return None
+
+
+def _ensure_launch_disk_space(store: ChainStore, data: dict[str, Any], link: dict[str, Any], *, caps: SiblingCapabilities, verb: str) -> None:
+    """Refuse a launch on a nearly full volume, after reclaiming finished links' build output."""
+    required = normalize_execution_policy(data["execution"])["min_free_disk_gib"]
+    root = Path(data["worktree_root"])
+    free = free_disk_gib(root)
+    # Closeout needs no worktree and is what frees space, so it is never refused.
+    if link["kind"] == "closeout" or free is None or free >= required:
+        return
+    reclaimed = _reclaim_finished_links(store, caps=caps)
+    free = free_disk_gib(root)
+    if free is None or free >= required:
+        return
+    with store.transaction() as tx:
+        tx.record_event("launch_refused_low_disk", link_id=link["id"], detail={"free_gib": round(free, 1), "required_gib": required})
+    raise ChainError(
+        f"only {free:.1f} GiB free under {root}, below min_free_disk_gib={required}; link {link['id']!r} was not launched",
+        code="low_disk_space",
+        exit_code=2,
+        details={
+            "link_id": link["id"],
+            "free_gib": round(free, 1),
+            "required_gib": required,
+            "reclaimed_bytes": reclaimed,
+            "recovery_command": chain_ctl_command(verb, store.chain_dir),
+        },
+    )
+
+
+def _check_reviewer_logins(data: dict[str, Any], link: dict[str, Any]) -> list[dict[str, str]]:
+    """Probe each reviewer this chain can use, in parallel; a failure warns but never blocks a launch."""
+    if link["kind"] == "closeout":
+        return []
+    require_indep = bool(data["execution"].get("require_independent_reviewer", True))
+    clis = sorted({r["cli"] for r in data.get("reviewers", []) if not (require_indep and r["cli"] == data["execution"]["agent"])})
+    if not clis:
+        return []
+
+    def probe(cli: str) -> dict[str, str] | None:
+        if shutil.which(cli) is None:
+            return {"cli": cli, "classification": "not_installed"}
+        res = _probe_reviewer_auth(cli, cwd=data["repo"]["root"])
+        return None if res.get("ok") else {"cli": cli, "classification": str(res.get("classification") or f"exit_{res.get('exit_code')}")}
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(clis)) as pool:
+        return [f for f in pool.map(probe, clis) if f is not None]
+
+
 def cmd_next(args: argparse.Namespace) -> dict[str, Any]:
     chain_dir = resolve_chain_dir_arg(args.dir)
     store = ChainStore(chain_dir)
@@ -4927,6 +5020,13 @@ def cmd_next(args: argparse.Namespace) -> dict[str, Any]:
                 details={"open_pr_numbers": [p.get("number") for p in open_prs], "truncated": len(open_prs) >= 100},
             )
 
+    login_failures: list[dict[str, str]] = []
+    if compute_overall_state(pre_data, store.pause_path)["state"] == "READY":
+        candidate = select_next_todo(pre_data, args.link)
+        if candidate is not None:
+            _ensure_launch_disk_space(store, pre_data, candidate, caps=caps, verb="next")
+            login_failures = _check_reviewer_logins(pre_data, candidate)
+
     prev_paused = dict(pre_data["paused"])
     prev_pause_file = store.pause_path.exists()
     with store.transaction() as tx:
@@ -4961,6 +5061,7 @@ def cmd_next(args: argparse.Namespace) -> dict[str, Any]:
         watch=not args.no_watch,
         watch_timeout=args.watch_timeout,
         caps=caps,
+        login_failures=login_failures,
     )
 
 
@@ -5349,8 +5450,8 @@ def _verdict_is_cleared(pv: dict[str, Any] | None) -> bool:
 
 
 def compute_git_diff_stats(wt: Path, rev_range: str) -> dict[str, Any]:
-    """Compute file/insertion/deletion counts for a git diff range via --numstat --no-renames."""
-    res = run_bounded(["git", "-C", str(wt), "diff", "--numstat", "--no-renames", rev_range], timeout=30.0)
+    """Compute file/insertion/deletion counts for a git diff range via --numstat, counting a moved file as a move."""
+    res = run_bounded(["git", "-C", str(wt), "diff", "--numstat", "--find-renames", rev_range], timeout=30.0)
     if res.returncode != 0 or res.timed_out or res.error or res.output_truncated:
         return {"available": False, "files": 0, "insertions": 0, "deletions": 0, "binary_files": 0}
     files = 0
@@ -5627,6 +5728,34 @@ def resolve_review_audit_target(
     }
 
 
+def split_patch(patch: str, max_bytes: int) -> list[str]:
+    """Split a patch into parts of at most `max_bytes`, between files where possible, losing no text."""
+    # Break units down only as far as needed: whole files, then lines, then characters.
+    units: list[str] = []
+    for file_patch in re.split(r"(?m)^(?=diff --git )", patch):
+        if len(file_patch.encode("utf-8", errors="replace")) <= max_bytes:
+            units.append(file_patch)
+            continue
+        for line in file_patch.splitlines(keepends=True):
+            if len(line.encode("utf-8", errors="replace")) <= max_bytes:
+                units.append(line)
+            else:
+                step = max(1, max_bytes // 4)  # a UTF-8 character is at most 4 bytes
+                units.extend(line[k : k + step] for k in range(0, len(line), step))
+
+    parts: list[list[str]] = [[]]
+    size = 0
+    for unit in units:
+        unit_size = len(unit.encode("utf-8", errors="replace"))
+        if parts[-1] and size + unit_size > max_bytes:
+            parts.append([])
+            size = 0
+        if unit:
+            parts[-1].append(unit)
+            size += unit_size
+    return ["".join(chunk) for chunk in parts]
+
+
 def generate_review_diff_artifacts(
     wt: Path,
     inv_dir: Path,
@@ -5639,14 +5768,14 @@ def generate_review_diff_artifacts(
 ) -> dict[str, Any]:
     """Generate bounded diff.patch, changed-files.txt, and prior-review.md accessible to Claude & Codex (I1, I3)."""
     diff_range = audit_target["diff_range"]
-    stat_res = run_bounded(["git", "-C", str(wt), "diff", "--stat", "--no-renames", diff_range], timeout=30.0)
+    stat_res = run_bounded(["git", "-C", str(wt), "diff", "--stat", "--find-renames", diff_range], timeout=30.0)
     if stat_res.returncode != 0 or stat_res.timed_out or stat_res.error:
         raise ChainError(
             f"git diff --stat failed for {diff_range}: {redact_text((stat_res.stderr or stat_res.error or 'timeout').strip())}",
             code="git_error",
             exit_code=1,
         )
-    raw_res = run_bounded(["git", "-C", str(wt), "diff", "--raw", "--no-renames", diff_range], timeout=30.0)
+    raw_res = run_bounded(["git", "-C", str(wt), "diff", "--raw", "--find-renames", diff_range], timeout=30.0)
     if raw_res.returncode != 0 or raw_res.timed_out or raw_res.error:
         raise ChainError(
             f"git diff --raw failed for {diff_range}: {redact_text((raw_res.stderr or raw_res.error or 'timeout').strip())}",
@@ -5654,9 +5783,9 @@ def generate_review_diff_artifacts(
             exit_code=1,
         )
     patch_res = run_bounded(
-        ["git", "-C", str(wt), "diff", "--no-renames", diff_range],
+        ["git", "-C", str(wt), "diff", "--find-renames", diff_range],
         timeout=45.0,
-        max_bytes=REVIEW_DIFF_PATCH_MAX_BYTES + 4096,
+        max_bytes=REVIEW_DIFF_PATCH_MAX_BYTES * REVIEW_DIFF_PATCH_MAX_PARTS + 4096,
     )
     if patch_res.returncode != 0 or patch_res.timed_out or patch_res.error:
         raise ChainError(
@@ -5671,11 +5800,11 @@ def generate_review_diff_artifacts(
         "## Diff Stat",
         stat_res.stdout.strip() or "(no file changes in range)",
         "",
-        "## Raw Changes (--no-renames)",
+        "## Raw Changes (--find-renames)",
         raw_res.stdout.strip() or "(none)",
     ]
     if audit_target["mode"] == "delta" and base_sha != audit_target["range_base"]:
-        overall_stat = run_bounded(["git", "-C", str(wt), "diff", "--stat", "--no-renames", f"{base_sha}..{actual_head}"], timeout=30.0)
+        overall_stat = run_bounded(["git", "-C", str(wt), "diff", "--stat", "--find-renames", f"{base_sha}..{actual_head}"], timeout=30.0)
         if overall_stat.returncode == 0 and not overall_stat.timed_out and overall_stat.error is None:
             changed_sections += [
                 "",
@@ -5685,23 +5814,22 @@ def generate_review_diff_artifacts(
     changed_text = "\n".join(changed_sections) + "\n"
 
     raw_patch = patch_res.stdout
-    patch_bytes = raw_patch.encode("utf-8", errors="replace")
+    patch_parts = split_patch(raw_patch, REVIEW_DIFF_PATCH_MAX_BYTES - 1024)
     diff_truncated = bool(
         stat_res.output_truncated
         or raw_res.output_truncated
         or patch_res.output_truncated
-        or len(patch_bytes) > REVIEW_DIFF_PATCH_MAX_BYTES
+        or len(patch_parts) > REVIEW_DIFF_PATCH_MAX_PARTS
     )
-    if len(patch_bytes) > REVIEW_DIFF_PATCH_MAX_BYTES:
-        raw_patch = patch_bytes[:REVIEW_DIFF_PATCH_MAX_BYTES].decode("utf-8", errors="replace")
+    patch_parts = patch_parts[:REVIEW_DIFF_PATCH_MAX_PARTS]
     if diff_truncated:
-        raw_patch += (
-            "\n\n# TRUNCATED: diff.patch exceeded controller size cap "
-            f"({REVIEW_DIFF_PATCH_MAX_BYTES} bytes). Inspect individual files via changed-files.txt "
-            "or report COVERAGE: PARTIAL if full inspection is not possible.\n"
+        patch_parts[-1] += (
+            "\n\n# TRUNCATED: the patch exceeded the controller size cap "
+            f"({REVIEW_DIFF_PATCH_MAX_PARTS} parts of {REVIEW_DIFF_PATCH_MAX_BYTES} bytes). "
+            "Read the remaining files listed in changed-files.txt directly.\n"
         )
     if not raw_patch.strip():
-        raw_patch = f"# Empty diff for range {diff_range}\n"
+        patch_parts = [f"# Empty diff for range {diff_range}\n"]
 
     prior_review_text: str | None = None
     if prev_ok_rev is not None:
@@ -5722,18 +5850,20 @@ def generate_review_diff_artifacts(
                 prior_review_text = None
 
     changed_path = inv_dir / "changed-files.txt"
-    patch_path = inv_dir / "diff.patch"
+    patch_paths = [inv_dir / ("diff.patch" if n == 1 else f"diff.part-{n:02d}.patch") for n in range(1, len(patch_parts) + 1)]
     prior_path = inv_dir / "prior-review.md" if prior_review_text is not None else None
     if not dry_run:
         ensure_private_dir(inv_dir, create=True)
         atomic_write_text(changed_path, changed_text, mode=0o600)
-        atomic_write_text(patch_path, raw_patch, mode=0o600)
+        for part_path, part_text in zip(patch_paths, patch_parts):
+            atomic_write_text(part_path, part_text, mode=0o600)
         if prior_path is not None and prior_review_text is not None:
             atomic_write_text(prior_path, prior_review_text, mode=0o600)
 
     return {
         "changed_files_path": str(changed_path),
-        "diff_patch_path": str(patch_path),
+        "diff_patch_path": str(patch_paths[0]),
+        "diff_patch_paths": [str(pp) for pp in patch_paths],
         "prior_review_path": str(prior_path) if prior_path is not None else None,
         "diff_truncated": diff_truncated,
     }
@@ -5789,9 +5919,12 @@ def render_review_envelope(
     threat_model = data.get("threat_model") or DEFAULT_THREAT_MODEL
     evidence_lines = [
         f"- Changed files summary: `{artifacts['changed_files_path']}`",
-        f"- Bounded diff patch: `{artifacts['diff_patch_path']}`"
-        + (" (**TRUNCATED** — inspect cited files directly or set `COVERAGE: PARTIAL`)" if artifacts.get("diff_truncated") else ""),
     ]
+    patch_paths = artifacts["diff_patch_paths"]
+    for n, patch_path in enumerate(patch_paths, start=1):
+        evidence_lines.append(f"- Diff patch (part {n} of {len(patch_paths)}): `{patch_path}`")
+    if artifacts.get("diff_truncated"):
+        evidence_lines.append("- **The patch is TRUNCATED.** Read the remaining files listed in the changed files summary directly.")
     if artifacts.get("prior_review_path"):
         evidence_lines.append(f"- Previous round findings (verify closure): `{artifacts['prior_review_path']}`")
 
@@ -5828,7 +5961,9 @@ def render_review_envelope(
         "## Authoritative Blocking Bar & Required Header\n"
         "- Only Critical or ship-breaking Important defects in scope, or unauthorized edits to fenced files / architectural blockers (ESCALATED), warrant VERDICT: FAIL.\n"
         "- Minor/Low style, documentation nits, or test-only polish when production code has zero blockers MUST NOT cause VERDICT: FAIL.\n"
-        "- Genuinely independent, pre-existing, or optional improvements outside this diff should be tagged [DEFER-OUT-OF-SCOPE] and MUST NOT cause VERDICT: FAIL.\n\n"
+        "- Genuinely independent, pre-existing, or optional improvements outside this diff should be tagged [DEFER-OUT-OF-SCOPE] and MUST NOT cause VERDICT: FAIL.\n"
+        "- COVERAGE measures files inspected. If the patch is truncated, read the remaining changed files directly; if any changed file stays uninspected, "
+        "set COVERAGE: PARTIAL and VERDICT: FAIL. Not being able to run tests does not make coverage PARTIAL; say so in the findings instead.\n\n"
         "Start your response with this exact 7-line contiguous header:\n"
         "VERDICT: PASS | FAIL\n"
         "CRITICAL: <integer>\n"
@@ -6974,6 +7109,127 @@ def _atomic_delete_local_branch(repo_root: str, branch: str, expected_sha: str, 
     return res.returncode == 0
 
 
+def _worktree_in_use(
+    store: ChainStore,
+    data: dict[str, Any],
+    lk: dict[str, Any],
+    *,
+    caller_cwd: Path,
+    caps: SiblingCapabilities,
+    whoami: RexResult,
+) -> dict[str, Any] | None:
+    """Why a finished link's worktree must stay, or None. `certain` is False when liveness could not be read."""
+    wt = Path(lk["worktree"])
+    if is_subpath(caller_cwd, wt) or is_subpath(wt, caller_cwd):
+        return {"link_id": lk["id"], "reason": "caller_cwd_inside_worktree", "certain": True}
+    obs = observe_link_health(data, lk, chain_dir=store.chain_dir, caps=caps, whoami=whoami, inv_status="unavailable", inv_sessions=[])
+    if obs["health"] not in ("EXITED_IDLE", "CLOSED", "NOT_LAUNCHED"):
+        return {"link_id": lk["id"], "reason": f"pane_not_exited ({obs['health']})", "detail": obs.get("detail"), "certain": obs["health"] != "UNKNOWN"}
+    cwd_ok, holders = list_worktree_cwd_holders(wt)
+    if not cwd_ok:
+        return {"link_id": lk["id"], "reason": "cwd_probe_uncertain", "certain": False}
+    if holders:
+        return {"link_id": lk["id"], "reason": f"worktree_occupied_by_pids ({holders})", "certain": True}
+    return None
+
+
+def _verify_finished_worktree(data: dict[str, Any], lk: dict[str, Any], registered: dict[str, dict[str, Any]]) -> tuple[dict[str, Any] | None, list[str]]:
+    """Confirm a done link's worktree is exactly what `complete` verified; return (refusal, disposable ignored paths)."""
+    wt = Path(lk["worktree"])
+    expected_sha = lk.get("completed_head_sha")
+    reg_entry = registered.get(os.path.realpath(wt))
+    if not reg_entry:
+        return {"reason": "worktree_not_registered_under_repo"}, []
+    if reg_entry.get("locked"):
+        return {"reason": "worktree_locked"}, []
+    if has_populated_submodules(wt):
+        return {"reason": "populated_submodules"}, []
+    try:
+        wt_info = verify_worktree_git_identity(wt, expected_common_dir=data["repo"]["common_dir"], expected_branch=lk["completed_branch"] or lk["branch"])
+    except ChainError as exc:
+        return {"reason": f"git_identity_changed: {exc.message}"}, []
+    if expected_sha and wt_info["head_sha"] != expected_sha:
+        return {"reason": "new_commits_added_since_complete"}, []
+    try:
+        st = git_status_classified(wt, disposable_ignored=data.get("disposable_ignored", []))
+    except ChainError as exc:
+        return {"reason": f"status_check_failed: {exc.message}"}, []
+    if st["dirty"] or st["untracked"] or st["unexpected_ignored"]:
+        return {
+            "reason": "worktree_not_clean",
+            "dirty": st["dirty"],
+            "untracked": st["untracked"],
+            "unexpected_ignored": st["unexpected_ignored"],
+        }, []
+    return None, st["disposable_ignored"]
+
+
+def _tree_bytes(root: Path) -> int:
+    """Allocated bytes under `root`, counting hard-linked files once and never following symlinks."""
+    total = 0
+    seen: set[tuple[int, int]] = set()
+    for dirpath, _, filenames in os.walk(root):
+        for name in filenames:
+            try:
+                st = os.lstat(os.path.join(dirpath, name))
+            except OSError:
+                continue
+            if (st.st_dev, st.st_ino) not in seen:
+                seen.add((st.st_dev, st.st_ino))
+                total += st.st_blocks * 512
+    return total
+
+
+def _reclaim_build_output(store: ChainStore, data: dict[str, Any], lk: dict[str, Any], registered: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Delete a finished link's git-ignored build directories, keeping its worktree, branch, and other files."""
+    wt = Path(lk["worktree"])
+    # Unlike worktree removal, this runs while an agent may be open, so an unverified commit is a refusal.
+    if not lk.get("completed_head_sha"):
+        return {"bytes": 0, "refused": "no_verified_completion_commit"}
+    refusal, disposable = _verify_finished_worktree(data, lk, registered)
+    if refusal is not None:
+        return {"bytes": 0, "refused": refusal["reason"]}
+    ignored = {rel.rstrip("/") for rel in disposable}
+    freed = 0
+    paths: list[str] = []
+    errors: list[str] = []
+    for name in RECLAIMABLE_BUILD_DIRS:
+        path = wt / name
+        if name not in ignored or path.is_symlink() or not path.is_dir():
+            continue
+        tracked = run_bounded(["git", "-C", str(wt), "ls-files", "-z", "--", name], timeout=20.0)
+        if tracked.returncode != 0 or tracked.timed_out or tracked.stdout:
+            errors.append(f"{name}: holds tracked files or could not be checked")
+            continue
+        before = _tree_bytes(path)
+        try:
+            shutil.rmtree(path)
+        except OSError as exc:
+            errors.append(f"{name}: {exc.strerror or exc}")
+        freed += before - (_tree_bytes(path) if path.exists() else 0)
+        paths.append(name)
+    if paths:
+        with store.transaction() as tx:
+            tx.record_event("reclaim", link_id=lk["id"], detail={"paths": paths, "bytes": freed, "errors": errors})
+    return {"bytes": max(0, freed), "paths": paths, "errors": errors}
+
+
+def _reclaim_finished_links(store: ChainStore, *, caps: SiblingCapabilities) -> int:
+    """Reclaim build output from every finished link, removing no worktree; return bytes freed."""
+    data = store.read_unlocked()
+    caller_cwd = Path(os.path.realpath(os.getcwd()))
+    whoami = rex_json(["whoami", "--json"])
+    registered = {os.path.realpath(w["path"]): w for w in list_registered_worktrees(Path(data["repo"]["root"])) if w.get("path")}
+    freed = 0
+    for lk in data["links"]:
+        if lk["status"] != "done" or lk["worktree_pruned"] or not lk.get("worktree") or not Path(lk["worktree"]).exists():
+            continue
+        in_use = _worktree_in_use(store, data, lk, caller_cwd=caller_cwd, caps=caps, whoami=whoami)
+        if in_use is None or in_use["certain"]:
+            freed += _reclaim_build_output(store, data, lk, registered)["bytes"]
+    return freed
+
+
 def _prune_safe_worktrees(
     store: ChainStore,
     *,
@@ -6997,20 +7253,12 @@ def _prune_safe_worktrees(
         if lk["status"] != "done" or lk["worktree_pruned"] or not lk.get("worktree"):
             continue
         wt = Path(lk["worktree"])
-        wt_real = os.path.realpath(wt)
 
-        if is_subpath(caller_cwd, wt) or is_subpath(wt, caller_cwd):
-            skipped.append({"link_id": lk["id"], "reason": "caller_cwd_inside_worktree"})
-            continue
-
-        obs = observe_link_health(data, lk, chain_dir=store.chain_dir, caps=caps, whoami=whoami, inv_status="unavailable", inv_sessions=[])
-        if obs["health"] not in ("EXITED_IDLE", "CLOSED", "NOT_LAUNCHED"):
-            skipped.append({"link_id": lk["id"], "reason": f"pane_not_exited ({obs['health']})", "detail": obs.get("detail")})
-            continue
-
-        cwd_ok, holders = list_worktree_cwd_holders(wt)
-        if not cwd_ok or holders:
-            skipped.append({"link_id": lk["id"], "reason": f"worktree_occupied_by_pids ({holders})" if holders else "cwd_probe_uncertain"})
+        in_use = _worktree_in_use(store, data, lk, caller_cwd=caller_cwd, caps=caps, whoami=whoami)
+        if in_use is not None:
+            # The worktree must stay, but a finished link no longer needs its build output.
+            in_use["reclaim"] = _reclaim_build_output(store, data, lk, registered) if in_use.pop("certain") else {"bytes": 0, "refused": in_use["reason"]}
+            skipped.append(in_use)
             continue
 
         br = lk["completed_branch"] or lk["branch"]
@@ -7030,40 +7278,9 @@ def _prune_safe_worktrees(
             pruned.append({"link_id": lk["id"], "already_absent": True, "branch_deleted": branch_deleted})
             continue
 
-        reg_entry = registered.get(wt_real)
-        if not reg_entry:
-            skipped.append({"link_id": lk["id"], "reason": "worktree_not_registered_under_repo"})
-            continue
-        if reg_entry.get("locked"):
-            skipped.append({"link_id": lk["id"], "reason": "worktree_locked"})
-            continue
-        if has_populated_submodules(wt):
-            skipped.append({"link_id": lk["id"], "reason": "populated_submodules"})
-            continue
-        try:
-            wt_info = verify_worktree_git_identity(wt, expected_common_dir=repo_cfg["common_dir"], expected_branch=br)
-        except ChainError as exc:
-            skipped.append({"link_id": lk["id"], "reason": f"git_identity_changed: {exc.message}"})
-            continue
-        if expected_sha and wt_info["head_sha"] != expected_sha:
-            skipped.append({"link_id": lk["id"], "reason": "new_commits_added_since_complete"})
-            continue
-
-        try:
-            st = git_status_classified(wt, disposable_ignored=data.get("disposable_ignored", []))
-        except ChainError as exc:
-            skipped.append({"link_id": lk["id"], "reason": f"status_check_failed: {exc.message}"})
-            continue
-        if st["dirty"] or st["untracked"] or st["unexpected_ignored"]:
-            skipped.append(
-                {
-                    "link_id": lk["id"],
-                    "reason": "worktree_not_clean",
-                    "dirty": st["dirty"],
-                    "untracked": st["untracked"],
-                    "unexpected_ignored": st["unexpected_ignored"],
-                }
-            )
+        refusal, _ = _verify_finished_worktree(data, lk, registered)
+        if refusal is not None:
+            skipped.append({"link_id": lk["id"], **refusal})
             continue
 
         rm_res = run_bounded(["git", "-C", repo_cfg["root"], "worktree", "remove", str(wt)], timeout=30.0)
@@ -7093,7 +7310,8 @@ def _prune_safe_worktrees(
             tx.record_event("prune", link_id=lk["id"], detail={"branch_deleted": branch_deleted, "tab_closed": t_lk["tab_closed"]})
         pruned.append({"link_id": lk["id"], "worktree": str(wt), "branch_deleted": branch_deleted, "tab_close": tab_close_result})
 
-    return {"pruned": pruned, "skipped": skipped}
+    reclaimed = sum(sk.get("reclaim", {}).get("bytes", 0) for sk in skipped)
+    return {"pruned": pruned, "skipped": skipped, "reclaimed_bytes": reclaimed}
 
 
 def cmd_prune(args: argparse.Namespace) -> dict[str, Any]:
@@ -7101,6 +7319,22 @@ def cmd_prune(args: argparse.Namespace) -> dict[str, Any]:
     caps = load_sibling_capabilities()
     res = _prune_safe_worktrees(store, caps=caps, close_tabs_if_auto=True)
     return {"ok": True, "verb": "prune", **res}
+
+
+def chain_ctl_command(verb: str, chain_dir: Path, *extra: str) -> str:
+    return shlex.join(["python3", str(Path(__file__).resolve()), verb, "--dir", str(chain_dir), *extra])
+
+
+def operator_recovery_commands(link: dict[str, Any], chain_dir: Path) -> dict[str, str]:
+    """Complete commands the operator can paste to clear a block (`live_tab` keeps the agent's context)."""
+    reason = f"cleared {link.get('blocker_code') or 'other'} block"
+    out: dict[str, str] = {}
+    if link.get("current_attempt_id"):
+        out["live_tab"] = chain_ctl_command(
+            "unblock", chain_dir, "--link", link["id"], "--attempt", link["current_attempt_id"], "--operator", "--reason", reason
+        )
+    out["exited_tab"] = chain_ctl_command("resume", chain_dir, "--reason", reason)
+    return out
 
 
 def cmd_block(args: argparse.Namespace) -> dict[str, Any]:
@@ -7208,12 +7442,13 @@ def cmd_block(args: argparse.Namespace) -> dict[str, Any]:
         )
         sf_mode = tx.data["execution"]["single_flight"]
         repo_hash = tx.data["repo"]["repo_hash"]
+        recovery = operator_recovery_commands(lk, store.chain_dir)
 
     # C6: NEVER release repo claim unless worker is positively stopped or unreleased barrier was aborted!
     if sf_mode == "repo" and attempt_id and can_release_claim:
         RepoClaimStore(repo_hash).compare_and_release(expected_chain_dir=store.chain_dir, expected_attempt_id=attempt_id)
 
-    return {"ok": True, "verb": "block", "link_id": args.link, "state": "BLOCKED", "code": blocker_code, "reason": clean_reason}
+    return {"ok": True, "verb": "block", "link_id": args.link, "state": "BLOCKED", "code": blocker_code, "reason": clean_reason, "operator_recovery": recovery}
 
 
 def cmd_unblock(args: argparse.Namespace) -> dict[str, Any]:
@@ -7701,6 +7936,9 @@ def cmd_resume(args: argparse.Namespace) -> dict[str, Any]:
                 verify_worktree_git_identity(wt, expected_common_dir=pre["repo"]["common_dir"], expected_branch=lk["branch"])
                 is_recovery_wt = True
 
+        _ensure_launch_disk_space(store, pre, lk, caps=caps, verb="resume")
+        login_failures = _check_reviewer_logins(pre, lk)
+
         observed_att_id = lk.get("current_attempt_id")
         observed_status = lk["status"]
         prev_blocker_reason = lk.get("blocker_reason")
@@ -7747,12 +7985,19 @@ def cmd_resume(args: argparse.Namespace) -> dict[str, Any]:
             watch=not args.no_watch,
             watch_timeout=args.watch_timeout,
             caps=caps,
+            login_failures=login_failures,
         )
         res["verb"] = "resume"
         res["recovered"] = True
         if grant_rounds is not None:
             res["grant_review_rounds"] = grant_rounds
         return res
+
+    login_failures = []
+    candidate = select_next_todo(pre)
+    if candidate is not None:
+        _ensure_launch_disk_space(store, pre, candidate, caps=caps, verb="resume")
+        login_failures = _check_reviewer_logins(pre, candidate)
 
     # Unpaused or paused READY chain -> reserve through unified _reserve_attempt_tx!
     with store.transaction() as tx:
@@ -7790,6 +8035,7 @@ def cmd_resume(args: argparse.Namespace) -> dict[str, Any]:
         watch=not args.no_watch,
         watch_timeout=args.watch_timeout,
         caps=caps,
+        login_failures=login_failures,
     )
     res["verb"] = "resume"
     return res
@@ -8007,6 +8253,24 @@ def cmd_status(args: argparse.Namespace) -> dict[str, Any]:
         latest_att = lk["attempts"][-1] if lk["attempts"] else None
         rstate = compute_link_review_state(data, lk)
         all_anomalies.extend(rstate["anomalies"])
+        recovery = None
+        if lk["status"] == "blocked":
+            recovery = operator_recovery_commands(lk, store.chain_dir)
+            if obs["health"] in ("ALIVE_ACTIVE", "ALIVE_IDLE", "UNACKED_IDLE", "STALLED_PROMPT", "STALLED_SILENT"):
+                recovery.pop("exited_tab")
+            elif obs["health"] != "UNKNOWN":
+                recovery.pop("live_tab", None)
+        login_failures = (latest_att or {}).get("reviewer_login_failures")
+        if login_failures and lk["status"] in ("starting", "running", "blocked"):
+            all_anomalies.append(
+                {
+                    "code": "REVIEWER_LOGIN_FAILED",
+                    "link_id": lk["id"],
+                    "attempt_id": lk.get("current_attempt_id"),
+                    "round": 0,
+                    "detail": "login check failed at launch: " + ", ".join(f"{f['cli']} ({f['classification']})" for f in login_failures),
+                }
+            )
         link_views.append(
             {
                 "id": lk["id"],
@@ -8029,6 +8293,7 @@ def cmd_status(args: argparse.Namespace) -> dict[str, Any]:
                 "tab_closed": lk["tab_closed"],
                 "blocker_reason": lk.get("blocker_reason"),
                 "blocker_code": lk.get("blocker_code"),
+                "operator_recovery": recovery,
                 "review_rounds": rstate["completed_rounds"],
                 "max_review_rounds": rstate["effective_cap"],
                 "latest_verdict": rstate["latest_verdict"],
@@ -8039,6 +8304,22 @@ def cmd_status(args: argparse.Namespace) -> dict[str, Any]:
         )
 
     all_anomalies.extend(compute_chain_reviewer_degradation(data))
+    if overall["state"] == "READY" and find_link(data, overall["next_link_id"])["kind"] != "closeout":
+        required = normalize_execution_policy(data["execution"])["min_free_disk_gib"]
+        free = free_disk_gib(Path(data["worktree_root"]))
+        if free is not None and free < required:
+            all_anomalies.append(
+                {
+                    "code": "LOW_DISK_SPACE",
+                    "link_id": overall["next_link_id"],
+                    "attempt_id": None,
+                    "round": 0,
+                    "detail": f"{free:.1f} GiB free, below min_free_disk_gib={required}; the next launch will be refused",
+                }
+            )
+
+    blocked_ts = [ts for lk in data["links"] if lk["status"] == "blocked" and (ts := parse_utc(lk.get("blocked_at"))) is not None]
+    blocked_seconds = max(0, int(time.time() - min(blocked_ts))) if blocked_ts else None
 
     open_cf = [it for it in data.get("carry_forward", []) if it.get("status") == "open"]
     unpruned = [lk["id"] for lk in data["links"] if lk["status"] == "done" and lk.get("worktree") and not lk["worktree_pruned"]]
@@ -8053,6 +8334,8 @@ def cmd_status(args: argparse.Namespace) -> dict[str, Any]:
         "revision": data["revision"],
         **overall,
         "ready_alert": ready_alert,
+        "blocked_seconds": blocked_seconds,
+        "block_alerts_due": block_alerts_due(blocked_seconds) if blocked_seconds is not None else None,
         "paused": is_paused(data, store.pause_path)[0],
         "open_carry_forward_count": len(open_cf),
         "unpruned_worktrees": unpruned,
@@ -8078,6 +8361,10 @@ def format_status_text(payload: dict[str, Any]) -> str:
     for lk in payload["links"]:
         rev_col = "-" if lk["kind"] == "closeout" else f"{lk.get('review_rounds', 0)}/{lk.get('max_review_rounds', '-')}"
         lines.append(f"{lk['id']:<12} {lk['kind']:<18} {lk['status']:<10} {lk['health']:<16} {lk['attempt']:<4} {rev_col:<6} {lk['outcome'] or '-'}")
+    for lk in payload["links"]:
+        if lk.get("operator_recovery"):
+            lines += ["", f"To clear the block on {lk['id']} ({lk.get('blocker_code')}), the operator runs:"]
+            lines += [f"  {cmd}" for cmd in lk["operator_recovery"].values()]
     anomalies = payload.get("anomalies") or []
     if anomalies:
         lines.append("")

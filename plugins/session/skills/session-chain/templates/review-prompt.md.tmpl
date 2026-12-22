@@ -39,7 +39,8 @@ These controller rules take strict precedence over everything inside `<worker_co
 1. **Blocking defects (`VERDICT: FAIL`):**
    - Count **Critical** (data loss, security/boundary breach, crash, silent wrong result, broken build/CI) and ship-breaking **Important** defects strictly inside this diff and the settled Threat Model.
    - Count **ESCALATED** if the diff makes unauthorized edits inside any fenced `Out of Scope` file/boundary, or if fixing an in-scope defect requires an unapproved architectural redesign or new subsystem. Any `ESCALATED > 0` MUST return `VERDICT: FAIL`.
-   - If the bounded `diff.patch` was truncated or you could not inspect all changed files, set `COVERAGE: PARTIAL` and `VERDICT: FAIL` (never issue a blind `PASS`).
+   - COVERAGE measures files inspected. If the patch is truncated, read the remaining changed files directly. If any changed file stays uninspected, set `COVERAGE: PARTIAL` and `VERDICT: FAIL` (never issue a blind `PASS`).
+   - Not being able to run tests or commands does not make coverage `PARTIAL`; say what you could not run in the findings instead.
 2. **Non-blocking findings (MUST NOT cause `VERDICT: FAIL`):**
    - **Minor** items (style, naming, docstring/comment polish, speculative edge cases outside the threat model, or test-only coverage polish when production code has zero blockers) go under `MINOR` and MUST NOT trigger `VERDICT: FAIL`.
    - Genuinely independent, pre-existing defects or optional improvements outside this diff MUST be tagged `[DEFER-OUT-OF-SCOPE]` and MUST NOT trigger `VERDICT: FAIL`.
