@@ -4948,6 +4948,16 @@ def free_disk_gib(path: Path) -> float | None:
         return None
 
 
+def _record_disk_event(store: ChainStore, verb: str, link_id: str, detail: dict[str, Any]) -> None:
+    """Record a disk event unless the disk is too full to write it: the refusal and its remedy matter more."""
+    try:
+        with store.transaction() as tx:
+            tx.record_event(verb, link_id=link_id, detail=detail)
+    except OSError as exc:
+        if exc.errno not in (errno.ENOSPC, errno.EDQUOT):
+            raise
+
+
 def _ensure_launch_disk_space(store: ChainStore, data: dict[str, Any], link: dict[str, Any], *, caps: SiblingCapabilities, override_gib: int | None, retry: list[str]) -> None:
     """Refuse a launch on a nearly full volume, after reclaiming finished links' build output."""
     if override_gib is not None and not 0 <= override_gib <= MAX_MIN_FREE_DISK_GIB:
@@ -4966,8 +4976,7 @@ def _ensure_launch_disk_space(store: ChainStore, data: dict[str, Any], link: dic
     free = free if rechecked is None else rechecked
     if override_gib is not None:
         retry = [*retry, "--min-free-disk-gib", str(override_gib)]
-    with store.transaction() as tx:
-        tx.record_event("launch_refused_low_disk", link_id=link["id"], detail={"free_gib": round(free, 1), "required_gib": required})
+    _record_disk_event(store, "launch_refused_low_disk", link["id"], {"free_gib": round(free, 1), "required_gib": required})
     raise ChainError(
         f"only {free:.1f} GiB free under {root}, below min_free_disk_gib={required}; link {link['id']!r} was not launched",
         code="low_disk_space",
@@ -6676,6 +6685,9 @@ def cmd_review(args: argparse.Namespace) -> dict[str, Any]:
             provider_failures.append({"cli": rcli, "classification": fail_cls})
 
         parsed_verdict = parse_review_verdict(winning_text) if winner is not None else None
+        # A reviewer cannot vouch for changes it was never shown; the owner can still override this receipt.
+        if artifacts["diff_truncated"] and _verdict_is_cleared(parsed_verdict):
+            parsed_verdict["coverage"] = "PARTIAL"
         if winner is not None and audit_target.get("empty_delta_after_fail") and _verdict_is_cleared(parsed_verdict):
             parsed_verdict = {
                 **parsed_verdict,
@@ -6861,6 +6873,8 @@ def cmd_review_budget(args: argparse.Namespace) -> dict[str, Any]:
             raise ChainError(f"cannot adjust review budget on terminal link {lk['id']!r} ({lk['status']!r})", code="illegal_transition", exit_code=2)
         now = utc_now()
         att = find_attempt(lk, lk["current_attempt_id"]) if lk.get("current_attempt_id") else None
+        if args.attempt:
+            att = require_current_attempt(lk, args.attempt)
 
         if grant is not None:
             new_extra = int(lk.get("review_extra_rounds_granted") or 0) + grant
@@ -7337,8 +7351,7 @@ def _reclaim_build_output(store: ChainStore, data: dict[str, Any], lk: dict[str,
         paths.append(name)
 
     if paths:
-        with store.transaction() as tx:
-            tx.record_event("reclaim", link_id=lk["id"], detail={"paths": paths, "bytes": freed})
+        _record_disk_event(store, "reclaim", lk["id"], {"paths": paths, "bytes": freed})
     out: dict[str, Any] = {"bytes": max(0, freed), "paths": paths}
     if refused is not None:
         out["refused"] = refused
@@ -7483,15 +7496,16 @@ def operator_recovery(data: dict[str, Any], link: dict[str, Any], chain_dir: Pat
     reason = f"{code} repaired" if mechanical else "<your decision>"
     notes: list[str] = [] if mechanical else ["Replace <your decision> with your answer; the worker acts on it."]
     commands: list[str] = []
+    guard = ["--attempt", att["attempt_id"]] if att is not None else []
 
     if ambiguous:
         notes.append("First confirm in Rex that no tab was opened for this attempt.")
         commands.append(
-            chain_ctl_command("block", chain_dir, "--link", lid, "--operator", "--reconciled-no-worker", "--code", code, "--reason", "no worker was started")
+            chain_ctl_command("block", chain_dir, "--link", lid, *guard, "--operator", "--reconciled-no-worker", "--code", code, "--reason", "no worker was started")
         )
     if code == "review_infra_failure":
         notes.append("Repair the reviewer login or quota first.")
-        commands.append(chain_ctl_command("review-budget", chain_dir, "--link", lid, "--operator", "--reset-infra-failures", "--reason", reason))
+        commands.append(chain_ctl_command("review-budget", chain_dir, "--link", lid, *guard, "--operator", "--reset-infra-failures", "--reason", reason))
 
     extra: list[str] = []
     rstate = compute_link_review_state(data, link)
@@ -7514,7 +7528,6 @@ def operator_recovery(data: dict[str, Any], link: dict[str, Any], chain_dir: Pat
         if link["attempt"] >= max_att:
             notes.append(f"All {max_att} attempts are used; --force-retry overrides that limit, so find out why they failed first.")
             extra.append("--force-retry")
-        guard = ["--attempt", att["attempt_id"]] if att is not None else []
         commands.append(chain_ctl_command("resume", chain_dir, "--link", lid, *guard, *extra, "--reason", reason))
     return {"note": " ".join(notes), "commands": commands}
 
@@ -7553,7 +7566,7 @@ def cmd_block(args: argparse.Namespace) -> dict[str, Any]:
             att["blocker_reason"] = clean_reason
             att["blocker_code"] = blocker_code
         elif lk.get("current_attempt_id"):
-            att = find_attempt(lk, lk["current_attempt_id"])
+            att = require_current_attempt(lk, attempt_id or lk["current_attempt_id"])
             att["blocker_reason"] = clean_reason
             att["blocker_code"] = blocker_code
             attempt_id = att["attempt_id"]
@@ -8534,7 +8547,7 @@ def cmd_status(args: argparse.Namespace) -> dict[str, Any]:
             )
 
     blocked_ts = [ts for lk in data["links"] if lk["status"] == "blocked" and (ts := parse_utc(lk.get("blocked_at"))) is not None]
-    blocked_seconds = max(0, int(time.time() - min(blocked_ts))) if blocked_ts else None
+    blocked_seconds = max(0, int(time.time() - max(blocked_ts))) if blocked_ts else None
 
     open_cf = [it for it in data.get("carry_forward", []) if it.get("status") == "open"]
     unpruned = [lk["id"] for lk in data["links"] if lk["status"] == "done" and lk.get("worktree") and not lk["worktree_pruned"]]
@@ -8849,6 +8862,7 @@ def build_parser() -> StrictArgumentParser:
     p_rb = sub.add_parser("review-budget", parents=[common], help="Operator-flagged review round budget grant, receipt-bound verdict override, or infra reset")
     p_rb.add_argument("--dir", help="Chain directory")
     p_rb.add_argument("--link", required=True, help="Link ID")
+    p_rb.add_argument("--attempt", help="Refuse unless this is still the link's current attempt")
     p_rb.add_argument("--operator", action="store_true", help="Explicit operator flag (required)")
     p_rb.add_argument("--grant", type=int, help="Grant N additional review rounds on this link (1..4)")
     p_rb.add_argument("--override-verdict", action="store_true", help="Authorize clearance for a specific non-PASS review receipt")
@@ -8874,7 +8888,7 @@ def build_parser() -> StrictArgumentParser:
     p_blk = sub.add_parser("block", parents=[common], help="Mark a link blocked, preserve its worktree, and halt advancement")
     p_blk.add_argument("--dir", help="Chain directory")
     p_blk.add_argument("--link", required=True, help="Link ID")
-    p_blk.add_argument("--attempt", help="Worker attempt ID (required unless --operator)")
+    p_blk.add_argument("--attempt", help="Attempt ID, refused if superseded (required unless --operator)")
     p_blk.add_argument("--operator", action="store_true", help="Operator override permitting block without worker attempt ID")
     p_blk.add_argument("--reconciled-no-worker", action="store_true", help="Operator attestation after inspecting Rex that an ambiguous launch created no worker")
     p_blk.add_argument("--code", choices=BLOCKER_CODES, default="other", help="Machine-readable blocker category")

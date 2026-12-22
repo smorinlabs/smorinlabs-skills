@@ -49,7 +49,7 @@ python3 <skill-dir>/scripts/chain-ctl status --dir <chain-dir> -o json
 Alert **only** on state transitions or deduplicated anomalies:
 - `state == "READY"` and `ready_alert == true` (`ready_seconds >= ready_alert_minutes * 60`)
 - `state in ("AMBIGUOUS", "COMPLETE")`
-- `state == "BLOCKED"`: alert when `block_alerts_due` is higher than at the last alert for the same `blocked_at` (each new block has its own), or once when it is `null`. It rises when the block starts and after 1, 3, 7, 15, and 31 hours, then stops. Include `blocker_reason` and the `operator_recovery` note and commands.
+- `state == "BLOCKED"`: alert when `block_alerts_due` is higher than at the last alert for the same `blocked_at` (each new block has its own), or once when it is `null` (the block predates this field). With several blocked links it follows the newest block. It rises when the block starts and after 1, 3, 7, 15, and 31 hours, then stops. Include `blocker_reason` and the `operator_recovery` note and commands.
 - Any active link with `health in ("STALLED_PROMPT", "STALLED_SILENT", "UNACKED_IDLE", "CRASHED")`
 - Any active link with `health == "UNKNOWN"` on **2 consecutive** polls
 - Any new entry in top-level `anomalies[]` (deduplicate alerts on the 4-tuple `(link_id, attempt_id, code, round)` so each round/condition alerts once):
@@ -63,7 +63,7 @@ Alert **only** on state transitions or deduplicated anomalies:
   - `REVIEWER_LOGIN_FAILED` (a reviewer failed its login check when the active link launched)
   - `LOW_DISK_SPACE` (the chain is `READY`, but free space is below `min_free_disk_gib`, so the next launch will be refused)
 
-Keep the watchdog running through `BLOCKED`, polling hourly instead of every 5 minutes. Stop it once `state == "COMPLETE"`, or after the last block alert (`block_alerts_due == 6`).
+Keep the watchdog running through `BLOCKED`, polling hourly instead of every 5 minutes. Stop it once `state == "COMPLETE"`, after the last block alert (`block_alerts_due == 6`), or after the single alert for a `null` count.
 Register at most one active watchdog per chain via `chain-ctl watchdog --dir <dir> --scheduler <name> --ref <job-id>` (and `--clear` on completion) to avoid duplicate monitors.
 **Re-arming:** A watchdog that is still running needs nothing after `unblock` or `resume`; return it to the 5-minute interval. If it stopped after the last block alert, run `chain-ctl watchdog --dir <dir> --clear` and register a new one.
 

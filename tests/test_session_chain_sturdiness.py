@@ -7,6 +7,7 @@ was reviewed as 78 times its real size.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
@@ -393,6 +394,23 @@ def test_an_unreadable_second_disk_reading_does_not_clear_a_low_one(tmp_path: Pa
     assert exc.value.code == "low_disk_space"
 
 
+def test_a_completely_full_disk_still_reports_the_refusal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    ch = Chain(tmp_path)
+    wt, _, _ = ch.finish_first()
+    _in_process(ch, monkeypatch)
+    ch.set_execution(min_free_disk_gib=HUGE_GIB)
+
+    def full(*_a: Any, **_k: Any) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(chain_ctl, "atomic_write_text", full)
+    args = chain_ctl.build_parser().parse_args(["next", "--dir", str(ch.dir), "--no-watch"])
+    with pytest.raises(chain_ctl.ChainError) as exc:
+        chain_ctl.cmd_next(args)
+    assert exc.value.code == "low_disk_space" and exc.value.details["reclaimed_bytes"] > 0
+    assert "next --dir" in exc.value.details["recovery_command"] and not (wt / "target").exists()
+
+
 def test_next_never_launches_a_link_its_checks_did_not_cover(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     ch = Chain(tmp_path, links=TWO_LINKS)
     _in_process(ch, monkeypatch)
@@ -594,6 +612,9 @@ def test_an_old_recovery_command_cannot_act_on_a_newer_attempt(tmp_path: Path):
     ch.cli("block", "--link", "P01", "--operator", "--reason", "second question")
     code, res = _paste(ch, old, reason="first answer")
     assert code == 2 and res["error"]["code"] == "stale_attempt"
+    for args in (("block", "--reason", "x"), ("review-budget", "--reset-infra-failures", "--reason", "x")):
+        code, res, _ = ch.cli(args[0], "--link", "P01", "--attempt", att, "--operator", *args[1:])
+        assert code == 2 and res["error"]["code"] == "stale_attempt"
 
 
 def test_recovery_explains_an_unmet_prerequisite_or_another_active_link(tmp_path: Path):
@@ -686,6 +707,16 @@ def test_a_failed_resume_keeps_the_age_of_the_block(tmp_path: Path, monkeypatch:
             prev_blocked_at=link["blocked_at"],
         )
     assert ch.state()["links"][0]["status"] == "blocked" and ch.state()["links"][0]["blocked_at"] == before
+
+
+def test_alerts_follow_the_newest_block(tmp_path: Path):
+    ch = Chain(tmp_path, links=TWO_LINKS)
+    for lid in ("A", "B"):
+        ch.cli("block", "--link", lid, "--operator", "--reason", "hold")
+    st = ch.state()
+    st["links"][0]["blocked_at"] = "2020-01-01T00:00:00Z"
+    (ch.dir / "chain.json").write_text(json.dumps(st, indent=2) + "\n")
+    assert ch.cli("status")[1]["block_alerts_due"] == 1
 
 
 @pytest.mark.parametrize("hours,due", [(0, 1), (0.9, 1), (1.1, 2), (3.1, 3), (7.1, 4), (15.1, 5), (31.1, 6), (500, 6)])
@@ -808,6 +839,8 @@ def test_a_truncated_patch_tells_the_reviewer_to_fail_and_a_complete_one_does_no
         art = out["receipt"]["artifacts"]
         text = (Path(art["diff_patch_path"]).parent / "prompt.md").read_text()
         assert code == 0 and art["diff_truncated"] is truncated and (warning in text) is truncated
+        ready = ch.cli("complete", "--check-ready", "--link", "P01", "--attempt", att, "--outcome", "merged")[1]
+        assert ("review_verdict_failed" in json.dumps(ready)) is truncated, ready
         assert "Not being able to run tests" in text and "remaining changed files directly" not in text
 
 
