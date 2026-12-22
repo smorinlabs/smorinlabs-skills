@@ -59,10 +59,10 @@ and self-reconciling; and `carry-forward.md` is a derived view regenerated from
   `REVIEW_CAP_REACHED`, `REVIEW_CHURN_HIGH`, `CI_AUDIT_DIFF_HIGH`,
   `REVIEW_DIVERGING`, `REVIEW_EARLY_STOP`, `REVIEWER_DEGRADED`,
   `REVIEWER_LOGIN_FAILED`, `LOW_DISK_SPACE`).
-- **Disk space and recovery:** `prune` deletes `target/` from finished links
+- **Disk space and recovery:** `prune` deletes `target/` from merged links
   even while their agents stay open. `next` and `resume` refuse to launch below
-  `min_free_disk_gib` (default `10`). A blocked link prints the exact command
-  that clears it, and `--watchdog` repeats the alert at growing intervals.
+  `min_free_disk_gib` (default `10`). A blocked link prints the commands that
+  clear it, with a placeholder where the owner must decide, and `--watchdog` repeats the alert at growing intervals.
 - **Safe tab closeout & crash recovery:** Finished Rex tabs stay open until
   `closeout` (or opt-in `--auto-close-prev`). Automatic tab closure enforces
   single-pane, verified-idle, and caller-identity checks (refusing split panes

@@ -9,7 +9,7 @@ kind-specific rules below.
 1. **Acknowledge & Orient:**
    - Run `chain-ctl ack --dir <dir> --link <id> --attempt <attempt_id>` immediately.
    - Read `<chain-dir>/CHAIN.md`, `<attempt-dir>/brief.md`, and the scope files.
-   - Run `chain-ctl prune --dir <dir>` to clean up prior completed worktrees whose agents have exited, and to reclaim `target/` from finished links whose agents are still open (never touches a link that is not `done`).
+   - Run `chain-ctl prune --dir <dir>` to clean up prior completed worktrees whose agents have exited, and to reclaim `target/` from merged links whose agents are still open (never touches a link that is not `done`).
    - If this is a recovery attempt (`attempt > 1`), run `git status` and `git log -n 5` first and preserve valid prior work.
 2. **Sign-Off Gate (before heavy coding):**
    - Check `<chain-dir>/CHAIN.md` owner pre-approvals.
@@ -73,7 +73,7 @@ This section is the single authoritative review-triage and convergence protocol 
      - **Option A — Defer residue & ship:** list exact findings to defer/track externally and the receipt/head SHA for `review-budget --override-verdict` (paired with operator `chain-ctl unblock --operator` to finish shipping in the live tab, or `chain-ctl resume` if launching a fresh tab).
      - **Option B — Revert/simplify review-added machinery & run 1 capped round:** state exactly what review-added code will be removed before requesting `--grant-review-rounds 1` (via operator `chain-ctl unblock --operator --grant-review-rounds 1` in the live tab, or `chain-ctl resume --grant-review-rounds 1` in a fresh tab).
      - **Option C — Reset scope / redesign:** split or re-scope the link cleanly.
-  4. Leave the worktree and any open PR intact, call `chain-ctl block --code <reason_code> --reason "<summary>"`, show the owner the `operator_recovery` commands it returns verbatim, and stop. **Never self-unblock:** `chain-ctl unblock` is strictly operator-only; wait for the operator to run `unblock` (continuing in this live tab) or `resume` (spawning a fresh attempt).
+  4. Leave the worktree and any open PR intact, call `chain-ctl block --code <reason_code> --reason "<summary>"`, show the owner the `operator_recovery` note and commands it returns verbatim, and stop. **Never self-unblock:** `chain-ctl unblock` is strictly operator-only; wait for the operator to run `unblock` (continuing in this live tab) or `resume` (spawning a fresh attempt).
 
 ### Pre-Merge Gate & `pr-merge-flow` Coordination
 

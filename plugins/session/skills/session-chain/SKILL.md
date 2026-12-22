@@ -56,8 +56,9 @@ Bundled references:
   tip is unchanged, and zero dirty or unexpected ignored files exist.
 - **Build output does not wait for agent exit.** Interactive agents often stay
   open at their prompt, so `prune` cannot remove their worktree. For a finished
-  link it still deletes git-ignored `target/` once the branch, commit, lock, and
-  cleanliness checks pass, and reports `reclaimed_bytes`.
+  merged link it still deletes git-ignored `target/` once the branch, commit,
+  lock, and cleanliness checks pass, and reports `reclaimed_bytes`. A `target/`
+  that contains another Git checkout is kept.
 - **Permission & trust defaults (explicitly disclosed).** Unlike
   `session-spinoff` (where `--trust` is opt-in), `session-chain` enables
   per-run CLI folder trust flags by default (`--trust`) because unattended chains
@@ -150,7 +151,9 @@ report:
   `REVIEW_CHURN_HIGH`, `CI_AUDIT_DIFF_HIGH`, `REVIEW_DIVERGING`,
   `REVIEW_EARLY_STOP`, `REVIEWER_DEGRADED`, `REVIEWER_LOGIN_FAILED`,
   `LOW_DISK_SPACE`)
-- For a `blocked` link, the ready-to-paste `operator_recovery` command
+- For a `blocked` link, its `operator_recovery`: a `note` to read first and
+  the `commands` to run in order. Fill in any `<...>` placeholder; it marks a
+  decision that belongs to the owner
 - Open carry-forward count and unpruned worktrees
 - Next concrete action (if `READY`, `PAUSED`, `BLOCKED`, `STALLED_*`, `CRASHED`,
   or review anomalies active)
@@ -164,7 +167,8 @@ Run `python3 "$CHAIN_CTL" next --dir <chain-dir>` (with `--dry-run` if requested
 - Never skips past a `blocked` link.
 - Refuses with `low_disk_space` (exit `2`, link stays `todo`) when free space is
   below `min_free_disk_gib` even after reclaiming finished links' build output.
-  Report the `recovery_command` from the error details.
+  Report the `recovery_command` from the error details. `--min-free-disk-gib <n>`
+  overrides the minimum for one launch.
 - Re-checks each reviewer's login and lists failures in `warnings[]`. Relay them;
   they do not stop the launch.
 

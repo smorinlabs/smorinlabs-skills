@@ -21,7 +21,7 @@ ${ACK_CMD}
 ## Step 1 — Orient & Deferred Prune
 
 1. Read `${CHAIN_MD}` and `${SKILL_DIR}/references/link-protocols.md` (section for `${LINK_KIND}` and Phase 4 Bounded Convergence Loop).
-2. Clean up prior finished links (removes exited worktrees, reclaims `target/` from the rest):
+2. Clean up prior finished links (removes exited worktrees, reclaims `target/` from merged ones still open):
    ```sh
    ${PRUNE_CMD}
    ```
@@ -53,7 +53,7 @@ ${ACTION_COMMANDS}
 
 ## Hard Stop (Preserve Worktree, Do Not Advance)
 
-Pass a concise quoted blocker reason and a machine-readable `--code` (`review_round_cap_exceeded`, `review_divergence_bound`, `review_infra_failure`, `spec_departure`, `build_failure`, `pr_escalation`, `operator_hold`, `environment`, or `other`). On a full disk, run the prune command above once and retry before blocking with `environment`. Show the owner the `operator_recovery` commands this returns verbatim:
+Pass a concise quoted blocker reason and a machine-readable `--code` (`review_round_cap_exceeded`, `review_divergence_bound`, `review_infra_failure`, `spec_departure`, `build_failure`, `pr_escalation`, `operator_hold`, `environment`, or `other`). On a full disk, run the prune command above once and retry before blocking with `environment`. Show the owner the `operator_recovery` note and commands this returns verbatim:
 
 ```sh
 ${BLOCK_PREFIX} "Describe the blocker clearly" --code <reason_code>
