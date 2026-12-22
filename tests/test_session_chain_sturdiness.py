@@ -239,6 +239,44 @@ def test_reclaim_puts_target_back_if_the_worktree_changes_during_the_check(tmp_p
     assert (wt / "target" / "debug" / "app.bin").exists() and not list(wt.parent.glob(".reclaim-*"))
 
 
+@pytest.mark.parametrize("swap", ["target", "worktree"])
+def test_reclaim_never_deletes_a_replacement_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, swap: str):
+    ch = Chain(tmp_path)
+    wt, _, _ = ch.finish_first()
+    _in_process(ch, monkeypatch)
+    scan, calls = chain_ctl._scan_build_dir, []
+
+    def replace_after_first_scan(root: Path):
+        calls.append(root)
+        result = scan(root)
+        if len(calls) == 1:
+            if swap == "target":
+                (wt / "target").rename(tmp_path / "old-target")
+            else:
+                _git(ch.repo, "worktree", "remove", "--force", str(wt))
+                _git(ch.repo, "worktree", "add", str(wt), "feat/p01")
+            (wt / "target").mkdir()
+            (wt / "target" / "someone-elses.txt").write_text("keep")
+        return result
+
+    monkeypatch.setattr(chain_ctl, "_scan_build_dir", replace_after_first_scan)
+    res = chain_ctl._prune_safe_worktrees(
+        chain_ctl.ChainStore(ch.dir), caps=chain_ctl.load_sibling_capabilities(), close_tabs_if_auto=False
+    )
+    assert res["skipped"][0]["reclaim"]["refused"] == "replaced_during_check"
+    assert (wt / "target" / "someone-elses.txt").read_text() == "keep" and res["leftover_dirs"] == []
+
+
+def test_leftovers_are_reported_and_never_deleted(tmp_path: Path):
+    ch = Chain(tmp_path)
+    wt, _, _ = ch.finish_first()
+    left = wt.parent / f".reclaim-{ch.state()['chain_id']}-P01-0badc0de"
+    left.mkdir()
+    (left / "file").write_text("x")
+    _, out, _ = ch.cli("prune")
+    assert out["leftover_dirs"] == [str(left)] and (left / "file").exists()
+
+
 def test_reclaim_keeps_a_target_directory_that_holds_tracked_files(tmp_path: Path):
     ch = Chain(tmp_path)
     att, wt, _ = ch.start()
@@ -527,6 +565,68 @@ def test_low_disk_retry_command_keeps_the_owners_direction(tmp_path: Path):
     assert ch.cli("resume", "--no-watch", "--min-free-disk-gib", "0", "--reason", "use option B")[0] == 0
 
 
+def test_low_disk_retry_command_keeps_a_stricter_minimum(tmp_path: Path):
+    ch = Chain(tmp_path)
+    _, out, _ = ch.cli("next", "--no-watch", "--min-free-disk-gib", str(HUGE_GIB))
+    argv = shlex.split(out["error"]["details"]["recovery_command"])
+    assert argv[argv.index("--min-free-disk-gib") + 1] == str(HUGE_GIB)
+
+
+def test_an_old_recovery_command_cannot_act_on_a_newer_attempt(tmp_path: Path):
+    ch = Chain(tmp_path)
+    att, _, out = ch.start()
+    ch.cli("block", "--link", "P01", "--attempt", att, "--reason", "first question")
+    mark_worker_exited(ch.rex_state, ch.dir, "P01", att, out["rex"]["block_id"])
+    old = _recovery(ch)["commands"][0]
+    assert _paste(ch, old, reason="first answer")[0] == 0
+    ch.cli("block", "--link", "P01", "--operator", "--reason", "second question")
+    code, res = _paste(ch, old, reason="first answer")
+    assert code == 2 and res["error"]["code"] == "stale_attempt"
+
+
+def test_recovery_explains_an_unmet_prerequisite_or_another_active_link(tmp_path: Path):
+    ch = Chain(tmp_path)
+    ch.cli("block", "--link", "P01-CI", "--operator", "--reason", "hold")
+    rec = _recovery(ch)
+    assert rec["commands"] == [] and "waits for P01" in rec["note"]
+
+    second = tmp_path / "second"
+    second.mkdir()
+    ch2 = Chain(second, links=TWO_LINKS)
+    ch2.start()
+    ch2.cli("block", "--link", "B", "--operator", "--reason", "hold")
+    rec = _recovery(ch2)
+    assert rec["commands"] == [] and "Link A is active" in rec["note"]
+
+
+def test_recovery_grants_a_round_when_the_pass_was_for_an_older_commit(tmp_path: Path):
+    ch, att, wt, prompt = _review_chain(tmp_path, max_review_rounds=1)
+    assert ch.cli("review", "--link", "P01", "--attempt", att, "--prompt-file", str(prompt))[0] == 0
+    ch.cli("block", "--link", "P01", "--attempt", att, "--reason", "x")
+    assert "--grant-review-rounds" not in _recovery(ch)["commands"][0]
+    (wt / "late.py").write_text("A = 1\n")
+    _git(wt, "add", "late.py")
+    _git(wt, "commit", "-m", "late")
+    assert "--grant-review-rounds" in _recovery(ch)["commands"][0]
+
+
+def test_a_directed_resume_clears_an_earlier_divergence_stop(tmp_path: Path):
+    ch, att, wt, prompt = _review_chain(tmp_path, max_review_rounds=6)
+    (tmp_path / "rev.json").write_text(json.dumps({"claude": {"output": _make_verdict_header("FAIL", important=2) + "x\n"}}))
+    for n in range(4):
+        (wt / "a.py").write_text("".join(f"v{n}_{i} = {i}\n" for i in range(40)))
+        _git(wt, "add", "a.py")
+        _git(wt, "commit", "-m", f"r{n}")
+        _, out, _ = ch.cli("review", "--link", "P01", "--attempt", att, "--prompt-file", str(prompt))
+    assert out["convergence"]["early_stop_triggered"] is True
+    ch.cli("block", "--link", "P01", "--attempt", att, "--code", "review_divergence_bound", "--reason", "diverging")
+    launch = json.loads(ch.rex_state.read_text())["launches"][-1]
+    mark_worker_exited(ch.rex_state, ch.dir, "P01", att, launch["block_id"])
+    assert _paste(ch, _recovery(ch)["commands"][0], reason="simplify it")[0] == 0
+    assert ch.state()["links"][0]["review_early_stop_reset_round"] == 4
+    assert not [a for a in ch.cli("status")[1]["anomalies"] if a["code"] == "REVIEW_EARLY_STOP"]
+
+
 def test_resume_link_recovers_the_named_block_and_refuses_any_other(tmp_path: Path):
     ch = Chain(tmp_path, links=TWO_LINKS)
     for lid in ("A", "B"):
@@ -647,6 +747,8 @@ def test_small_fixes_after_a_large_move_do_not_look_like_runaway_churn(tmp_path:
         code, out, _ = ch.cli("review", "--link", "P01", "--attempt", att, "--prompt-file", str(prompt))
         assert code == 0 and out["convergence"]["early_stop_triggered"] is False
         assert out["convergence"]["baseline_changed_lines"] == 6000
+        if round_num == 1:
+            assert out["convergence"]["net_growth_ratio"] == 0
         (wt / f"fix{round_num}.py").write_text("a = 1\nb = 2\nc = 3\n")
         _git(wt, "add", "-A")
         _git(wt, "commit", "-m", f"fix {round_num}")

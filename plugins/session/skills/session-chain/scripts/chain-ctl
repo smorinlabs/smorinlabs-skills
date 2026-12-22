@@ -4847,6 +4847,12 @@ def _reserve_attempt_tx(
             }
         )
 
+    # As with `unblock`: the operator's direction answers the divergence stop, so the new attempt starts clean.
+    if mode == "resume_recover" and lk["status"] == "blocked" and clean_direction:
+        review_state = compute_link_review_state(data, lk)
+        if lk.get("blocker_code") == "review_divergence_bound" or review_state["early_stop_triggered"]:
+            lk["review_early_stop_reset_round"] = review_state["completed_rounds"]
+
     transition_link(lk, "starting")
     lk["attempt"] = next_num
     lk["current_attempt_id"] = attempt_id
@@ -4886,6 +4892,7 @@ def _acquire_claim_or_rollback(
     prev_blocker_reason: str | None = None,
     prev_blocker_code: str | None = None,
     prev_blocked_at: str | None = None,
+    prev_early_stop_reset_round: int | None = None,
     granted_review_rounds: int | None = None,
 ) -> None:
     """Acquire shared repo claim; on failure, roll back reservation AND restore exact previous pause/blocker/grant state (C6)."""
@@ -4910,8 +4917,9 @@ def _acquire_claim_or_rollback(
                 lk["current_attempt_id"] = lk["attempts"][-1]["attempt_id"] if lk["attempts"] else None
                 lk["blocker_reason"] = prev_blocker_reason
                 lk["blocker_code"] = prev_blocker_code
-                if prev_blocked_at:
+                if prev_status == "blocked":
                     lk["blocked_at"] = prev_blocked_at
+                    lk["review_early_stop_reset_round"] = prev_early_stop_reset_round
                 if granted_review_rounds:
                     lk["review_extra_rounds_granted"] = max(0, int(lk.get("review_extra_rounds_granted") or 0) - granted_review_rounds)
                     grants = lk.get("review_budget_grants") or []
@@ -4955,6 +4963,8 @@ def _ensure_launch_disk_space(store: ChainStore, data: dict[str, Any], link: dic
     if rechecked is not None and rechecked >= required:
         return
     free = free if rechecked is None else rechecked
+    if override_gib is not None:
+        retry = [*retry, "--min-free-disk-gib", str(override_gib)]
     with store.transaction() as tx:
         tx.record_event("launch_refused_low_disk", link_id=link["id"], detail={"free_gib": round(free, 1), "required_gib": required})
     raise ChainError(
@@ -4966,6 +4976,7 @@ def _ensure_launch_disk_space(store: ChainStore, data: dict[str, Any], link: dic
             "free_gib": round(free, 1),
             "required_gib": required,
             "reclaimed_bytes": reclaimed,
+            "leftover_dirs": _reclaim_leftovers(data),
             "recovery_command": chain_ctl_command(retry[0], store.chain_dir, *retry[1:]),
         },
     )
@@ -6119,7 +6130,9 @@ def compute_link_review_state(data: dict[str, Any], lk: dict[str, Any]) -> dict[
     net_growth_ratio = 0.0
     if baseline and latest_diff_vs_base and latest_diff_vs_base.get("available"):
         net_changed = int(latest_diff_vs_base.get("insertions", 0)) + int(latest_diff_vs_base.get("deletions", 0))
-        net_growth_ratio = (net_changed - baseline) / baseline
+        first = ok_revs[0].get("diff_vs_base") or {}
+        first_changed = int(first.get("insertions", 0)) + int(first.get("deletions", 0)) if first.get("available") else baseline
+        net_growth_ratio = (net_changed - first_changed) / max(1, first_changed)
 
     latest_rev = ok_revs[-1] if ok_revs else None
     latest_verdict = latest_rev.get("parsed_verdict") if latest_rev else None
@@ -7247,68 +7260,67 @@ def _build_dir_refusal(data: dict[str, Any], lk: dict[str, Any], registered: dic
     return None
 
 
+def _path_identity(path: Path) -> tuple[int, int, int]:
+    st = os.lstat(path)
+    return st.st_dev, st.st_ino, st.st_mtime_ns if stat.S_ISREG(st.st_mode) else 0
+
+
+def _reclaim_leftovers(data: dict[str, Any]) -> list[str]:
+    """Directories an interrupted or refused reclaim left behind. Reported, never deleted automatically."""
+    return sorted(str(p) for p in Path(data["worktree_root"]).glob(f".reclaim-{data['chain_id']}-*"))
+
+
 def _reclaim_build_output(store: ChainStore, data: dict[str, Any], lk: dict[str, Any], registered: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """Delete a merged link's git-ignored build directories, keeping its worktree, branch, and other files.
 
-    The agent may still be open, so each directory is first moved aside in one step, checked again, and
-    only then deleted. Anything swapped in meanwhile stays where it is.
+    The agent may still be open, so each directory is first moved aside in one step, then deleted only if
+    it is the same directory, in the same worktree, that passed every check. Otherwise it is put back.
     """
     wt = Path(lk["worktree"])
-    root = Path(data["worktree_root"])
-    prefix = f".reclaim-{data['chain_id']}-{lk['id']}-"
     freed = 0
     paths: list[str] = []
-    # Finish deletions that were already verified but interrupted.
-    for leftover in root.glob(f"{prefix}*.verified"):
-        if leftover.is_dir() and not leftover.is_symlink():
-            freed += _scan_build_dir(leftover)[0]
-            shutil.rmtree(leftover, ignore_errors=True)
-            paths.append(leftover.name)
-
     refused: str | None = None
     finished = parse_utc((lk["attempts"][-1] if lk["attempts"] else {}).get("finished_at"))
     if lk["outcome"] != "merged" or not lk.get("completed_head_sha") or finished is None:
-        refused = "no_verified_merge"
-    else:
-        try:
-            # Git writes a worktree's `.git` file once, so a later one means the path was reused.
-            if os.lstat(wt / ".git").st_mtime > finished + 1:
-                refused = "worktree_created_after_completion"
-        except OSError as exc:
-            refused = f"worktree_unreadable: {exc.strerror}"
+        return {"bytes": 0, "paths": [], "refused": "no_verified_merge"}
 
-    for name in RECLAIMABLE_BUILD_DIRS if refused is None else ():
+    for name in RECLAIMABLE_BUILD_DIRS:
         path = wt / name
         if path.is_symlink() or not path.is_dir() or name not in data.get("disposable_ignored", []):
             continue
-        refused = _build_dir_refusal(data, lk, registered, name, moved=False)
-        if refused is None:
-            size, refused = _scan_build_dir(path)
-        if refused is not None:
-            break
-        aside = root / f"{prefix}{secrets.token_hex(4)}"
         try:
+            before = [_path_identity(p) for p in (wt, wt / ".git", path)]
+            # Git writes a worktree's `.git` file once, so a later one means the path was reused.
+            if os.lstat(wt / ".git").st_mtime > finished + 1:
+                refused = "worktree_created_after_completion"
+                break
+            refused = _build_dir_refusal(data, lk, registered, name, moved=False)
+            size, unsafe = _scan_build_dir(path)
+            refused = refused or unsafe
+            if refused is not None:
+                break
+            aside = Path(data["worktree_root"]) / f".reclaim-{data['chain_id']}-{lk['id']}-{secrets.token_hex(4)}"
             os.rename(path, aside)
         except OSError as exc:
-            refused = f"could not move {name} aside: {exc.strerror}"
+            refused = f"could not check or move {name}: {exc.strerror}"
             break
         try:
-            refused = _build_dir_refusal(data, lk, registered, name, moved=True) or _scan_build_dir(aside)[1]
+            if [_path_identity(p) for p in (wt, wt / ".git", aside)] != before:
+                refused = "replaced_during_check"
+            else:
+                current = {os.path.realpath(w["path"]): w for w in list_registered_worktrees(Path(data["repo"]["root"])) if w.get("path")}
+                refused = _build_dir_refusal(data, lk, current, name, moved=True) or _scan_build_dir(aside)[1]
         except (OSError, ChainError) as exc:
             refused = f"re-check failed: {exc}"
         if refused is not None:
             try:
                 if not os.path.lexists(path):
                     os.rename(aside, path)
-                else:
-                    refused += f"; kept at {aside}"
-            except OSError:
-                refused += f"; kept at {aside}"
+            except OSError as exc:
+                refused += f"; not put back: {exc.strerror}"
             break
-        verified = aside.with_name(aside.name + ".verified")
-        os.rename(aside, verified)
-        shutil.rmtree(verified, ignore_errors=True)
-        freed += size - (_scan_build_dir(verified)[0] if verified.exists() else 0)
+        shutil.rmtree(aside, ignore_errors=True)
+        freed += size - (_scan_build_dir(aside)[0] if aside.exists() else 0)
         paths.append(name)
 
     if paths:
@@ -7417,7 +7429,7 @@ def _prune_safe_worktrees(
         pruned.append({"link_id": lk["id"], "worktree": str(wt), "branch_deleted": branch_deleted, "tab_close": tab_close_result})
 
     reclaimed = sum(sk.get("reclaim", {}).get("bytes", 0) for sk in skipped)
-    return {"pruned": pruned, "skipped": skipped, "reclaimed_bytes": reclaimed}
+    return {"pruned": pruned, "skipped": skipped, "reclaimed_bytes": reclaimed, "leftover_dirs": _reclaim_leftovers(data)}
 
 
 def cmd_prune(args: argparse.Namespace) -> dict[str, Any]:
@@ -7447,6 +7459,12 @@ def operator_recovery(data: dict[str, Any], link: dict[str, Any], chain_dir: Pat
     if health == "UNKNOWN" and not ambiguous:
         return {"note": "Rex could not be read, so the tab's state is unknown. Fix Rex, then run status again.", "commands": []}
 
+    active = [l["id"] for l in data["links"] if l["status"] in ("starting", "running") and l["id"] != lid]
+    if active:
+        return {"note": f"Link {active[0]} is active. Wait for it to finish, then run status again.", "commands": []}
+    if not deps_satisfied(data, link):
+        return {"note": f"This link waits for {', '.join(link['depends_on'])}, not all of which are done. Finish those first.", "commands": []}
+
     # Repairing a machine or login needs no decision; anything else needs the operator's words.
     mechanical = code in ("environment", "review_infra_failure")
     reason = f"{code} repaired" if mechanical else "<your decision>"
@@ -7464,7 +7482,9 @@ def operator_recovery(data: dict[str, Any], link: dict[str, Any], chain_dir: Pat
 
     extra: list[str] = []
     rstate = compute_link_review_state(data, link)
-    if link["kind"] != "closeout" and rstate["rounds_remaining"] <= 0 and not rstate["latest_cleared"]:
+    head = run_bounded(["git", "-C", link["worktree"], "rev-parse", "HEAD"], timeout=10.0).stdout.strip() if link.get("worktree") else ""
+    cleared = rstate["latest_cleared"] and att is not None and head == att.get("reviewed_head_sha")
+    if link["kind"] != "closeout" and rstate["rounds_remaining"] <= 0 and not cleared:
         notes.append("No review rounds remain: set how many to grant (1-4), or use review-budget --override-verdict and drop that flag.")
         extra += ["--grant-review-rounds", "<1-4>"]
 
@@ -7479,7 +7499,8 @@ def operator_recovery(data: dict[str, Any], link: dict[str, Any], chain_dir: Pat
         if link["attempt"] >= max_att:
             notes.append(f"All {max_att} attempts are used; --force-retry overrides that limit, so find out why they failed first.")
             extra.append("--force-retry")
-        commands.append(chain_ctl_command("resume", chain_dir, "--link", lid, *extra, "--reason", reason))
+        guard = ["--attempt", att["attempt_id"]] if att is not None else []
+        commands.append(chain_ctl_command("resume", chain_dir, "--link", lid, *guard, *extra, "--reason", reason))
     return {"note": " ".join(notes), "commands": commands}
 
 
@@ -8000,7 +8021,7 @@ def cmd_resume(args: argparse.Namespace) -> dict[str, Any]:
     operator_reason = getattr(args, "reason", None)
     reject_placeholder_reason(operator_reason)
     retry = ["resume"]
-    for flag, value in (("--link", args.link), ("--grant-review-rounds", grant_rounds), ("--reason", operator_reason)):
+    for flag, value in (("--link", args.link), ("--attempt", args.attempt), ("--grant-review-rounds", grant_rounds), ("--reason", operator_reason)):
         if value is not None:
             retry += [flag, str(value)]
     if args.force_retry:
@@ -8043,6 +8064,13 @@ def cmd_resume(args: argparse.Namespace) -> dict[str, Any]:
                 code="link_mismatch",
                 exit_code=2,
             )
+
+    if args.attempt is not None and (recover_target is None or recover_target.get("current_attempt_id") != args.attempt):
+        raise ChainError(
+            f"attempt {args.attempt!r} is no longer the one waiting for recovery; run `chain-ctl status` for the current command",
+            code="stale_attempt",
+            exit_code=2,
+        )
 
     if grant_rounds is not None and recover_target is None:
         raise ChainError(
@@ -8114,6 +8142,7 @@ def cmd_resume(args: argparse.Namespace) -> dict[str, Any]:
         prev_blocker_reason = lk.get("blocker_reason")
         prev_blocker_code = lk.get("blocker_code")
         prev_blocked_at = lk.get("blocked_at")
+        prev_early_stop_reset_round = lk.get("review_early_stop_reset_round")
         with store.transaction() as tx:
             _, info = _reserve_attempt_tx(
                 tx,
@@ -8147,6 +8176,7 @@ def cmd_resume(args: argparse.Namespace) -> dict[str, Any]:
                 prev_blocker_reason=prev_blocker_reason,
                 prev_blocker_code=prev_blocker_code,
                 prev_blocked_at=prev_blocked_at,
+                prev_early_stop_reset_round=prev_early_stop_reset_round,
                 granted_review_rounds=grant_rounds,
             )
 
@@ -8857,6 +8887,7 @@ def build_parser() -> StrictArgumentParser:
     p_res = sub.add_parser("resume", parents=[common], help="Validate state, clear pause, and recover crashed link or advance READY chain")
     p_res.add_argument("--dir", help="Chain directory")
     p_res.add_argument("--link", help="Refuse unless this is the link that would be recovered or launched")
+    p_res.add_argument("--attempt", help="Refuse unless this is still the attempt being recovered")
     p_res.add_argument("--min-free-disk-gib", type=int, metavar="GIB", help="Free space this launch requires, overriding execution.min_free_disk_gib (0 disables the check)")
     p_res.add_argument("--force-retry", action="store_true", help="Override max_attempts cap (never overrides UNKNOWN or alive health)")
     p_res.add_argument("--grant-review-rounds", type=int, help="Grant N additional link-level review rounds (1..4) when recovering a blocked/crashed link")
