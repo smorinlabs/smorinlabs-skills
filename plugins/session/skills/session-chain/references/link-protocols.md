@@ -82,6 +82,58 @@ This section is the single authoritative review-triage and convergence protocol 
 - **Skip double deep review in `pr-merge-flow`:** When delegating PR merge to `pr-merge-flow`, **skip `pr-merge-flow` Step 8 deep review** (even if local config sets `deep-review: always`) because `chain-ctl review` already performed the independent cross-model audit. Keep bot-thread triage, CI gates, and `--match-head-commit`.
 - **Bot-fix commits during PR merge:** If `pr-merge-flow` pushes a commit fixing a PR bot or CI failure, `HEAD` changes. Re-run `chain-ctl review` and `chain-ctl complete --check-ready` on the new `HEAD` **before** merging. If the link review budget is exhausted, leave the PR open and call `chain-ctl block --code review_round_cap_exceeded` (both `chain-ctl unblock --operator` in the live tab and `chain-ctl resume` in a fresh tab safely exclude the link's own open PR under `block_on_open_prs`).
 
+## Pilot Review Rules
+
+**These apply only when your `brief.md` has a "Pilot Review Rules" section** (`review_rules: "pilot"` on the link). Every other link ignores this section. The owner can switch a link back while you work: if `chain-ctl review` returns `"review_rules": "standard"`, stop using these rules. Where these rules differ from Phase 4 above, these win. What clears a commit does not change: a reviewer `PASS` on the exact commit, or an owner override.
+
+### Core-purpose test (replaces "Fix" in Stage 2)
+
+Before fixing a confirmed finding, answer three questions in `<attempt-dir>/report.md`:
+
+1. Is it proven, by a reproduction or a traced code path?
+2. Does it break something this link promised or introduced?
+3. Is it worth a commit, compared with the code it adds and the review it needs?
+
+| Answers | Action |
+|---|---|
+| Three times yes, small in-scope fix | Fix it. Remove or simplify review-added code first where that closes the finding. |
+| Three times yes, but the fix needs a new mechanism (store, queue, retry layer, background worker) or an out-of-scope file | Stop **before coding**. Defer it, or `chain-ctl block --code spec_departure`. |
+| Any no | Defer or decline it, with one line of reasoning. |
+
+A failing required CI gate is always fixed. The test also governs broad instructions such as "fix all valid findings". The reviewer never sees your report, so a deferral does not turn its `FAIL` into a `PASS`: use the second judgment below, or ask the owner.
+
+### Second judgment of an unchanged commit
+
+If a finding is wrong or below the blocking bar, do not change code to satisfy it. Put the evidence (`file:line`, test output) in the prompt file and run `chain-ctl review` again on the same commit.
+
+- The same reviewer judges the same change once more. No other reviewer is tried. A `PASS` clears the commit.
+- It uses a round, and is allowed once per commit.
+- A malformed reply or an outage is not a judgment and uses no round. Read the files in `malformed_replies`, then run the same review again. When `chain-ctl` refuses more retries, block with `review_infra_failure`.
+- `merge_evidence_unavailable` means the merge can no longer be shown as the reviewer first saw it, for example because the remote is unreachable. No round is used. Fix the stated cause and retry.
+- If the second judgment also returns `FAIL`, no reviewer can clear that commit. Change the code or ask the owner.
+- It is not available for `ESCALATED` findings or `COVERAGE: PARTIAL`. Those need the owner or complete evidence.
+
+### Merging the default branch
+
+Merge it, resolve conflicts, commit, then run `chain-ctl review`. Once an earlier round has covered the whole link (`COVERAGE: COMPLETE`), the reviewer sees your commits and only the hand-made part of each merge, not the work that arrived from the default branch. The controller fetches the remote default branch to prove this. If it cannot, or if a Git merge driver, merge attribute, or replacement object could disguise a hand edit, the reviewer sees the whole range as usual.
+
+If all rounds are used, one extra round per link is allowed when all of these hold:
+
+- the last review was a `PASS`;
+- every commit since then is a merge of the default branch;
+- the resolution changes at most 200 lines and no binary file, and no binary file changed on both sides.
+
+Otherwise `review` refuses with `review_round_cap_exceeded` and gives the reason in `merge_round_refused`. Do not put other edits in the merge commit: the reviewer sees them, and they count toward the 200 lines.
+
+### Size signals and malformed replies
+
+- `cumulative_churn_high` and `ci_audit_diff_high` are still reported but no longer trigger `early_stop_triggered`. Treat them as a reason to demand more of new code. The other signals and the round cap still stop you.
+- A reply without a valid verdict header goes to the next reviewer (except in a second judgment, which has only one) and does not use a round. Read the files in `malformed_replies`, because they can still name a real defect.
+
+### Ask the owner once
+
+When a decision is needed, stop the disputed work at once and let checks that are already running finish. Then make one `chain-ctl block` call whose `--reason` summarises every open question. Put the questions in `report.md` as one numbered list, each with options and your recommendation.
+
 ## Per-Kind Protocols
 
 | Kind | Default Conditional | Allowed Outcomes | Protocol Focus |
