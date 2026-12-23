@@ -8,6 +8,7 @@ reviewer PASS on that exact commit.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -599,10 +600,62 @@ def test_altered_findings_give_no_re_judgment(tmp_path: Path):
 def test_rules_cannot_change_while_a_review_runs(tmp_path: Path):
     r = Review(tmp_path)
     st = r.ch.state()
-    st["links"][0]["attempts"][-1]["pending_review"] = {"review_id": "rev-x", "pid": 1}
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    for pid, blocked in ((os.getpid(), True), (gone.pid, False)):
+        st["links"][0]["attempts"][-1]["pending_review"] = {"review_id": "rev-x", "pid": pid}
+        (r.ch.dir / "chain.json").write_text(json.dumps(st, indent=2) + "\n")
+        _, out, _ = r.ch.cli("review-budget", "--link", "P01", "--review-rules", "standard", "--reason", "stop", "--operator")
+        assert (out.get("error", {}).get("code") == "review_in_progress") is blocked
+
+
+def test_a_worker_cannot_be_its_own_only_reviewer(tmp_path: Path):
+    with pytest.raises(AssertionError, match="no reviewer that may review it"):
+        Chain(tmp_path, execution={"agent": "claude"}, reviewers=[{"cli": "claude"}], links=[{"id": "P01", "kind": "implement", "title": "One", "branch": "feat/p01", "review_rules": "pilot"}])
+
+
+def test_a_pilot_link_whose_reviewers_were_removed_does_not_load(tmp_path: Path):
+    r = Review(tmp_path)
+    st = r.ch.state()
+    st["reviewers"] = []
     (r.ch.dir / "chain.json").write_text(json.dumps(st, indent=2) + "\n")
-    _, out, _ = r.ch.cli("review-budget", "--link", "P01", "--review-rules", "standard", "--reason", "stop", "--operator")
-    assert out["error"]["code"] == "review_in_progress"
+    _, out, _ = r.ch.cli("complete", "--link", "P01", "--attempt", r.att, "--outcome", "merged", "--check-ready")
+    assert out["error"]["code"] == "no_reviewers"
+
+
+def test_the_full_range_fallback_ignores_replaced_commits(tmp_path: Path):
+    r = Review(tmp_path)
+    r.reply(claude=PASS)
+    r.review()
+    _replaced_merge(r)
+    _, out = r.review()
+    assert "+E = 1" in _patch(out)
+
+
+def test_returning_to_a_failed_commit_does_not_reopen_it(tmp_path: Path):
+    r = Review(tmp_path, max_review_rounds=6)
+    r.reply(claude=FAIL())
+    r.review()
+    r.review()
+    r.commit("other.py", "O = 1\n")
+    r.review()
+    _git(r.wt, "reset", "--hard", "HEAD~1")
+    r.reply(claude=PASS)
+    assert r.review()[0] == 0 and not r.ready()
+
+
+def test_a_shallow_clone_falls_back_to_the_full_range(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    r = Review(tmp_path)
+    anchor = _git(r.wt, "rev-parse", "HEAD")
+    r.main_moves({"b.py": "B = 1\n"})
+    head = r.merge_main()
+
+    def no_common_ancestor(*_a: Any) -> Any:
+        raise chain_ctl.ChainError("no merge base", code="git_error", exit_code=1)
+
+    monkeypatch.setattr(chain_ctl, "_merge_sides", no_common_ancestor)
+    st = r.ch.state()
+    assert chain_ctl.inspect_default_merges(st, st["links"][0]["attempts"][-1], r.wt, anchor, head)["proven"] is False
 
 
 def test_a_re_judgment_respects_the_cap(tmp_path: Path):

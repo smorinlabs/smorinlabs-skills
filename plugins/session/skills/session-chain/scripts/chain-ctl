@@ -984,11 +984,12 @@ def validate_review_rules(value: Any, *, link_id: str) -> str:
     return value
 
 
-def require_pilot_reviewer(reviewers: list[Any], *, kind: str, link_id: str) -> None:
+def require_pilot_reviewer(reviewers: list[Any], *, kind: str, link_id: str, excluded_cli: str | None) -> None:
+    """`excluded_cli` is the worker's own agent when the chain requires an independent reviewer."""
     if kind == "closeout":
         raise ChainError(f"closeout link {link_id!r} has no review, so it cannot use the pilot review rules", code="schema_error", exit_code=2)
-    if not reviewers:
-        raise ChainError(f"link {link_id!r} cannot use the pilot review rules: the chain has no reviewers, so nothing would be reviewed", code="no_reviewers", exit_code=2)
+    if not any(isinstance(r, dict) and r.get("cli") != excluded_cli for r in reviewers):
+        raise ChainError(f"link {link_id!r} cannot use the pilot review rules: the chain has no reviewer that may review it", code="no_reviewers", exit_code=2)
 
 
 PRE_APPROVAL_CONFLICT_RE = re.compile(
@@ -1423,6 +1424,9 @@ def validate_chain_state(data: Any, *, chain_dir: Path | None = None) -> dict[st
             require_int(lk, "max_path_b_lines", minimum=100, maximum=20000)
         if lk.get("review_rules") is not None:
             validate_review_rules(lk["review_rules"], link_id=lid)
+            if link_is_pilot(lk):
+                excluded = exec_cfg.get("agent") if exec_cfg.get("require_independent_reviewer", True) else None
+                require_pilot_reviewer(data.get("reviewers") or [], kind=lk["kind"], link_id=lid, excluded_cli=excluded)
         if lk.get("audit_links") is not None:
             al = lk["audit_links"]
             if not isinstance(al, list) or not all(isinstance(x, str) for x in al):
@@ -4075,7 +4079,7 @@ def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
             max_path_b_override = require_int(raw_lk, "max_path_b_lines", minimum=100, maximum=20000)
         review_rules = validate_review_rules(raw_lk.get("review_rules", "standard"), link_id=lid)
         if review_rules == "pilot":
-            require_pilot_reviewer(reviewers, kind=kind, link_id=lid)
+            require_pilot_reviewer(reviewers, kind=kind, link_id=lid, excluded_cli=agent if req_indep else None)
         audit_links = raw_lk.get("audit_links", [])
         if not isinstance(audit_links, list) or not all(isinstance(x, str) for x in audit_links):
             raise ChainError(f"link {lid!r}.audit_links must be a list of strings", code="schema_error", exit_code=2)
@@ -5873,7 +5877,8 @@ def resolve_review_audit_target(
 
 
 # Local Git settings must not decide what the reviewer sees.
-MERGE_SHOW = ["show", "--remerge-diff", "--find-renames", "--ignore-submodules=none", "--no-ext-diff", "--no-textconv"]
+PLAIN_DIFF_FLAGS = ["--find-renames", "--ignore-submodules=none", "--no-ext-diff", "--no-textconv"]
+MERGE_SHOW = ["show", "--remerge-diff", *PLAIN_DIFF_FLAGS]
 
 
 def _merge_sides(wt: Path, first_parent: str, merged: str) -> tuple[set[str], set[str], bool]:
@@ -5925,7 +5930,8 @@ def _binary_files_changed_on_both_sides(wt: Path, merges: list[list[str]]) -> in
     for row in merges:
         incoming, own, _ = _merge_sides(wt, row[1], row[2])
         for name in incoming & own:
-            count += _numstat(wt, ["diff", "--numstat", "--no-renames", row[1], row[2], "--", f":(literal){name}"])["binary_files"]
+            stats = _numstat(wt, ["diff", "--numstat", "--no-renames", row[1], row[2], "--", f":(literal){name}"])
+            count += stats["binary_files"] if stats["available"] else 1
     return count
 
 
@@ -5946,7 +5952,10 @@ def inspect_default_merges(data: dict[str, Any], att: dict[str, Any], wt: Path, 
         return {"proven": False, "reason": f"more than {MERGE_REVIEW_MAX_COMMITS} commits since the last review"}
     if len(rows[0]) < 2 or rows[0][1] != anchor_sha or any(len(row) != 3 for row in merges):
         return {"proven": False, "reason": "the last reviewed commit was merged into another branch, or a merge has more than two parents"}
-    altered = _merge_replay_risk(wt, merges)
+    try:
+        altered = _merge_replay_risk(wt, merges)
+    except ChainError as exc:  # for example a shallow clone without the common ancestor
+        altered = str(exc)
     if altered:
         return {"proven": False, "reason": altered}
 
@@ -6023,6 +6032,20 @@ def _rejudge_target(lk: dict[str, Any], prev_ok_rev: dict[str, Any], head_sha: s
     return {**failed_target, "rejudges": prev_ok_rev["review_id"], "rejudge_reviewer": reviewer_index}
 
 
+def _commit_stands_failed(lk: dict[str, Any], head_sha: str) -> bool:
+    """Whether a complete or escalated FAIL on this commit was never withdrawn by a second judgment."""
+    failed = False
+    for r in _all_link_reviews(lk):
+        if r.get("ok") is not True or r.get("head_sha") != head_sha:
+            continue
+        pv = r.get("parsed_verdict") or {}
+        if _verdict_is_cleared(pv):
+            failed = failed and not r.get("rejudges")
+        elif r.get("rejudges") or (pv.get("escalated") or 0) > 0 or (pv.get("coverage") or "").upper() == "COMPLETE":
+            failed = True
+    return failed
+
+
 def plan_review_target(data: dict[str, Any], lk: dict[str, Any], att: dict[str, Any], wt: Path, head_sha: str, prev_ok_rev: dict[str, Any] | None) -> dict[str, Any]:
     """Choose what the reviewer sees, applying the pilot rules on links that use them."""
     if link_is_pilot(lk) and prev_ok_rev is not None:
@@ -6030,11 +6053,10 @@ def plan_review_target(data: dict[str, Any], lk: dict[str, Any], att: dict[str, 
         if rejudge is not None:
             return rejudge
     target = resolve_review_audit_target(data, lk, att, wt, head_sha, prev_ok_rev)
-    if link_is_pilot(lk) and prev_ok_rev is not None and prev_ok_rev.get("head_sha") == head_sha:
+    if link_is_pilot(lk):
+        target["plain_git"] = True
         # No second judgment is available here, so another reviewer must not clear a commit that was already judged and failed.
-        pv = prev_ok_rev.get("parsed_verdict") or {}
-        spent = any(r.get("ok") is True and r.get("rejudges") and r.get("head_sha") == head_sha for r in _all_link_reviews(lk))
-        if not _verdict_is_cleared(pv) and (spent or (pv.get("escalated") or 0) > 0 or (pv.get("coverage") or "").upper() == "COMPLETE"):
+        if _commit_stands_failed(lk, head_sha):
             target["empty_delta_after_fail"] = True
     if link_is_pilot(lk) and target["mode"] == "delta" and target["range_base"] != head_sha:
         found = inspect_default_merges(data, att, wt, target["range_base"], head_sha)
@@ -6101,17 +6123,18 @@ def generate_review_diff_artifacts(
     """Generate bounded diff.patch, changed-files.txt, and prior-review.md accessible to Claude & Codex (I1, I3)."""
     diff_range = audit_target["diff_range"]
     merges = proven_merges(audit_target)
-    diff_args = ["diff", "--find-renames", diff_range]
+    diff_args = ["diff", *(PLAIN_DIFF_FLAGS if audit_target.get("plain_git") else ["--find-renames"]), diff_range]
+    git = ["git", *(["--no-replace-objects"] if audit_target.get("plain_git") else []), "-C", str(wt)]
     if merges:
         diff_args = [*MERGE_SHOW, "--format=%n# commit %H%n# %s", *merges["commits"]]
-    stat_res = run_bounded(["git", "-C", str(wt), diff_args[0], "--stat", *diff_args[1:]], timeout=30.0)
+    stat_res = run_bounded([*git, diff_args[0], "--stat", *diff_args[1:]], timeout=30.0)
     if stat_res.returncode != 0 or stat_res.timed_out or stat_res.error:
         raise ChainError(
             f"git diff --stat failed for {diff_range}: {redact_text((stat_res.stderr or stat_res.error or 'timeout').strip())}",
             code="git_error",
             exit_code=1,
         )
-    raw_res = run_bounded(["git", "-C", str(wt), diff_args[0], "--raw", *diff_args[1:]], timeout=30.0)
+    raw_res = run_bounded([*git, diff_args[0], "--raw", *diff_args[1:]], timeout=30.0)
     if raw_res.returncode != 0 or raw_res.timed_out or raw_res.error:
         raise ChainError(
             f"git diff --raw failed for {diff_range}: {redact_text((raw_res.stderr or raw_res.error or 'timeout').strip())}",
@@ -6119,7 +6142,7 @@ def generate_review_diff_artifacts(
             exit_code=1,
         )
     patch_res = run_bounded(
-        ["git", "-C", str(wt), *diff_args],
+        [*git, *diff_args],
         timeout=45.0,
         max_bytes=REVIEW_DIFF_PATCH_MAX_BYTES * REVIEW_DIFF_PATCH_MAX_PARTS + 4096,
     )
@@ -6156,7 +6179,7 @@ def generate_review_diff_artifacts(
     raw_patch = patch_res.stdout
     if merges and not patch_res.output_truncated:
         missing = [sha for sha in merges["commits"] if f"# commit {sha}" not in raw_patch]
-        if missing or any(ln.startswith(("error:", "fatal:")) for ln in patch_res.stderr.splitlines()):
+        if missing or any(ln.startswith(("error:", "fatal:")) for res in (stat_res, raw_res, patch_res) for ln in res.stderr.splitlines()):
             raise ChainError("Git could not produce the merge evidence; check free disk space and retry", code="git_error", exit_code=1)
     patch_parts = split_patch(raw_patch, REVIEW_DIFF_PATCH_MAX_BYTES - 1024)
     diff_truncated = bool(
@@ -7236,9 +7259,12 @@ def cmd_review_budget(args: argparse.Namespace) -> dict[str, Any]:
                 exit_code=2,
             )
         if review_rules == "pilot":
-            require_pilot_reviewer(tx.data.get("reviewers") or [], kind=lk["kind"], link_id=lk["id"])
+            policy = tx.data["execution"]
+            require_pilot_reviewer(
+                tx.data.get("reviewers") or [], kind=lk["kind"], link_id=lk["id"], excluded_cli=policy["agent"] if policy["require_independent_reviewer"] else None
+            )
         if review_rules is not None:
-            if att is not None and att.get("pending_review") is not None:
+            if att is not None and _pid_is_alive((att.get("pending_review") or {}).get("pid")):
                 raise ChainError("a review is running; change the review rules after it finishes", code="review_in_progress", exit_code=2)
             lk["review_rules"] = review_rules
 
