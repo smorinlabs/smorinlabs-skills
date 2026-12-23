@@ -114,8 +114,21 @@ def test_unknown_rules_are_refused(tmp_path: Path):
         Chain(tmp_path, links=[{"id": "P01", "kind": "implement", "title": "One", "branch": "feat/p01", "review_rules": "loose"}])
 
 
+@pytest.mark.parametrize(
+    ("link", "reviewers"),
+    [
+        ({"kind": "implement", "branch": "feat/p01", "review_rules": "pilot"}, []),
+        ({"kind": "closeout", "review_rules": "pilot"}, [{"cli": "claude"}]),
+        ({"kind": "implement", "branch": "feat/p01", "review_rules": ""}, [{"cli": "claude"}]),
+    ],
+)
+def test_pilot_needs_a_reviewer_and_a_reviewed_link(tmp_path: Path, link: dict[str, Any], reviewers: list[Any]):
+    with pytest.raises(AssertionError, match="review"):
+        Chain(tmp_path, reviewers=reviewers, links=[{"id": "P01", "title": "One", **link}])
+
+
 def test_owner_switches_a_link_that_has_not_launched(tmp_path: Path):
-    ch = Chain(tmp_path, links=[{"id": "P01", "kind": "implement", "title": "One", "branch": "feat/p01"}])
+    ch = Chain(tmp_path, reviewers=[{"cli": "claude"}], links=[{"id": "P01", "kind": "implement", "title": "One", "branch": "feat/p01"}])
     st = ch.state()
     st["links"][0].pop("review_rules", None)  # a chain made by an older version
     (ch.dir / "chain.json").write_text(json.dumps(st, indent=2) + "\n")
@@ -283,7 +296,36 @@ def _merge_driver(r: Review) -> None:
     r.merge_main()
 
 
-@pytest.mark.parametrize("change", [_own_commit, _large_resolution, _binary_resolution, _unlanded_branch, _merge_driver])
+def _hand_merge(r: Review) -> None:
+    r.main_moves({"a.py": "A = 2\n"})
+    r.merge_main({"a.py": "A = 1\nA = 2\n"})
+
+
+def _union_attribute_added_later(r: Review) -> None:
+    """Built-in `union` would replay this hand-made result as automatic."""
+    _hand_merge(r)
+    info = Path(_git(r.wt, "rev-parse", "--path-format=absolute", "--git-path", "info/attributes"))
+    info.parent.mkdir(exist_ok=True)
+    info.write_text("*.py merge=union\n")
+
+
+def _union_by_default(r: Review) -> None:
+    _hand_merge(r)
+    _git(r.wt, "config", "merge.default", "union")
+
+
+def _replaced_merge(r: Review) -> None:
+    r.main_moves({"b.py": "B = 1\n"})
+    clean = r.merge_main()
+    _git(r.wt, "reset", "--hard", "HEAD~1")
+    real = r.merge_main({"evil.py": "E = 1\n" * 300})
+    _git(r.wt, "replace", real, clean)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [_own_commit, _large_resolution, _binary_resolution, _unlanded_branch, _merge_driver, _union_attribute_added_later, _union_by_default, _replaced_merge],
+)
 def test_the_extra_round_is_refused_for_anything_but_a_small_merge_of_main(tmp_path: Path, change):
     r = Review(tmp_path, max_review_rounds=1)
     r.reply(claude=PASS)
@@ -295,6 +337,68 @@ def test_the_extra_round_is_refused_for_anything_but_a_small_merge_of_main(tmp_p
     assert not r.ready()
 
 
+def test_choosing_one_side_of_a_binary_file_is_not_a_small_merge(tmp_path: Path):
+    r = Review(tmp_path, max_review_rounds=1)
+    r.commit("blob.bin", "\x00ours")
+    r.reply(claude=PASS)
+    r.review()
+    r.main_moves({"blob.bin": "\x00main"})
+    r.merge_main({"blob.bin": "\x00ours"})
+    _, out = r.review()
+    assert "binary" in out["error"]["details"]["merge_round_refused"] and not r.ready()
+
+
+def test_a_submodule_change_in_the_merge_is_shown_whatever_the_local_settings(tmp_path: Path):
+    r = Review(tmp_path)
+    r.reply(claude=PASS)
+    r.review()
+    r.main_moves({"b.py": "B = 1\n"})
+    _git(r.wt, "config", "diff.ignoreSubmodules", "all")
+    _git(r.wt, "fetch", "origin")
+    _git(r.wt, "merge", "--no-commit", "--no-ff", "origin/main")
+    _git(r.wt, "update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},vendored")
+    _git(r.wt, "commit", "-m", "merge main")
+    _, out = r.review()
+    assert "Subproject commit" in _patch(out)
+
+
+def test_a_replay_that_fails_quietly_is_never_taken_as_an_empty_merge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Without room for temporary objects Git prints an error, exits 0 and shows no changes."""
+    r = Review(tmp_path)
+    r.reply(claude=PASS)
+    r.review()
+    anchor = _git(r.wt, "rev-parse", "HEAD")
+    _hand_merge(r)
+    head = _git(r.wt, "rev-parse", "HEAD")
+    st = r.ch.state()
+    att = st["links"][0]["attempts"][-1]
+    real = chain_ctl.run_bounded
+    found = chain_ctl.inspect_default_merges(st, att, r.wt, anchor, head)
+    assert found["proven"] and found["resolution_lines"] > 0
+
+    def full_disk(cmd: list[str], **kw: Any) -> Any:
+        res = real(cmd, **kw)
+        if "--remerge-diff" in cmd:
+            res.stdout, res.stderr = "", "error: unable to create temporary object directory\n"
+        return res
+
+    monkeypatch.setattr(chain_ctl, "run_bounded", full_disk)
+    assert chain_ctl.inspect_default_merges(st, att, r.wt, anchor, head)["proven"] is False
+    target = {"mode": "delta", "diff_range": f"{anchor}..{head}", "range_base": anchor, "default_merges": found}
+    with pytest.raises(chain_ctl.ChainError, match="merge evidence"):
+        chain_ctl.generate_review_diff_artifacts(r.wt, tmp_path / "ev", target, anchor, head, None)
+
+
+def test_a_binary_file_forced_to_text_does_not_pass_as_a_small_resolution(tmp_path: Path):
+    r = Review(tmp_path, max_review_rounds=1)
+    r.reply(claude=PASS)
+    r.review()
+    r.main_moves({".gitattributes": "*.bin diff\n"})
+    r.merge_main({"blob.bin": "\x00\x01"})
+    _, out = r.review()
+    assert out["error"]["code"] == "review_round_cap_exceeded", out
+
+
 def test_the_extra_round_needs_an_earlier_pass(tmp_path: Path):
     r = Review(tmp_path, max_review_rounds=1)
     r.reply(claude=FAIL())
@@ -304,14 +408,14 @@ def test_the_extra_round_needs_an_earlier_pass(tmp_path: Path):
     assert r.review()[1]["error"]["code"] == "review_round_cap_exceeded"
 
 
-@pytest.mark.parametrize("change", [_unlanded_branch, _merge_driver])
+@pytest.mark.parametrize("change", [_unlanded_branch, _merge_driver, _union_attribute_added_later])
 def test_an_unproven_merge_is_reviewed_in_full(tmp_path: Path, change):
     r = Review(tmp_path)
     r.reply(claude=PASS)
     r.review()
     change(r)
     code, out = r.review()
-    assert code == 0 and ("+SIDE = 1" in _patch(out) or "+B = 1" in _patch(out))
+    assert code == 0 and any(ln in _patch(out) for ln in ("+SIDE = 1", "+B = 1", "+A = 2"))
 
 
 def test_standard_links_get_no_merge_round(tmp_path: Path):
@@ -420,6 +524,26 @@ def test_an_outage_does_not_use_up_the_re_judgment_or_reach_another_reviewer(tmp
     assert r.review()[0] == 0 and r.ready()
 
 
+@pytest.mark.parametrize("outage", [False, True])
+def test_a_passed_second_judgment_survives_another_review(tmp_path: Path, outage: bool):
+    r = Review(tmp_path, max_review_rounds=6)
+    r.reply(claude=FAIL())
+    r.review()
+    r.reply(claude=PASS)
+    r.review()
+    if outage:
+        r.reply(claude={"mode": "exec_error"})
+        r.review()
+        assert not r.ready()
+        r.reply(claude=PASS)
+    assert r.review()[0] == 0 and r.ready()
+    # A new finding on the same commit counts again, and the second judgment is spent.
+    r.reply(claude=FAIL())
+    r.review()
+    r.reply(claude=PASS)
+    assert r.review()[0] == 0 and not r.ready()
+
+
 def test_an_escalation_belongs_to_the_owner_not_a_re_judgment(tmp_path: Path):
     r = Review(tmp_path)
     r.reply(claude=_make_verdict_header("FAIL", escalated=1) + "[ESCALATED] fenced file\n")
@@ -427,6 +551,58 @@ def test_an_escalation_belongs_to_the_owner_not_a_re_judgment(tmp_path: Path):
     r.reply(claude=PASS)
     code, out = r.review()
     assert code == 0 and not out.get("rejudges") and not r.ready()
+
+
+@pytest.mark.parametrize("first", [FAIL(), _make_verdict_header("FAIL", escalated=1) + "[ESCALATED] fenced\n"])
+def test_another_reviewer_cannot_clear_a_failed_audit_of_merged_links(tmp_path: Path, first: str):
+    ch = Chain(
+        tmp_path,
+        reviewers=[{"cli": "claude"}, {"cli": "codex"}],
+        links=[
+            {"id": "P01", "kind": "implement", "title": "One", "branch": "feat/p01"},
+            {"id": "R01", "kind": "adversarial-review", "title": "Audit", "branch": "chore/r01", "depends_on": ["P01"], "review_rules": "pilot"},
+        ],
+    )
+    cfg, prompt = tmp_path / "rev.json", tmp_path / "p.md"
+    _install_configurable_reviewers(ch.bin_dir, cfg)
+    prompt.write_text("audit\n")
+    att, wt, _ = ch.start()
+    (wt / "feat.py").write_text("OK = 1\n")
+    _git(wt, "add", "-A")
+    _git(wt, "commit", "-m", "feat")
+    cfg.write_text(json.dumps({"claude": {"output": PASS}}))
+    assert ch.cli("review", "--link", "P01", "--attempt", att, "--prompt-file", str(prompt))[0] == 0
+    _git(wt, "push", "origin", "HEAD:refs/heads/main")
+    code, out, _ = ch.cli("complete", "--link", "P01", "--attempt", att, "--outcome", "merged")
+    assert code == 0, out
+    att, _, _ = ch.start()
+    audit = ("review", "--link", "R01", "--attempt", att, "--prompt-file", str(prompt))
+    cfg.write_text(json.dumps({"claude": {"output": first}, "codex": {"output": PASS}}))
+    ch.cli(*audit)
+    if "ESCALATED: 0" in first:
+        assert ch.cli(*audit)[1]["rejudges"]
+    cfg.write_text(json.dumps({"claude": {"mode": "exec_error"}, "codex": {"output": PASS}}))
+    code, out, _ = ch.cli(*audit)
+    assert code == 0 and out["parsed_verdict"]["parse_status"] == "empty_delta_after_fail"
+    assert out["convergence"]["latest_cleared"] is False
+
+
+def test_altered_findings_give_no_re_judgment(tmp_path: Path):
+    r = Review(tmp_path)
+    r.reply(claude=FAIL())
+    _, out = r.review()
+    Path(out["receipt"]["winner"]["output_path"]).write_text("nothing to see\n")
+    r.reply(claude=PASS)
+    assert not r.review()[1].get("rejudges") and not r.ready()
+
+
+def test_rules_cannot_change_while_a_review_runs(tmp_path: Path):
+    r = Review(tmp_path)
+    st = r.ch.state()
+    st["links"][0]["attempts"][-1]["pending_review"] = {"review_id": "rev-x", "pid": 1}
+    (r.ch.dir / "chain.json").write_text(json.dumps(st, indent=2) + "\n")
+    _, out, _ = r.ch.cli("review-budget", "--link", "P01", "--review-rules", "standard", "--reason", "stop", "--operator")
+    assert out["error"]["code"] == "review_in_progress"
 
 
 def test_a_re_judgment_respects_the_cap(tmp_path: Path):
@@ -465,5 +641,6 @@ def test_dry_run_previews_the_merge_evidence_without_writing(tmp_path: Path):
     before = (r.ch.dir / "chain.json").read_text()
     code, out = r.review("--dry-run")
     assert code == 0 and out["audit_target"]["default_merges"]["merge_only"] is True
+    assert (out["next_round"], out["effective_cap"], out["rounds_remaining"]) == (2, 2, 1)
     assert (r.ch.dir / "chain.json").read_text() == before
     assert _git(r.ch.repo, "for-each-ref", "refs/session-chain") == ""

@@ -108,17 +108,18 @@ If a finding is wrong or below the blocking bar, do not change code to satisfy i
 
 - The same reviewer judges the same change once more. No other reviewer is tried. A `PASS` clears the commit.
 - It uses a round, and is allowed once per commit.
+- If the second judgment also fails, no reviewer can clear that commit. Change the code or ask the owner.
 - It is not available for `ESCALATED` findings or `COVERAGE: PARTIAL`. Those need the owner or complete evidence.
 
 ### Merging the default branch
 
-Merge it, resolve conflicts, commit, then run `chain-ctl review`. The reviewer sees your commits and only the hand-made part of each merge, not the work that arrived from the default branch. The controller fetches the remote default branch to prove this. If it cannot, the reviewer sees the whole range as usual.
+Merge it, resolve conflicts, commit, then run `chain-ctl review`. Once an earlier round has covered the whole link (`COVERAGE: COMPLETE`), the reviewer sees your commits and only the hand-made part of each merge, not the work that arrived from the default branch. The controller fetches the remote default branch to prove this. If it cannot, or if a Git merge driver, merge attribute, or replacement object could disguise a hand edit, the reviewer sees the whole range as usual.
 
 If all rounds are used, one extra round per link is allowed when all of these hold:
 
 - the last review was a `PASS`;
 - every commit since then is a merge of the default branch;
-- the resolution changes at most 200 lines and no binary file.
+- the resolution changes at most 200 lines and no binary file, and no binary file changed on both sides.
 
 Otherwise `review` refuses with `review_round_cap_exceeded` and gives the reason in `merge_round_refused`. Do not put other edits in the merge commit: the reviewer sees them, and they count toward the 200 lines.
 

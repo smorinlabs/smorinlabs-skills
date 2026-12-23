@@ -984,6 +984,13 @@ def validate_review_rules(value: Any, *, link_id: str) -> str:
     return value
 
 
+def require_pilot_reviewer(reviewers: list[Any], *, kind: str, link_id: str) -> None:
+    if kind == "closeout":
+        raise ChainError(f"closeout link {link_id!r} has no review, so it cannot use the pilot review rules", code="schema_error", exit_code=2)
+    if not reviewers:
+        raise ChainError(f"link {link_id!r} cannot use the pilot review rules: the chain has no reviewers, so nothing would be reviewed", code="no_reviewers", exit_code=2)
+
+
 PRE_APPROVAL_CONFLICT_RE = re.compile(
     r"\b(?:fix|address|resolve|implement)\s+(?:all|every|any)\b[^.\n]*\bfindings?\b|\b(?:never|do not|don't)\s+(?:defer|decline)\b",
     re.IGNORECASE,
@@ -4066,7 +4073,9 @@ def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
         max_path_b_override = None
         if raw_lk.get("max_path_b_lines") is not None:
             max_path_b_override = require_int(raw_lk, "max_path_b_lines", minimum=100, maximum=20000)
-        review_rules = validate_review_rules(raw_lk.get("review_rules") or "standard", link_id=lid)
+        review_rules = validate_review_rules(raw_lk.get("review_rules", "standard"), link_id=lid)
+        if review_rules == "pilot":
+            require_pilot_reviewer(reviewers, kind=kind, link_id=lid)
         audit_links = raw_lk.get("audit_links", [])
         if not isinstance(audit_links, list) or not all(isinstance(x, str) for x in audit_links):
             raise ChainError(f"link {lid!r}.audit_links must be a list of strings", code="schema_error", exit_code=2)
@@ -5582,9 +5591,10 @@ def compute_git_diff_stats(wt: Path, rev_range: str, *, renames: bool = True) ->
     return _numstat(wt, ["diff", "--numstat", "--find-renames" if renames else "--no-renames", rev_range])
 
 
-def _numstat(wt: Path, git_args: list[str]) -> dict[str, Any]:
+def _numstat(wt: Path, git_args: list[str], *, strict: bool = False) -> dict[str, Any]:
+    """Run a --numstat command. `strict` also rejects any message on stderr: a failed merge replay still exits 0."""
     res = run_bounded(["git", "-C", str(wt), *git_args], timeout=30.0)
-    if res.returncode != 0 or res.timed_out or res.error or res.output_truncated:
+    if (strict and res.stderr.strip()) or res.returncode != 0 or res.timed_out or res.error or res.output_truncated:
         return {"available": False, "files": 0, "insertions": 0, "deletions": 0, "binary_files": 0}
     files = 0
     insertions = 0
@@ -5787,11 +5797,13 @@ def resolve_review_audit_target(
         }
 
     all_ok_revs = [r for r in _all_link_reviews(lk) if r.get("ok") is True]
+    # A second judgment that passed withdrew the findings before it (pilot links only).
+    withdrawn = max((i for i, r in enumerate(all_ok_revs, start=1) if r.get("rejudges") and r.get("head_sha") == actual_head and _verdict_is_cleared(r.get("parsed_verdict"))), default=0)
     prior_same_head_unresolved = any(
         r.get("head_sha") == actual_head
         and (r.get("parsed_verdict") or {}).get("parse_status") != "malformed"
         and not _verdict_is_cleared(r.get("parsed_verdict"))
-        for r in all_ok_revs
+        for r in all_ok_revs[withdrawn:]
     )
 
     def _has_complete_coverage(rev_item: dict[str, Any]) -> bool:
@@ -5860,6 +5872,63 @@ def resolve_review_audit_target(
     }
 
 
+# Local Git settings must not decide what the reviewer sees.
+MERGE_SHOW = ["show", "--remerge-diff", "--find-renames", "--ignore-submodules=none", "--no-ext-diff", "--no-textconv"]
+
+
+def _merge_sides(wt: Path, first_parent: str, merged: str) -> tuple[set[str], set[str], bool]:
+    """Files changed by the default branch and by the link since they last met, and whether a list was cut short."""
+    sides: list[set[str]] = []
+    truncated = False
+    for old, new in ((first_parent, merged), (merged, first_parent)):
+        res = run_bounded(["git", "-C", str(wt), "diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=none", f"{old}...{new}"], timeout=30.0)
+        if res.returncode != 0 or res.timed_out or res.error:
+            raise ChainError(f"git diff failed for merge parents {first_parent[:12]} and {merged[:12]}", code="git_error", exit_code=1)
+        truncated = truncated or res.output_truncated
+        sides.append({name for name in res.stdout.split("\0") if name})
+    return sides[0], sides[1], truncated
+
+
+def _merge_replay_risk(wt: Path, merges: list[list[str]]) -> str | None:
+    """Why replaying these merges could pass off a hand edit as automatic, if anything could make it do so."""
+    config = run_bounded(["git", "-C", str(wt), "config", "--get-regexp", r"^(merge\.(default|.*\.driver)|diff\..*\.binary)$"], timeout=10.0)
+    if config.returncode != 1:
+        return "a Git merge driver, default merge driver, or diff binary setting is configured"
+    replaced = run_bounded(["git", "-C", str(wt), "for-each-ref", "--count=1", "refs/replace"], timeout=10.0)
+    grafts = run_bounded(["git", "-C", str(wt), "rev-parse", "--path-format=absolute", "--git-path", "info/grafts"], timeout=10.0)
+    if replaced.returncode != 0 or replaced.stdout.strip() or grafts.returncode != 0 or Path(grafts.stdout.strip()).exists():
+        return "the repository uses Git replacement or graft objects"
+    changed: set[str] = set()
+    for row in merges:
+        incoming, own, truncated = _merge_sides(wt, row[1], row[2])
+        if truncated:
+            return "too many files changed to check their merge settings"
+        # Files added by hand in the merge commit itself are on neither side.
+        final = run_bounded(["git", "-C", str(wt), "diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=none", row[1], row[0]], timeout=30.0)
+        if final.returncode != 0 or final.timed_out or final.error or final.output_truncated:
+            return "could not list the files changed by the merge"
+        changed |= incoming | own | {name for name in final.stdout.split("\0") if name}
+    if not changed:
+        return None
+    attrs = run_bounded(["git", "-C", str(wt), "check-attr", "-z", "--stdin", "merge", "diff"], stdin_bytes="\0".join(sorted(changed)).encode("utf-8", "surrogateescape"), timeout=30.0)
+    if attrs.returncode != 0 or attrs.timed_out or attrs.error or attrs.output_truncated:
+        return "could not read the Git merge attributes"
+    # `diff` set outright makes Git count binary files as text; named diff drivers do not.
+    fields = attrs.stdout.split("\0")
+    special = [fields[i] for i in range(0, len(fields) - 2, 3) if (fields[i + 2] != "unspecified" if fields[i + 1] == "merge" else fields[i + 2] == "set")]
+    return f"a Git merge or diff attribute applies to {sanitize_single_line_cell(special[0])!r}" if special else None
+
+
+def _binary_files_changed_on_both_sides(wt: Path, merges: list[list[str]]) -> int:
+    """Git cannot merge these, so someone chose a version even when replaying the merge shows no difference."""
+    count = 0
+    for row in merges:
+        incoming, own, _ = _merge_sides(wt, row[1], row[2])
+        for name in incoming & own:
+            count += _numstat(wt, ["diff", "--numstat", "--no-renames", row[1], row[2], "--", f":(literal){name}"])["binary_files"]
+    return count
+
+
 def inspect_default_merges(data: dict[str, Any], att: dict[str, Any], wt: Path, anchor_sha: str, head_sha: str) -> dict[str, Any] | None:
     """Describe the commits since `anchor_sha` when some of them merge the default branch.
 
@@ -5875,12 +5944,11 @@ def inspect_default_merges(data: dict[str, Any], att: dict[str, Any], wt: Path, 
         return None
     if len(rows) > MERGE_REVIEW_MAX_COMMITS:
         return {"proven": False, "reason": f"more than {MERGE_REVIEW_MAX_COMMITS} commits since the last review"}
-    if rows[0][1] != anchor_sha or any(len(row) != 3 for row in merges):
+    if len(rows[0]) < 2 or rows[0][1] != anchor_sha or any(len(row) != 3 for row in merges):
         return {"proven": False, "reason": "the last reviewed commit was merged into another branch, or a merge has more than two parents"}
-    # Git replays each merge to show what was changed by hand; a custom driver could pass off a hand edit as automatic.
-    drivers = run_bounded(["git", "-C", str(wt), "config", "--get-regexp", r"^merge\..*\.driver$"], timeout=10.0)
-    if drivers.returncode != 1:
-        return {"proven": False, "reason": "a custom Git merge driver is configured"}
+    altered = _merge_replay_risk(wt, merges)
+    if altered:
+        return {"proven": False, "reason": altered}
 
     temp_ref = None
     try:
@@ -5895,9 +5963,9 @@ def inspect_default_merges(data: dict[str, Any], att: dict[str, Any], wt: Path, 
     if foreign:
         return {"proven": False, "reason": f"merge {foreign[0][:12]} brings in commits that are not on the default branch"}
 
-    resolution = _numstat(wt, ["show", "--remerge-diff", "--find-renames", "--numstat", "--format=", *(row[0] for row in merges)])
+    resolution = _numstat(wt, [*MERGE_SHOW, "--numstat", "--format=", *(row[0] for row in merges)], strict=True)
     if not resolution["available"]:
-        return {"proven": False, "reason": "Git could not replay the merge (needs Git 2.35 or later)"}
+        return {"proven": False, "reason": "Git could not replay the merge (needs Git 2.35 or later and room for temporary files)"}
     return {
         "proven": True,
         "reason": None,
@@ -5905,7 +5973,7 @@ def inspect_default_merges(data: dict[str, Any], att: dict[str, Any], wt: Path, 
         "merges": [{"commit": row[0], "first_parent": row[1], "merged": row[2]} for row in merges],
         "merge_only": len(merges) == len(rows),
         "resolution_lines": resolution["insertions"] + resolution["deletions"],
-        "resolution_binary_files": resolution["binary_files"],
+        "resolution_binary_files": resolution["binary_files"] + _binary_files_changed_on_both_sides(wt, merges),
     }
 
 
@@ -5945,6 +6013,9 @@ def _rejudge_target(lk: dict[str, Any], prev_ok_rev: dict[str, Any], head_sha: s
             return None
         receipt = json.loads(raw)
         failed_target, reviewer_index = receipt["audit_target"], receipt["winner"]["index"]
+        findings = read_private_text(Path(receipt["winner"]["output_path"]))
+        if hashlib.sha256(findings.encode("utf-8")).hexdigest() != receipt["winner"]["output_sha256"]:
+            return None
     except (ChainError, OSError, ValueError, KeyError, TypeError):
         return None
     if failed_target.get("empty_delta_after_fail"):
@@ -5959,6 +6030,12 @@ def plan_review_target(data: dict[str, Any], lk: dict[str, Any], att: dict[str, 
         if rejudge is not None:
             return rejudge
     target = resolve_review_audit_target(data, lk, att, wt, head_sha, prev_ok_rev)
+    if link_is_pilot(lk) and prev_ok_rev is not None and prev_ok_rev.get("head_sha") == head_sha:
+        # No second judgment is available here, so another reviewer must not clear a commit that was already judged and failed.
+        pv = prev_ok_rev.get("parsed_verdict") or {}
+        spent = any(r.get("ok") is True and r.get("rejudges") and r.get("head_sha") == head_sha for r in _all_link_reviews(lk))
+        if not _verdict_is_cleared(pv) and (spent or (pv.get("escalated") or 0) > 0 or (pv.get("coverage") or "").upper() == "COMPLETE"):
+            target["empty_delta_after_fail"] = True
     if link_is_pilot(lk) and target["mode"] == "delta" and target["range_base"] != head_sha:
         found = inspect_default_merges(data, att, wt, target["range_base"], head_sha)
         if found is not None:
@@ -5976,15 +6053,8 @@ def incoming_default_summary(wt: Path, merges: list[dict[str, str]]) -> tuple[st
     lines: list[str] = []
     truncated = False
     for m in merges:
-        both: list[set[str]] = []
-        for side in (m["merged"], m["first_parent"]):
-            other = m["first_parent"] if side == m["merged"] else m["merged"]
-            res = run_bounded(["git", "-C", str(wt), "diff", "--name-only", "--no-renames", f"{other}...{side}"], timeout=30.0)
-            if res.returncode != 0 or res.timed_out or res.error:
-                raise ChainError(f"git diff failed for merge {m['commit'][:12]}", code="git_error", exit_code=1)
-            truncated = truncated or res.output_truncated
-            both.append({ln for ln in res.stdout.splitlines() if ln})
-        incoming, own = both
+        incoming, own, cut = _merge_sides(wt, m["first_parent"], m["merged"])
+        truncated = truncated or cut
         lines += ["", f"## Merge {m['commit'][:12]}: brought in from the default branch (already merged there; not this link's work)", *(sorted(incoming) or ["(none)"])]
         lines += ["", "### Changed on both sides (check how the two changes work together)", *(sorted(incoming & own) or ["(none)"])]
     return "\n".join(lines), truncated
@@ -6033,7 +6103,7 @@ def generate_review_diff_artifacts(
     merges = proven_merges(audit_target)
     diff_args = ["diff", "--find-renames", diff_range]
     if merges:
-        diff_args = ["show", "--remerge-diff", "--find-renames", "--format=%n# commit %H%n# %s", *merges["commits"]]
+        diff_args = [*MERGE_SHOW, "--format=%n# commit %H%n# %s", *merges["commits"]]
     stat_res = run_bounded(["git", "-C", str(wt), diff_args[0], "--stat", *diff_args[1:]], timeout=30.0)
     if stat_res.returncode != 0 or stat_res.timed_out or stat_res.error:
         raise ChainError(
@@ -6084,6 +6154,10 @@ def generate_review_diff_artifacts(
     changed_text = "\n".join(changed_sections) + "\n"
 
     raw_patch = patch_res.stdout
+    if merges and not patch_res.output_truncated:
+        missing = [sha for sha in merges["commits"] if f"# commit {sha}" not in raw_patch]
+        if missing or any(ln.startswith(("error:", "fatal:")) for ln in patch_res.stderr.splitlines()):
+            raise ChainError("Git could not produce the merge evidence; check free disk space and retry", code="git_error", exit_code=1)
     patch_parts = split_patch(raw_patch, REVIEW_DIFF_PATCH_MAX_BYTES - 1024)
     diff_truncated = bool(
         stat_res.output_truncated
@@ -6178,7 +6252,7 @@ def render_review_envelope(
                 "- The patch shows each commit made since the last review. For a merge of the default branch it shows only what was changed by hand: "
                 "the difference between Git's automatic merge and the committed result.\n"
                 "- Removed lines there can include conflict markers (`<<<<<<<`, `=======`, `>>>>>>>`). They come from the automatic merge and are not in the code.\n"
-                "- An empty entry for a merge means nothing was changed by hand.\n"
+                "- An empty entry for a merge means nothing was changed by hand. A `remerge CONFLICT` line with no changes below it means one side was kept whole: check that dropping the other side is right.\n"
                 "- Files brought in from the default branch are listed in the changed-files summary. They were merged there separately: "
                 "do not review them as this link's work, count them as uninspected, or treat them as edits to fenced files.\n"
                 "- Check that the resolution keeps the intent of both sides, and read the files changed on both sides in the worktree for changes that conflict without a text conflict.\n"
@@ -6688,13 +6762,16 @@ def cmd_review(args: argparse.Namespace) -> dict[str, Any]:
         ok_revs = [r for r in _all_link_reviews(lk) if r.get("ok") is True]
         prev_ok_rev = ok_revs[-1] if ok_revs else None
         audit_target = plan_review_target(pre, lk, att, wt, actual_head, prev_ok_rev)
+        preview_cap = rstate["effective_cap"]
+        if link_is_pilot(lk) and rstate["completed_rounds"] >= preview_cap and merge_round_refusal(lk, prev_ok_rev, audit_target) is None:
+            preview_cap += 1
         preview_dir = Path(att["evidence_dir"]) / "reviews" / "rev-dryrun"
         artifacts = generate_review_diff_artifacts(wt, preview_dir, audit_target, att.get("base_sha") or actual_head, actual_head, prev_ok_rev, dry_run=True)
         effective_prompt = render_review_envelope(
             data=pre,
             lk=lk,
             round_num=rstate["completed_rounds"] + 1,
-            effective_cap=rstate["effective_cap"],
+            effective_cap=preview_cap,
             audit_target=audit_target,
             artifacts=artifacts,
             worker_prompt_body=worker_prompt_text,
@@ -6707,8 +6784,8 @@ def cmd_review(args: argparse.Namespace) -> dict[str, Any]:
             "attempt_id": att["attempt_id"],
             "head_sha": actual_head,
             "next_round": rstate["completed_rounds"] + 1,
-            "effective_cap": rstate["effective_cap"],
-            "rounds_remaining": rstate["rounds_remaining"],
+            "effective_cap": preview_cap,
+            "rounds_remaining": max(0, preview_cap - rstate["completed_rounds"]),
             "audit_target": audit_target,
             "diff_truncated": artifacts["diff_truncated"],
             "effective_prompt": effective_prompt,
@@ -6816,8 +6893,8 @@ def cmd_review(args: argparse.Namespace) -> dict[str, Any]:
             audit_target["diff_range"] if audit_target["mode"] == "merged_links" else f"{base_sha}..{actual_head}",
         )
         prev_sha_for_churn = (prev_ok_rev or {}).get("head_sha")
-        if proven_merges(audit_target):
-            diff_vs_prev = _numstat(wt, ["show", "--remerge-diff", "--find-renames", "--numstat", "--format=", *audit_target["default_merges"]["commits"]])
+        if proven_merges(audit_target) and not audit_target.get("rejudges"):
+            diff_vs_prev = _numstat(wt, [*MERGE_SHOW, "--numstat", "--format=", *audit_target["default_merges"]["commits"]])
         elif audit_target["mode"] != "merged_links" and prev_sha_for_churn and _git_commit_exists(wt, prev_sha_for_churn):
             diff_vs_prev = compute_git_diff_stats(wt, f"{prev_sha_for_churn}..{actual_head}")
         else:
@@ -7152,13 +7229,17 @@ def cmd_review_budget(args: argparse.Namespace) -> dict[str, Any]:
         if args.attempt:
             att = require_current_attempt(lk, args.attempt)
 
-        if review_rules == "pilot" and (lk["status"] != "todo" or lk.get("attempts") or lk["kind"] == "closeout"):
+        if review_rules == "pilot" and (lk["status"] != "todo" or lk.get("attempts")):
             raise ChainError(
-                f"the pilot review rules can only be chosen before link {lk['id']!r} first launches (its brief carries them), and never for a closeout link",
+                f"the pilot review rules can only be chosen before link {lk['id']!r} first launches (its brief carries them)",
                 code="illegal_transition",
                 exit_code=2,
             )
+        if review_rules == "pilot":
+            require_pilot_reviewer(tx.data.get("reviewers") or [], kind=lk["kind"], link_id=lk["id"])
         if review_rules is not None:
+            if att is not None and att.get("pending_review") is not None:
+                raise ChainError("a review is running; change the review rules after it finishes", code="review_in_progress", exit_code=2)
             lk["review_rules"] = review_rules
 
         if grant is not None:
