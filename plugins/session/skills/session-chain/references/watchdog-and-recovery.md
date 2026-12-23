@@ -58,7 +58,7 @@ Alert **only** on state transitions or deduplicated anomalies:
   - `REVIEW_CHURN_HIGH` (`cumulative_churn_ratio >= review_churn_warn_ratio`)
   - `CI_AUDIT_DIFF_HIGH` (`ci-audit` Path B branch reached `ci_audit_diff_warn_lines`)
   - `REVIEW_DIVERGING` (same-reviewer blockers non-decreasing or majority of blockers targeting review-added code)
-  - `REVIEW_EARLY_STOP` (2 successive rounds tripped divergence signals without `PASS`)
+  - `REVIEW_EARLY_STOP` (2 successive rounds tripped divergence signals without `PASS`; on a `review_rules: "pilot"` link the size signals do not count toward it)
   - `REVIEWER_DEGRADED` (a configured primary/fallback reviewer failed ≥ 2 consecutive review calls, e.g., expired OAuth silently falling back to another CLI; excludes skipped same-agent-family reviewers)
   - `REVIEWER_LOGIN_FAILED` (a reviewer failed its login check when the active link launched)
   - `LOW_DISK_SPACE` (the chain is `READY`, but free space is below `min_free_disk_gib`, so the next launch will be refused)

@@ -1,0 +1,469 @@
+"""Tests for the session-chain review-rules pilot (P84 phase 2).
+
+`review_rules: pilot` applies to one link at a time. Links without it must
+behave exactly as before, and no pilot rule may clear a commit without a
+reviewer PASS on that exact commit.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+from test_session_chain import (
+    _git,
+    _install_configurable_reviewers,
+    _make_verdict_header,
+    chain_ctl,
+    run_cli,
+)
+from test_session_chain_sturdiness import Chain
+
+PASS = _make_verdict_header("PASS") + "ok\n"
+
+
+def FAIL(n: int = 1, **kw: Any) -> str:
+    return _make_verdict_header("FAIL", important=n, **kw) + "[IMPORTANT] a.py:1 broken\n"
+
+
+class Review:
+    """One launched link with scripted reviewers."""
+
+    def __init__(self, tmp_path: Path, *, rules: str | None = "pilot", reviewers: tuple[str, ...] = ("claude",), kind: str = "implement", **link: Any) -> None:
+        extra = {"review_rules": rules} if rules else {}
+        self.ch = Chain(
+            tmp_path,
+            reviewers=[{"cli": c} for c in reviewers],
+            links=[{"id": "P01", "kind": kind, "title": "One", "branch": "feat/p01", **extra, **link}],
+        )
+        self.cfg = tmp_path / "rev.json"
+        _install_configurable_reviewers(self.ch.bin_dir, self.cfg)
+        self.prompt = tmp_path / "p.md"
+        self.prompt.write_text("Evidence: the caller already checks this.\n")
+        self.att, self.wt, self.launch = self.ch.start()
+        self.commit("a.py", "A = 1\n")
+
+    def commit(self, name: str, text: str) -> str:
+        (self.wt / name).write_text(text)
+        _git(self.wt, "add", "-A")
+        _git(self.wt, "commit", "-m", f"edit {name}")
+        return _git(self.wt, "rev-parse", "HEAD")
+
+    def reply(self, **by_cli: Any) -> None:
+        self.cfg.write_text(json.dumps({c: v if isinstance(v, dict) else {"output": v} for c, v in by_cli.items()}))
+
+    def review(self, *extra: str) -> tuple[int, dict[str, Any]]:
+        code, out, _ = self.ch.cli("review", "--link", "P01", "--attempt", self.att, "--prompt-file", str(self.prompt), *extra)
+        return code, out
+
+    def ready(self) -> bool:
+        code, out, _ = self.ch.cli("complete", "--link", "P01", "--attempt", self.att, "--outcome", "merged", "--check-ready")
+        assert code == 0 or out["error"]["code"] in ("review_required", "review_verdict_failed"), out
+        return code == 0
+
+    def main_moves(self, files: dict[str, str]) -> None:
+        """Someone else lands work on the default branch."""
+        for name, text in files.items():
+            (self.ch.repo / name).write_text(text)
+        _git(self.ch.repo, "add", "-A")
+        _git(self.ch.repo, "commit", "-m", "other work")
+        _git(self.ch.repo, "push", "origin", "main")
+
+    def merge_main(self, resolve: dict[str, str] | None = None) -> str:
+        _git(self.wt, "fetch", "origin")
+        subprocess.run(["git", "-C", str(self.wt), "merge", "--no-commit", "--no-ff", "origin/main"], capture_output=True, check=False)
+        for name, text in (resolve or {}).items():
+            (self.wt / name).write_text(text)
+        _git(self.wt, "add", "-A")
+        _git(self.wt, "commit", "-m", "merge main")
+        return _git(self.wt, "rev-parse", "HEAD")
+
+
+def _patch(out: dict[str, Any]) -> str:
+    return "".join(Path(p).read_text() for p in out["receipt"]["artifacts"]["diff_patch_paths"])
+
+
+def _prompt_sent(out: dict[str, Any]) -> str:
+    return Path(out["receipt"]["effective_prompt_path"]).read_text()
+
+
+# ── the switch ────────────────────────────────────────────────────────────
+
+
+def test_links_are_standard_unless_switched(tmp_path: Path):
+    assert chain_ctl.link_is_pilot({}) is False
+    assert chain_ctl.link_is_pilot({"review_rules": "standard"}) is False
+    r = Review(tmp_path, rules=None)
+    brief = next(r.ch.dir.glob("runs/P01/*/brief.md")).read_text()
+    assert "Pilot Review Rules" not in brief and "${" not in brief
+
+
+def test_pilot_brief_carries_the_rules(tmp_path: Path):
+    r = Review(tmp_path)
+    brief = next(r.ch.dir.glob("runs/P01/*/brief.md")).read_text()
+    assert "Pilot Review Rules" in brief and "${" not in brief
+    _, st, _ = r.ch.cli("status")
+    assert st["links"][0]["review_rules"] == "pilot"
+
+
+def test_unknown_rules_are_refused(tmp_path: Path):
+    with pytest.raises(AssertionError, match="review_rules"):
+        Chain(tmp_path, links=[{"id": "P01", "kind": "implement", "title": "One", "branch": "feat/p01", "review_rules": "loose"}])
+
+
+def test_owner_switches_a_link_that_has_not_launched(tmp_path: Path):
+    ch = Chain(tmp_path, links=[{"id": "P01", "kind": "implement", "title": "One", "branch": "feat/p01"}])
+    st = ch.state()
+    st["links"][0].pop("review_rules", None)  # a chain made by an older version
+    (ch.dir / "chain.json").write_text(json.dumps(st, indent=2) + "\n")
+    md = ch.dir / "CHAIN.md"
+    md.write_text(md.read_text().replace("## Owner Pre-Approvals\n", "## Owner Pre-Approvals\n\n- Fix all valid findings before merging.\n"))
+
+    switch = ("review-budget", "--link", "P01", "--review-rules", "pilot", "--reason", "try it")
+    assert ch.cli(*switch)[1]["error"]["code"] == "operator_required"
+    before = md.read_text()
+    code, out, _ = ch.cli(*switch, "--operator")
+    assert code == 0 and out["review_rules"] == "pilot"
+    assert ch.state()["links"][0]["review_rules"] == "pilot"
+    # The owner is told about the contradiction; their text is never edited.
+    assert "Fix all valid findings" in out["warnings"][0]["detail"] and md.read_text() == before
+
+    ch.start()
+    assert ch.cli(*switch, "--operator")[1]["error"]["code"] == "illegal_transition"
+    code, out, _ = ch.cli("review-budget", "--link", "P01", "--review-rules", "standard", "--reason", "stop", "--operator")
+    assert code == 0 and out["review_rules"] == "standard"
+
+
+@pytest.mark.parametrize(
+    ("text", "conflict"),
+    [
+        ("- Fix all valid findings.", True),
+        ("- Address every reviewer finding before merge", True),
+        ("- fix any confirmed findings, no exceptions", True),
+        ("- Never defer findings.", True),
+        ("- Merge when green.", False),
+        ("- Fix valid findings that break this link's promise.", False),
+        ("- None recorded yet", False),
+    ],
+)
+def test_pre_approval_conflicts_are_recognised(text: str, conflict: bool):
+    assert bool(chain_ctl.pre_approval_conflicts(text)) is conflict
+
+
+def test_init_warns_only_when_a_pilot_link_meets_conflicting_pre_approvals(tmp_path: Path):
+    ch = Chain(tmp_path)
+    pa = tmp_path / "pa.md"
+    pa.write_text("- Fix all valid findings.\n")
+    for rules, expected in (("pilot", 1), ("standard", 0)):
+        spec = {
+            "chain_id": f"c-{rules}",
+            "repo": str(ch.repo),
+            "worktree_root": str(tmp_path / f"wt-{rules}"),
+            "links": [{"id": "Q", "kind": "implement", "title": "Q", "branch": f"feat/{rules}", "review_rules": rules}],
+        }
+        code, out, err = run_cli(["init", "--spec", "-", "--dir", str(tmp_path / rules), "--owner-pre-approvals-file", str(pa)], env=ch.env, stdin_text=json.dumps(spec))
+        assert code == 0, (out, err)
+        assert len(out["warnings"]) == expected
+
+
+# ── merges of the default branch ──────────────────────────────────────────
+
+
+def test_merge_review_shows_the_resolution_and_not_what_main_brought(tmp_path: Path):
+    r = Review(tmp_path)
+    r.reply(claude=PASS)
+    assert r.review()[0] == 0
+    r.main_moves({"a.py": "A = 2\n", "unrelated.py": "NOISE = 1\n" * 500})
+    r.commit("later.py", "LATER = 1\n")
+    r.merge_main({"a.py": "A = 3\n", "sneaky.py": "EXTRA = 1\n"})
+    code, out = r.review()
+    patch, prompt = _patch(out), _prompt_sent(out)
+    assert code == 0
+    assert "+A = 3" in patch and "+LATER = 1" in patch
+    assert "+EXTRA = 1" in patch, "an unrelated edit hidden in the merge commit must be shown"
+    assert "NOISE" not in patch
+    assert "conflict markers" in prompt.lower()
+    listing = Path(out["receipt"]["artifacts"]["changed_files_path"]).read_text()
+    assert "unrelated.py" in listing and "Changed on both sides" in listing
+    # Work that arrived from main is not this link's churn.
+    assert out["receipt"]["diff_vs_prev_review"]["insertions"] < 20
+
+
+def test_standard_links_keep_the_plain_range_after_a_merge(tmp_path: Path):
+    r = Review(tmp_path, rules=None)
+    r.reply(claude=PASS)
+    assert r.review()[0] == 0
+    r.main_moves({"unrelated.py": "NOISE = 1\n"})
+    r.merge_main()
+    code, out = r.review()
+    assert code == 0 and "+NOISE = 1" in _patch(out)
+
+
+def test_a_merge_after_the_last_round_gets_one_more_and_only_one(tmp_path: Path):
+    r = Review(tmp_path, max_review_rounds=1)
+    r.reply(claude=PASS)
+    assert r.review()[0] == 0 and r.ready()
+    r.main_moves({"a.py": "A = 2\n"})
+    r.merge_main({"a.py": "A = 3\n"})
+    assert not r.ready(), "a merge is never cleared without a review of the merge commit"
+    code, out = r.review()
+    assert code == 0 and out["merge_round"] is True
+    assert out["convergence"]["completed_rounds"] == out["convergence"]["effective_cap"] == 2
+    assert r.ready()
+
+    r.main_moves({"b.py": "B = 1\n"})
+    r.merge_main()
+    code, out = r.review()
+    assert out["error"]["code"] == "review_round_cap_exceeded" and not r.ready()
+    # An owner grant still adds exactly one round on top.
+    assert r.ch.cli("review-budget", "--link", "P01", "--operator", "--grant", "1", "--reason", "go")[0] == 0
+    assert r.review()[0] == 0 and r.ready()
+
+
+def test_a_failed_merge_round_does_not_clear(tmp_path: Path):
+    r = Review(tmp_path, max_review_rounds=1)
+    r.reply(claude=PASS)
+    r.review()
+    r.main_moves({"b.py": "B = 1\n"})
+    r.merge_main()
+    r.reply(claude=FAIL())
+    code, out = r.review()
+    assert code == 0 and out["next_step"] == "CAP_REACHED_MUST_BLOCK" and not r.ready()
+    r.reply(claude=PASS)
+    assert r.review()[1]["error"]["code"] == "review_round_cap_exceeded"
+
+
+def test_an_outage_does_not_use_up_the_merge_round(tmp_path: Path):
+    r = Review(tmp_path, max_review_rounds=1)
+    r.reply(claude=PASS)
+    r.review()
+    r.main_moves({"b.py": "B = 1\n"})
+    r.merge_main()
+    r.reply(claude={"mode": "exec_error"})
+    assert r.review()[1]["error"]["code"] == "all_reviewers_failed" and not r.ready()
+    # Own work added after the outage must not ride on the merge round.
+    r.commit("own.py", "OWN = 1\n")
+    r.reply(claude=PASS)
+    assert r.review()[1]["error"]["code"] == "review_round_cap_exceeded"
+    _git(r.wt, "reset", "--hard", "HEAD~1")
+    assert r.review()[0] == 0 and r.ready()
+
+
+def _own_commit(r: Review) -> None:
+    r.main_moves({"b.py": "B = 1\n"})
+    r.merge_main()
+    r.commit("own.py", "OWN = 1\n")
+
+
+def _large_resolution(r: Review) -> None:
+    r.main_moves({"b.py": "B = 1\n"})
+    r.merge_main({"big.py": "X = 1\n" * 201})
+
+
+def _binary_resolution(r: Review) -> None:
+    r.main_moves({"b.py": "B = 1\n"})
+    r.merge_main({"blob.bin": "\x00\x01"})
+
+
+def _unlanded_branch(r: Review) -> None:
+    """`origin/main` is a local ref, so a worker's copy of it proves nothing."""
+    _git(r.wt, "checkout", "-b", "side", "HEAD~1")
+    side = r.commit("side.py", "SIDE = 1\n")
+    _git(r.wt, "checkout", "feat/p01")
+    _git(r.wt, "update-ref", "refs/remotes/origin/main", side)
+    _git(r.wt, "merge", "--no-ff", "-m", "merge main", side)
+
+
+def _merge_driver(r: Review) -> None:
+    _git(r.wt, "config", "merge.keep.driver", "true")
+    r.main_moves({"b.py": "B = 1\n"})
+    r.merge_main()
+
+
+@pytest.mark.parametrize("change", [_own_commit, _large_resolution, _binary_resolution, _unlanded_branch, _merge_driver])
+def test_the_extra_round_is_refused_for_anything_but_a_small_merge_of_main(tmp_path: Path, change):
+    r = Review(tmp_path, max_review_rounds=1)
+    r.reply(claude=PASS)
+    r.review()
+    change(r)
+    _code, out = r.review()
+    assert out["error"]["code"] == "review_round_cap_exceeded", out
+    assert out["error"]["details"]["merge_round_refused"]
+    assert not r.ready()
+
+
+def test_the_extra_round_needs_an_earlier_pass(tmp_path: Path):
+    r = Review(tmp_path, max_review_rounds=1)
+    r.reply(claude=FAIL())
+    r.review()
+    r.main_moves({"b.py": "B = 1\n"})
+    r.merge_main()
+    assert r.review()[1]["error"]["code"] == "review_round_cap_exceeded"
+
+
+@pytest.mark.parametrize("change", [_unlanded_branch, _merge_driver])
+def test_an_unproven_merge_is_reviewed_in_full(tmp_path: Path, change):
+    r = Review(tmp_path)
+    r.reply(claude=PASS)
+    r.review()
+    change(r)
+    code, out = r.review()
+    assert code == 0 and ("+SIDE = 1" in _patch(out) or "+B = 1" in _patch(out))
+
+
+def test_standard_links_get_no_merge_round(tmp_path: Path):
+    r = Review(tmp_path, rules=None, max_review_rounds=1)
+    r.reply(claude=PASS)
+    r.review()
+    r.main_moves({"b.py": "B = 1\n"})
+    r.merge_main()
+    assert r.review()[1]["error"]["code"] == "review_round_cap_exceeded"
+
+
+# ── early stop ────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(("rules", "stops"), [("pilot", False), (None, True)])
+def test_size_alone_stops_only_standard_links(tmp_path: Path, rules: str | None, stops: bool):
+    r = Review(tmp_path, rules=rules)
+    out: dict[str, Any] = {}
+    for n in (3, 2, 1):
+        r.reply(claude=FAIL(n))
+        _, out = r.review()
+        r.commit(f"fix{n}.py", "F = 1\n" * 10)
+    conv = out["convergence"]
+    assert conv["early_stop_triggered"] is stops
+    assert any(s.startswith("cumulative_churn_high") for s in conv["ratchet_reasons"]), "the signal is still reported"
+
+
+def test_findings_that_do_not_shrink_still_stop_a_pilot_link(tmp_path: Path):
+    r = Review(tmp_path)
+    out: dict[str, Any] = {}
+    for n in range(3):
+        r.reply(claude=FAIL(2))
+        _, out = r.review()
+        r.commit(f"fix{n}.py", "F = 1\n")
+    assert out["convergence"]["early_stop_triggered"] is True
+
+
+# ── malformed replies ─────────────────────────────────────────────────────
+
+
+def test_a_malformed_reply_goes_to_the_next_reviewer_and_is_not_a_round(tmp_path: Path):
+    r = Review(tmp_path, reviewers=("claude", "codex"))
+    r.reply(claude="I think it is fine.\n", codex=PASS)
+    code, out = r.review()
+    assert code == 0 and out["receipt"]["winner"]["cli"] == "codex" and r.ready()
+    assert out["convergence"]["completed_rounds"] == 1
+    assert "I think it is fine" in Path(out["malformed_replies"][0]).read_text()
+
+
+def test_only_malformed_replies_never_clear_and_are_bounded(tmp_path: Path):
+    r = Review(tmp_path)
+    r.reply(claude="PASS, looks good\n")
+    codes = [r.review()[1]["error"]["code"] for _ in range(4)]
+    assert codes == ["all_reviewers_failed"] * 3 + ["review_infra_failure_cap"]
+    assert not r.ready()
+
+
+def test_a_contradictory_reply_still_counts_as_a_round(tmp_path: Path):
+    r = Review(tmp_path, reviewers=("claude", "codex"))
+    r.reply(claude=_make_verdict_header("PASS", critical=1) + "x\n", codex=PASS)
+    code, out = r.review()
+    assert code == 0 and out["receipt"]["winner"]["cli"] == "claude" and not r.ready()
+
+
+def test_standard_links_keep_a_malformed_reply_as_a_round(tmp_path: Path):
+    r = Review(tmp_path, rules=None, reviewers=("claude", "codex"))
+    r.reply(claude="fine\n", codex=PASS)
+    code, out = r.review()
+    assert code == 0 and out["parsed_verdict"]["parse_status"] == "malformed" and not r.ready()
+
+
+# ── one re-judgment by the same reviewer ──────────────────────────────────
+
+
+def test_the_same_reviewer_may_withdraw_a_finding_once(tmp_path: Path):
+    r = Review(tmp_path, reviewers=("claude", "codex"))
+    r.reply(claude={"mode": "exec_error"}, codex=FAIL())
+    _, first = r.review()
+    # claude works again, but the finding belongs to codex.
+    r.reply(claude=FAIL(3), codex=PASS)
+    code, out = r.review()
+    assert code == 0 and out["receipt"]["winner"]["cli"] == "codex"
+    assert out["rejudges"] == first["review_id"]
+    assert "+A = 1" in _patch(out), "the reviewer must see the change it judged, not an empty delta"
+    assert "the caller already checks this" in _prompt_sent(out)
+    assert out["convergence"]["completed_rounds"] == 2 and r.ready()
+
+
+def test_a_second_attempt_on_the_same_commit_cannot_clear(tmp_path: Path):
+    r = Review(tmp_path)
+    r.reply(claude=FAIL())
+    r.review()
+    r.review()
+    r.reply(claude=PASS)
+    code, out = r.review()
+    assert code == 0 and out["parsed_verdict"]["parse_status"] == "empty_delta_after_fail" and not r.ready()
+
+
+def test_an_outage_does_not_use_up_the_re_judgment_or_reach_another_reviewer(tmp_path: Path):
+    r = Review(tmp_path, reviewers=("claude", "codex"))
+    r.reply(claude=FAIL(), codex=PASS)
+    r.review()
+    r.reply(claude={"mode": "exec_error"}, codex=PASS)
+    assert r.review()[1]["error"]["code"] == "all_reviewers_failed" and not r.ready()
+    r.reply(claude=PASS)
+    assert r.review()[0] == 0 and r.ready()
+
+
+def test_an_escalation_belongs_to_the_owner_not_a_re_judgment(tmp_path: Path):
+    r = Review(tmp_path)
+    r.reply(claude=_make_verdict_header("FAIL", escalated=1) + "[ESCALATED] fenced file\n")
+    r.review()
+    r.reply(claude=PASS)
+    code, out = r.review()
+    assert code == 0 and not out.get("rejudges") and not r.ready()
+
+
+def test_a_re_judgment_respects_the_cap(tmp_path: Path):
+    r = Review(tmp_path, max_review_rounds=1)
+    r.reply(claude=FAIL())
+    r.review()
+    r.reply(claude=PASS)
+    assert r.review()[1]["error"]["code"] == "review_round_cap_exceeded" and not r.ready()
+
+
+def test_an_altered_receipt_gives_no_re_judgment(tmp_path: Path):
+    r = Review(tmp_path)
+    r.reply(claude=FAIL())
+    _, out = r.review()
+    receipt = Path(out["receipt_path"])
+    receipt.write_text(receipt.read_text().replace(out["receipt"]["head_sha"], "0" * 40, 1))
+    r.reply(claude=PASS)
+    _code, again = r.review()
+    assert not again.get("rejudges") and not r.ready()
+
+
+def test_standard_links_get_no_re_judgment(tmp_path: Path):
+    r = Review(tmp_path, rules=None)
+    r.reply(claude=FAIL())
+    r.review()
+    r.reply(claude=PASS)
+    assert r.review()[1]["parsed_verdict"]["parse_status"] == "empty_delta_after_fail" and not r.ready()
+
+
+def test_dry_run_previews_the_merge_evidence_without_writing(tmp_path: Path):
+    r = Review(tmp_path, max_review_rounds=1)
+    r.reply(claude=PASS)
+    r.review()
+    r.main_moves({"b.py": "B = 1\n"})
+    r.merge_main()
+    before = (r.ch.dir / "chain.json").read_text()
+    code, out = r.review("--dry-run")
+    assert code == 0 and out["audit_target"]["default_merges"]["merge_only"] is True
+    assert (r.ch.dir / "chain.json").read_text() == before
+    assert _git(r.ch.repo, "for-each-ref", "refs/session-chain") == ""

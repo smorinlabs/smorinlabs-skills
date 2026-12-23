@@ -72,6 +72,9 @@ REVIEW_DIFF_PATCH_MAX_BYTES = 512 * 1024  # per part; larger patches are split
 REVIEW_DIFF_PATCH_MAX_PARTS = 8
 DEFAULT_MIN_FREE_DISK_GIB = 10
 MAX_MIN_FREE_DISK_GIB = 1_000_000
+REVIEW_RULES = ("standard", "pilot")
+MERGE_ROUND_MAX_LINES = 200  # largest conflict resolution that may use the extra merge round
+MERGE_REVIEW_MAX_COMMITS = 200
 BLOCK_ALERT_HOURS = (0, 1, 3, 7, 15, 31)
 MAX_OUT_OF_SCOPE_ENTRIES = 32
 MAX_THREAT_MODEL_CHARS = 8000
@@ -961,6 +964,50 @@ def link_base_review_cap(data: dict[str, Any], link: dict[str, Any]) -> int:
     return norm["max_review_rounds_implement"]
 
 
+def link_is_pilot(link: dict[str, Any]) -> bool:
+    """Whether the owner chose the pilot review rules for this link; a missing field means the standard rules."""
+    return link.get("review_rules") == "pilot"
+
+
+def link_merge_round_used(link: dict[str, Any]) -> bool:
+    return any(r.get("ok") is True and r.get("merge_round") for a in link.get("attempts") or [] for r in a.get("reviews") or [])
+
+
+def link_review_cap(data: dict[str, Any], link: dict[str, Any]) -> int:
+    """Round limit including owner grants, plus the merge round once it has been used."""
+    return link_base_review_cap(data, link) + int(link.get("review_extra_rounds_granted") or 0) + int(link_merge_round_used(link))
+
+
+def validate_review_rules(value: Any, *, link_id: str) -> str:
+    if value not in REVIEW_RULES:
+        raise ChainError(f"link {link_id!r}.review_rules must be one of {', '.join(REVIEW_RULES)}: {value!r}", code="schema_error", exit_code=2)
+    return value
+
+
+PRE_APPROVAL_CONFLICT_RE = re.compile(
+    r"\b(?:fix|address|resolve|implement)\s+(?:all|every|any)\b[^.\n]*\bfindings?\b|\b(?:never|do not|don't)\s+(?:defer|decline)\b",
+    re.IGNORECASE,
+)
+
+
+def pre_approval_conflicts(text: str) -> list[str]:
+    """Owner pre-approval lines that contradict the pilot's test for whether a finding is worth fixing."""
+    return [ln.strip() for ln in text.splitlines() if PRE_APPROVAL_CONFLICT_RE.search(ln)]
+
+
+def pre_approval_warnings(text: str, pilot_ids: list[str]) -> list[dict[str, str]]:
+    if not pilot_ids:
+        return []
+    return [
+        {
+            "code": "PRE_APPROVAL_CONFLICT",
+            "detail": f"owner pre-approval {sanitize_single_line_cell(ln)!r} contradicts the pilot review rules on {', '.join(pilot_ids)}, "
+            "which defer or decline some valid findings; the worker follows the pilot rules unless the owner says otherwise",
+        }
+        for ln in pre_approval_conflicts(text)
+    ]
+
+
 def link_ci_audit_warn_lines(data: dict[str, Any], link: dict[str, Any]) -> int:
     if link.get("max_path_b_lines") is not None:
         return int(link["max_path_b_lines"])
@@ -1140,6 +1187,7 @@ ALLOWED_LINK_SPEC_KEYS = {
     "out_of_scope",
     "max_review_rounds",
     "max_path_b_lines",
+    "review_rules",
     "audit_links",
     "conditional",
     "allow_no_change",
@@ -1366,6 +1414,8 @@ def validate_chain_state(data: Any, *, chain_dir: Path | None = None) -> dict[st
             require_int(lk, "max_review_rounds", minimum=1, maximum=MAX_REVIEW_ROUNDS_UPPER)
         if lk.get("max_path_b_lines") is not None:
             require_int(lk, "max_path_b_lines", minimum=100, maximum=20000)
+        if lk.get("review_rules") is not None:
+            validate_review_rules(lk["review_rules"], link_id=lid)
         if lk.get("audit_links") is not None:
             al = lk["audit_links"]
             if not isinstance(al, list) or not all(isinstance(x, str) for x in al):
@@ -3462,6 +3512,20 @@ def render_template_file(template_path: Path, mapping: dict[str, str]) -> str:
     return string.Template(raw).substitute(mapping)
 
 
+PILOT_BRIEF = """
+
+### Pilot Review Rules (this link only; they override the protocol where they differ)
+
+Read "Pilot Review Rules" in the protocol reference before your first review. In short:
+
+1. **Before fixing any finding, ask three questions.** Is it proven? Does it break something this link promised or introduced? Is it worth a commit? Fix it only if all three are yes. This also governs instructions such as "fix all valid findings".
+2. **Never code a new mechanism or an out-of-scope file to satisfy a finding.** Defer it, or block with `spec_departure`, before writing any code.
+3. **If a finding is wrong, do not change the code to satisfy it.** Put your evidence in the prompt file and run `review` again on the same commit. The same reviewer judges it once more, and this uses a round.
+4. **After merging the default branch, just run `review`.** It shows the reviewer your commits and the conflict resolution. If the rounds are used up after a PASS, one extra round is allowed for a small merge with nothing else in it.
+5. **Size warnings do not stop you.** They mean new code needs a stronger reason.
+6. **When you need the owner, ask once.** Stop the disputed work, let running checks finish, then block with every open question in one numbered list."""
+
+
 def render_link_brief(data: dict[str, Any], link: dict[str, Any], attempt: dict[str, Any], chain_dir: Path) -> str:
     """Render shell-safe (shlex.join), kind-specific brief with actual CF IDs and zero placeholders (I6, I14)."""
     ctl = str(Path(__file__).resolve())
@@ -3584,7 +3648,7 @@ def render_link_brief(data: dict[str, Any], link: dict[str, Any], attempt: dict[
         "\n".join(f"- {sanitize_single_line_cell(s)}" for s in (link.get("out_of_scope") or []))
         or "_None declared — stay strictly within Scope and CHAIN.md Threat Model._"
     )
-    eff_cap = link_base_review_cap(data, link) + int(link.get("review_extra_rounds_granted") or 0)
+    eff_cap = link_review_cap(data, link)
     consumed = sum(1 for a in link.get("attempts", []) for r in a.get("reviews", []) if r.get("ok"))
     norm_exec = normalize_execution_policy(data["execution"])
     ci_limit = link_ci_audit_warn_lines(data, link)
@@ -3634,7 +3698,7 @@ def render_link_brief(data: dict[str, Any], link: dict[str, Any], attempt: dict[
         "MAX_REVIEW_ROUNDS": str(eff_cap),
         "REVIEW_ROUNDS_CONSUMED": str(consumed),
         "NEXT_OVER_CAP": str(eff_cap + 1),
-        "KIND_REVIEW_GUARD": kind_review_guard,
+        "KIND_REVIEW_GUARD": kind_review_guard + (PILOT_BRIEF if link_is_pilot(link) else ""),
         "OPERATOR_RECOVERY_DIRECTION": operator_recovery_block,
         "CARRY_FORWARD_LIST": cf_lines,
         "CF_ACTION_BLOCK": cf_action_block,
@@ -4002,6 +4066,7 @@ def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
         max_path_b_override = None
         if raw_lk.get("max_path_b_lines") is not None:
             max_path_b_override = require_int(raw_lk, "max_path_b_lines", minimum=100, maximum=20000)
+        review_rules = validate_review_rules(raw_lk.get("review_rules") or "standard", link_id=lid)
         audit_links = raw_lk.get("audit_links", [])
         if not isinstance(audit_links, list) or not all(isinstance(x, str) for x in audit_links):
             raise ChainError(f"link {lid!r}.audit_links must be a list of strings", code="schema_error", exit_code=2)
@@ -4040,6 +4105,7 @@ def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
                 "out_of_scope": [s.strip() for s in out_of_scope],
                 "max_review_rounds": max_rev_override,
                 "max_path_b_lines": max_path_b_override,
+                "review_rules": review_rules,
                 "audit_links": audit_links,
                 "conditional": conditional,
                 "allow_no_change": allow_no_change,
@@ -4150,6 +4216,7 @@ def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
         pa_path = canonicalize_user_path(args.owner_pre_approvals_file, label="owner_pre_approvals_file")
         check_not_symlink(pa_path)
         pre_approvals_text = pa_path.read_text(encoding="utf-8").strip() or pre_approvals_text
+    init_warnings = pre_approval_warnings(pre_approvals_text, [l["id"] for l in links_out if link_is_pilot(l)])
 
     # C8 + I11: expose complete effective policy & preview of first ELIGIBLE link (never early closeout)!
     if args.dry_run:
@@ -4186,6 +4253,7 @@ def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
                 "disposable_ignored": disposable_ignored,
                 "threat_model": threat_model_text,
             },
+            "warnings": init_warnings,
             "preview_first_link": first_lk["id"],
             "preview_first_launch": preview_launch,
             "link_count": len(links_out),
@@ -4280,6 +4348,7 @@ def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
         "chain_dir": str(chain_dir),
         "chain_md": str(chain_md_path),
         "state_path": str(chain_dir / "chain.json"),
+        "warnings": init_warnings,
         "repo": chain_data["repo"],
         "effective_policy": {
             "execution": chain_data["execution"],
@@ -5510,7 +5579,11 @@ def _verdict_is_cleared(pv: dict[str, Any] | None) -> bool:
 
 def compute_git_diff_stats(wt: Path, rev_range: str, *, renames: bool = True) -> dict[str, Any]:
     """Compute file/insertion/deletion counts for a git diff range via --numstat, counting a moved file as a move."""
-    res = run_bounded(["git", "-C", str(wt), "diff", "--numstat", "--find-renames" if renames else "--no-renames", rev_range], timeout=30.0)
+    return _numstat(wt, ["diff", "--numstat", "--find-renames" if renames else "--no-renames", rev_range])
+
+
+def _numstat(wt: Path, git_args: list[str]) -> dict[str, Any]:
+    res = run_bounded(["git", "-C", str(wt), *git_args], timeout=30.0)
     if res.returncode != 0 or res.timed_out or res.error or res.output_truncated:
         return {"available": False, "files": 0, "insertions": 0, "deletions": 0, "binary_files": 0}
     files = 0
@@ -5787,6 +5860,136 @@ def resolve_review_audit_target(
     }
 
 
+def inspect_default_merges(data: dict[str, Any], att: dict[str, Any], wt: Path, anchor_sha: str, head_sha: str) -> dict[str, Any] | None:
+    """Describe the commits since `anchor_sha` when some of them merge the default branch.
+
+    Returns None when there is no merge. `proven` is true only if every merge brings in commits the
+    remote default branch really contains, fetched now: the worker can move its own `origin/main`.
+    """
+    res = run_bounded(["git", "-C", str(wt), "rev-list", "--first-parent", "--parents", "--reverse", f"{anchor_sha}..{head_sha}"], timeout=15.0)
+    if res.returncode != 0 or res.timed_out or res.error or res.output_truncated:
+        return {"proven": False, "reason": "could not list the commits since the last review"}
+    rows = [ln.split() for ln in res.stdout.splitlines() if ln.strip()]
+    merges = [row for row in rows if len(row) > 2]
+    if not merges:
+        return None
+    if len(rows) > MERGE_REVIEW_MAX_COMMITS:
+        return {"proven": False, "reason": f"more than {MERGE_REVIEW_MAX_COMMITS} commits since the last review"}
+    if rows[0][1] != anchor_sha or any(len(row) != 3 for row in merges):
+        return {"proven": False, "reason": "the last reviewed commit was merged into another branch, or a merge has more than two parents"}
+    # Git replays each merge to show what was changed by hand; a custom driver could pass off a hand edit as automatic.
+    drivers = run_bounded(["git", "-C", str(wt), "config", "--get-regexp", r"^merge\..*\.driver$"], timeout=10.0)
+    if drivers.returncode != 1:
+        return {"proven": False, "reason": "a custom Git merge driver is configured"}
+
+    temp_ref = None
+    try:
+        verify_remote_unchanged(data["repo"])
+        temp_ref, default_sha = fetch_attempt_remote_head(data["repo"], chain_id=data["chain_id"], attempt_id=f"{att['attempt_id']}-merge-{secrets.token_hex(4)}")
+        foreign = [row[0] for row in merges if not _git_is_ancestor(wt, row[2], default_sha)]
+    except ChainError as exc:
+        return {"proven": False, "reason": f"could not read the remote default branch: {exc}"}
+    finally:
+        if temp_ref:
+            cleanup_temp_ref(data["repo"], temp_ref)
+    if foreign:
+        return {"proven": False, "reason": f"merge {foreign[0][:12]} brings in commits that are not on the default branch"}
+
+    resolution = _numstat(wt, ["show", "--remerge-diff", "--find-renames", "--numstat", "--format=", *(row[0] for row in merges)])
+    if not resolution["available"]:
+        return {"proven": False, "reason": "Git could not replay the merge (needs Git 2.35 or later)"}
+    return {
+        "proven": True,
+        "reason": None,
+        "commits": [row[0] for row in rows],
+        "merges": [{"commit": row[0], "first_parent": row[1], "merged": row[2]} for row in merges],
+        "merge_only": len(merges) == len(rows),
+        "resolution_lines": resolution["insertions"] + resolution["deletions"],
+        "resolution_binary_files": resolution["binary_files"],
+    }
+
+
+def merge_round_refusal(lk: dict[str, Any], prev_ok_rev: dict[str, Any] | None, audit_target: dict[str, Any]) -> str | None:
+    """Why this commit may not use the one review round allowed past the cap for merging the default branch."""
+    if link_merge_round_used(lk):
+        return "this link already used its merge round"
+    if prev_ok_rev is None or not _verdict_is_cleared(prev_ok_rev.get("parsed_verdict")):
+        return "the last review was not a PASS"
+    found = audit_target.get("default_merges")
+    if not found:
+        return "the commits since the last PASS do not merge the default branch"
+    if not found["proven"]:
+        return found["reason"]
+    if not found["merge_only"]:
+        return "there are other commits since the last PASS besides merges of the default branch"
+    if found["resolution_binary_files"] or found["resolution_lines"] > MERGE_ROUND_MAX_LINES:
+        return f"the conflict resolution changes {found['resolution_lines']} lines and {found['resolution_binary_files']} binary files (limit: {MERGE_ROUND_MAX_LINES} lines, no binary files)"
+    return None
+
+
+def _rejudge_target(lk: dict[str, Any], prev_ok_rev: dict[str, Any], head_sha: str) -> dict[str, Any] | None:
+    """The failed review's own evidence, when its reviewer may judge the same commit once more."""
+    pv = prev_ok_rev.get("parsed_verdict") or {}
+    if (
+        prev_ok_rev.get("head_sha") != head_sha
+        or pv.get("parse_status") not in ("parsed", "contradictory", "inconsistent_zero_blockers")
+        or _verdict_is_cleared(pv)
+        or (pv.get("coverage") or "").upper() != "COMPLETE"
+        or (pv.get("escalated") or 0) > 0  # an escalation is the owner's to answer
+        or any(r.get("ok") is True and r.get("rejudges") and r.get("head_sha") == head_sha for r in _all_link_reviews(lk))
+    ):
+        return None
+    try:
+        raw = read_private_text(Path(prev_ok_rev["receipt_path"]))
+        if hashlib.sha256(raw.encode("utf-8")).hexdigest() != prev_ok_rev["receipt_sha256"]:
+            return None
+        receipt = json.loads(raw)
+        failed_target, reviewer_index = receipt["audit_target"], receipt["winner"]["index"]
+    except (ChainError, OSError, ValueError, KeyError, TypeError):
+        return None
+    if failed_target.get("empty_delta_after_fail"):
+        return None
+    return {**failed_target, "rejudges": prev_ok_rev["review_id"], "rejudge_reviewer": reviewer_index}
+
+
+def plan_review_target(data: dict[str, Any], lk: dict[str, Any], att: dict[str, Any], wt: Path, head_sha: str, prev_ok_rev: dict[str, Any] | None) -> dict[str, Any]:
+    """Choose what the reviewer sees, applying the pilot rules on links that use them."""
+    if link_is_pilot(lk) and prev_ok_rev is not None:
+        rejudge = _rejudge_target(lk, prev_ok_rev, head_sha)
+        if rejudge is not None:
+            return rejudge
+    target = resolve_review_audit_target(data, lk, att, wt, head_sha, prev_ok_rev)
+    if link_is_pilot(lk) and target["mode"] == "delta" and target["range_base"] != head_sha:
+        found = inspect_default_merges(data, att, wt, target["range_base"], head_sha)
+        if found is not None:
+            target["default_merges"] = found
+    return target
+
+
+def proven_merges(audit_target: dict[str, Any]) -> dict[str, Any] | None:
+    found = audit_target.get("default_merges")
+    return found if found and found["proven"] else None
+
+
+def incoming_default_summary(wt: Path, merges: list[dict[str, str]]) -> tuple[str, bool]:
+    """List the files each merge brought in, and those the link had also changed."""
+    lines: list[str] = []
+    truncated = False
+    for m in merges:
+        both: list[set[str]] = []
+        for side in (m["merged"], m["first_parent"]):
+            other = m["first_parent"] if side == m["merged"] else m["merged"]
+            res = run_bounded(["git", "-C", str(wt), "diff", "--name-only", "--no-renames", f"{other}...{side}"], timeout=30.0)
+            if res.returncode != 0 or res.timed_out or res.error:
+                raise ChainError(f"git diff failed for merge {m['commit'][:12]}", code="git_error", exit_code=1)
+            truncated = truncated or res.output_truncated
+            both.append({ln for ln in res.stdout.splitlines() if ln})
+        incoming, own = both
+        lines += ["", f"## Merge {m['commit'][:12]}: brought in from the default branch (already merged there; not this link's work)", *(sorted(incoming) or ["(none)"])]
+        lines += ["", "### Changed on both sides (check how the two changes work together)", *(sorted(incoming & own) or ["(none)"])]
+    return "\n".join(lines), truncated
+
+
 def split_patch(patch: str, max_bytes: int) -> list[str]:
     """Split a patch into parts of at most `max_bytes`, between files where possible, losing no text."""
     # Break units down only as far as needed: whole files, then lines, then characters.
@@ -5827,14 +6030,18 @@ def generate_review_diff_artifacts(
 ) -> dict[str, Any]:
     """Generate bounded diff.patch, changed-files.txt, and prior-review.md accessible to Claude & Codex (I1, I3)."""
     diff_range = audit_target["diff_range"]
-    stat_res = run_bounded(["git", "-C", str(wt), "diff", "--stat", "--find-renames", diff_range], timeout=30.0)
+    merges = proven_merges(audit_target)
+    diff_args = ["diff", "--find-renames", diff_range]
+    if merges:
+        diff_args = ["show", "--remerge-diff", "--find-renames", "--format=%n# commit %H%n# %s", *merges["commits"]]
+    stat_res = run_bounded(["git", "-C", str(wt), diff_args[0], "--stat", *diff_args[1:]], timeout=30.0)
     if stat_res.returncode != 0 or stat_res.timed_out or stat_res.error:
         raise ChainError(
             f"git diff --stat failed for {diff_range}: {redact_text((stat_res.stderr or stat_res.error or 'timeout').strip())}",
             code="git_error",
             exit_code=1,
         )
-    raw_res = run_bounded(["git", "-C", str(wt), "diff", "--raw", "--find-renames", diff_range], timeout=30.0)
+    raw_res = run_bounded(["git", "-C", str(wt), diff_args[0], "--raw", *diff_args[1:]], timeout=30.0)
     if raw_res.returncode != 0 or raw_res.timed_out or raw_res.error:
         raise ChainError(
             f"git diff --raw failed for {diff_range}: {redact_text((raw_res.stderr or raw_res.error or 'timeout').strip())}",
@@ -5842,7 +6049,7 @@ def generate_review_diff_artifacts(
             exit_code=1,
         )
     patch_res = run_bounded(
-        ["git", "-C", str(wt), "diff", "--find-renames", diff_range],
+        ["git", "-C", str(wt), *diff_args],
         timeout=45.0,
         max_bytes=REVIEW_DIFF_PATCH_MAX_BYTES * REVIEW_DIFF_PATCH_MAX_PARTS + 4096,
     )
@@ -5870,6 +6077,10 @@ def generate_review_diff_artifacts(
                 f"## Branch Overview ({base_sha[:12]}..{actual_head[:12]})",
                 overall_stat.stdout.strip() or "(none)",
             ]
+    incoming_truncated = False
+    if merges:
+        incoming_text, incoming_truncated = incoming_default_summary(wt, merges["merges"])
+        changed_sections.append(incoming_text)
     changed_text = "\n".join(changed_sections) + "\n"
 
     raw_patch = patch_res.stdout
@@ -5877,6 +6088,7 @@ def generate_review_diff_artifacts(
     diff_truncated = bool(
         stat_res.output_truncated
         or raw_res.output_truncated
+        or incoming_truncated
         or patch_res.output_truncated
         or len(patch_parts) > REVIEW_DIFF_PATCH_MAX_PARTS
     )
@@ -5960,6 +6172,18 @@ def render_review_envelope(
             "- Verify closure of unresolved findings from the previous review (`prior-review.md`) and flag only regressions introduced by the fix commits.\n"
             "- Do NOT re-mine unrelated files across the entire branch." + extra_empty
         )
+        if proven_merges(audit_target):
+            mode_label = "Delta Audit After Merging the Default Branch"
+            mode_instr = (
+                "- The patch shows each commit made since the last review. For a merge of the default branch it shows only what was changed by hand: "
+                "the difference between Git's automatic merge and the committed result.\n"
+                "- Removed lines there can include conflict markers (`<<<<<<<`, `=======`, `>>>>>>>`). They come from the automatic merge and are not in the code.\n"
+                "- An empty entry for a merge means nothing was changed by hand.\n"
+                "- Files brought in from the default branch are listed in the changed-files summary. They were merged there separately: "
+                "do not review them as this link's work, count them as uninspected, or treat them as edits to fenced files.\n"
+                "- Check that the resolution keeps the intent of both sides, and read the files changed on both sides in the worktree for changes that conflict without a text conflict.\n"
+                "- Verify closure of any unresolved findings in `prior-review.md`."
+            )
     elif mode == "full_after_discontinuity":
         mode_label = "Full Audit After History Rewrite (Rebase/Amend)"
         mode_instr = (
@@ -5969,6 +6193,16 @@ def render_review_envelope(
     else:
         mode_label = "Initial Full Link Audit (Round 1)"
         mode_instr = f"- Audit `{audit_target['diff_range']}` against the link goal, scope, and invariants."
+
+    if audit_target.get("rejudges"):
+        mode_label = "Second Judgment of the Same Commit"
+        mode_instr = (
+            "- You reported blocking findings on this exact commit (`prior-review.md`). The code has not changed. "
+            "The worker disputes one or more findings and gives evidence in `<worker_context>`.\n"
+            "- Check that evidence against the code yourself. The worker's statement alone proves nothing.\n"
+            "- Withdraw a finding only if the code shows it is wrong, or it does not meet the blocking bar below, and say why. Otherwise repeat it and return `VERDICT: FAIL`.\n"
+            "- The evidence files are the same as in that review:\n" + mode_instr
+        )
 
     scope_lines = "\n".join(f"- `{s}`" for s in (lk.get("scope") or [])) or "- See link goal and changed-files.txt."
     oos_lines = (
@@ -6039,7 +6273,7 @@ def compute_link_review_state(data: dict[str, Any], lk: dict[str, Any]) -> dict[
     norm = normalize_execution_policy(data["execution"])
     base_cap = link_base_review_cap(data, lk)
     extra_granted = int(lk.get("review_extra_rounds_granted") or 0)
-    effective_cap = base_cap + extra_granted
+    effective_cap = link_review_cap(data, lk)
     churn_warn = norm["review_churn_warn_ratio"]
     ci_limit = link_ci_audit_warn_lines(data, lk)
 
@@ -6078,6 +6312,8 @@ def compute_link_review_state(data: dict[str, Any], lk: dict[str, Any]) -> dict[
     latest_diff_vs_base: dict[str, Any] | None = None
     trajectory: list[str] = []
     divergence_flags_per_round: list[list[str]] = []
+    stop_flags_per_round: list[list[str]] = []
+    size_signals = ("cumulative_churn_high", "ci_audit_diff_high")
     ratchet_reasons_latest: list[str] = []
 
     prev_ok: dict[str, Any] | None = None
@@ -6125,6 +6361,8 @@ def compute_link_review_state(data: dict[str, Any], lk: dict[str, Any]) -> dict[
 
         round_ratchet.extend(div_signals)
         divergence_flags_per_round.append(div_signals)
+        # Pilot: size is a reason to question new code, not evidence that the review is going nowhere.
+        stop_flags_per_round.append([s for s in div_signals if not (link_is_pilot(lk) and s.startswith(size_signals))])
         ratchet_reasons_latest = round_ratchet
 
         v_summary = (
@@ -6148,7 +6386,7 @@ def compute_link_review_state(data: dict[str, Any], lk: dict[str, Any]) -> dict[
     latest_verdict = latest_rev.get("parsed_verdict") if latest_rev else None
     latest_cleared = _verdict_is_cleared(latest_verdict)
     early_stop_reset_round = int(lk.get("review_early_stop_reset_round") or 0)
-    post_reset_div_flags = divergence_flags_per_round[early_stop_reset_round:]
+    post_reset_div_flags = stop_flags_per_round[early_stop_reset_round:]
     early_stop_triggered = (
         len(post_reset_div_flags) >= 2
         and bool(post_reset_div_flags[-1])
@@ -6449,7 +6687,7 @@ def cmd_review(args: argparse.Namespace) -> dict[str, Any]:
         rstate = compute_link_review_state(pre, lk)
         ok_revs = [r for r in _all_link_reviews(lk) if r.get("ok") is True]
         prev_ok_rev = ok_revs[-1] if ok_revs else None
-        audit_target = resolve_review_audit_target(pre, lk, att, wt, actual_head, prev_ok_rev)
+        audit_target = plan_review_target(pre, lk, att, wt, actual_head, prev_ok_rev)
         preview_dir = Path(att["evidence_dir"]) / "reviews" / "rev-dryrun"
         artifacts = generate_review_diff_artifacts(wt, preview_dir, audit_target, att.get("base_sha") or actual_head, actual_head, prev_ok_rev, dry_run=True)
         effective_prompt = render_review_envelope(
@@ -6475,6 +6713,18 @@ def cmd_review(args: argparse.Namespace) -> dict[str, Any]:
             "diff_truncated": artifacts["diff_truncated"],
             "effective_prompt": effective_prompt,
         }
+
+    # Past the cap, a pilot link may still review a small merge of the default branch once. Prove it before taking the lock.
+    merge_plan: dict[str, Any] | None = None
+    merge_refusal: str | None = None
+    merge_anchor_id: str | None = None
+    if link_is_pilot(lk):
+        pre_state = compute_link_review_state(pre, lk)
+        if pre_state["completed_rounds"] >= pre_state["effective_cap"]:
+            pre_ok_revs = [r for r in _all_link_reviews(lk) if r.get("ok") is True]
+            merge_anchor_id = pre_ok_revs[-1].get("review_id")
+            merge_plan = plan_review_target(pre, lk, att, wt, actual_head, pre_ok_revs[-1])
+            merge_refusal = merge_round_refusal(lk, pre_ok_revs[-1], merge_plan)
 
     # Step 1 (C1, C3, I9): Atomic admission & pending reservation under lock!
     inv_id = f"rev-{secrets.token_hex(4)}"
@@ -6502,14 +6752,21 @@ def cmd_review(args: argparse.Namespace) -> dict[str, Any]:
             t_att["pending_review"] = None
 
         rstate = compute_link_review_state(tx.data, t_lk)
-        if rstate["completed_rounds"] >= rstate["effective_cap"]:
+        ok_revs = [r for r in _all_link_reviews(t_lk) if r.get("ok") is True]
+        prev_ok_rev = ok_revs[-1] if ok_revs else None
+        over_cap = rstate["completed_rounds"] >= rstate["effective_cap"]
+        merge_round = (
+            over_cap and link_is_pilot(t_lk) and merge_plan is not None and merge_refusal is None
+            and prev_ok_rev is not None and prev_ok_rev.get("review_id") == merge_anchor_id
+        )
+        if over_cap and not merge_round:
             raise ChainError(
                 f"review round cap reached ({rstate['completed_rounds']}/{rstate['effective_cap']}) for link {t_lk['id']!r}; "
                 "write trajectory & 3 options to report.md and call `chain-ctl block --code review_round_cap_exceeded`, "
                 "or request an operator grant via `chain-ctl review-budget --operator --grant N`",
                 code="review_round_cap_exceeded",
                 exit_code=2,
-                details={"convergence": rstate},
+                details={"convergence": rstate, **({"merge_round_refused": merge_refusal} if merge_refusal else {})},
             )
 
         norm_exec = normalize_execution_policy(tx.data["execution"])
@@ -6532,9 +6789,7 @@ def cmd_review(args: argparse.Namespace) -> dict[str, Any]:
             )
 
         round_num = rstate["completed_rounds"] + 1
-        effective_cap = rstate["effective_cap"]
-        ok_revs = [r for r in _all_link_reviews(t_lk) if r.get("ok") is True]
-        prev_ok_rev = ok_revs[-1] if ok_revs else None
+        effective_cap = rstate["effective_cap"] + int(merge_round)
         t_att["pending_review"] = {
             "review_id": inv_id,
             "head_sha": actual_head,
@@ -6549,7 +6804,7 @@ def cmd_review(args: argparse.Namespace) -> dict[str, Any]:
     finalized = False
     try:
         base_sha = snap_att.get("base_sha") or actual_head
-        audit_target = resolve_review_audit_target(snap_data, snap_lk, snap_att, wt, actual_head, prev_ok_rev)
+        audit_target = merge_plan if merge_round else plan_review_target(snap_data, snap_lk, snap_att, wt, actual_head, prev_ok_rev)
 
         reviews_root = Path(snap_att["evidence_dir"]) / "reviews"
         ensure_private_dir(reviews_root, create=True)
@@ -6561,7 +6816,9 @@ def cmd_review(args: argparse.Namespace) -> dict[str, Any]:
             audit_target["diff_range"] if audit_target["mode"] == "merged_links" else f"{base_sha}..{actual_head}",
         )
         prev_sha_for_churn = (prev_ok_rev or {}).get("head_sha")
-        if audit_target["mode"] != "merged_links" and prev_sha_for_churn and _git_commit_exists(wt, prev_sha_for_churn):
+        if proven_merges(audit_target):
+            diff_vs_prev = _numstat(wt, ["show", "--remerge-diff", "--find-renames", "--numstat", "--format=", *audit_target["default_merges"]["commits"]])
+        elif audit_target["mode"] != "merged_links" and prev_sha_for_churn and _git_commit_exists(wt, prev_sha_for_churn):
             diff_vs_prev = compute_git_diff_stats(wt, f"{prev_sha_for_churn}..{actual_head}")
         else:
             diff_vs_prev = None
@@ -6596,6 +6853,9 @@ def cmd_review(args: argparse.Namespace) -> dict[str, Any]:
         for idx, rev_raw in enumerate(snap_data.get("reviewers") or [], start=1):
             rev = validate_reviewer_spec(rev_raw, idx=idx - 1, enforce_v2_bounds=enforce_v2_rev)
             rcli = rev["cli"]
+            if audit_target.get("rejudges") and idx != audit_target["rejudge_reviewer"]:
+                attempts_log.append({"index": idx, "cli": rcli, "status": "skipped_not_the_judging_reviewer", "classification": "skipped_not_the_judging_reviewer"})
+                continue
             if require_indep and rcli == worker_agent:
                 attempts_log.append({"index": idx, "cli": rcli, "status": "skipped_same_agent_family", "classification": "skipped_same_agent_family"})
                 continue
@@ -6664,6 +6924,8 @@ def cmd_review(args: argparse.Namespace) -> dict[str, Any]:
                     fail_cls = f"exit_{res.returncode}"
                 elif fail_cls is None and not review_text.strip():
                     fail_cls = "empty_output"
+                elif fail_cls is None and link_is_pilot(snap_lk) and parse_review_verdict(review_text).get("parse_status") == "malformed":
+                    fail_cls = "malformed_reply"
 
             entry = {
                 "index": idx,
@@ -6694,6 +6956,7 @@ def cmd_review(args: argparse.Namespace) -> dict[str, Any]:
                 "parse_status": "empty_delta_after_fail",
                 "reason": "empty delta on unchanged commit after prior FAIL cannot auto-clear without code change or override",
             }
+        malformed_replies = [a["output_path"] for a in attempts_log if a.get("classification") == "malformed_reply"]
         persistent_failure = (
             winner is None
             and bool(provider_failures)
@@ -6761,6 +7024,8 @@ def cmd_review(args: argparse.Namespace) -> dict[str, Any]:
                 "output_sha256": winner["output_sha256"] if winner else None,
                 "effective_prompt_path": str(effective_prompt_path),
                 "effective_prompt_sha256": effective_prompt_sha256,
+                **({"merge_round": True} if merge_round else {}),
+                **({"rejudges": audit_target["rejudges"]} if audit_target.get("rejudges") else {}),
             }
             t_att.setdefault("reviews", []).append(review_record)
 
@@ -6813,6 +7078,7 @@ def cmd_review(args: argparse.Namespace) -> dict[str, Any]:
                     "receipt": receipt,
                     "persistent_failure": persistent_failure,
                     "advisory": advisory,
+                    "malformed_replies": malformed_replies,
                     "convergence": post_convergence,
                 },
             )
@@ -6833,6 +7099,9 @@ def cmd_review(args: argparse.Namespace) -> dict[str, Any]:
             "receipt": receipt,
             "convergence": post_convergence,
             "degraded_reviewers": degraded_reviewers,
+            "malformed_replies": malformed_replies,
+            "merge_round": merge_round,
+            "rejudges": audit_target.get("rejudges"),
             "next_step": next_step,
         }
     finally:
@@ -6858,8 +7127,9 @@ def cmd_review_budget(args: argparse.Namespace) -> dict[str, Any]:
     grant = args.grant
     override_verdict = bool(args.override_verdict)
     reset_infra = bool(args.reset_infra_failures)
-    if grant is None and not override_verdict and not reset_infra:
-        raise ChainError("specify at least one of --grant <1..4>, --override-verdict, or --reset-infra-failures", code="schema_error", exit_code=2)
+    review_rules = args.review_rules
+    if grant is None and not override_verdict and not reset_infra and review_rules is None:
+        raise ChainError("specify at least one of --grant <1..4>, --override-verdict, --reset-infra-failures, or --review-rules", code="schema_error", exit_code=2)
     if grant is not None and (type(grant) is not int or grant < 1 or grant > 4):
         raise ChainError("--grant must be an integer in [1, 4]", code="schema_error", exit_code=2)
     if override_verdict and (not args.review_id or not args.head_sha):
@@ -6867,6 +7137,12 @@ def cmd_review_budget(args: argparse.Namespace) -> dict[str, Any]:
 
     store = ChainStore(resolve_chain_dir_arg(args.dir))
     clean_reason = redact_text(args.reason.strip())
+    budget_warnings: list[dict[str, str]] = []
+    if review_rules == "pilot":
+        chain_md = store.chain_dir / "CHAIN.md"
+        if chain_md.is_file():
+            _, _, after = read_private_text(chain_md).partition("## Owner Pre-Approvals")
+            budget_warnings = pre_approval_warnings(after.partition("## Cache & Concurrency Env")[0], [args.link])
     with store.transaction() as tx:
         lk = find_link(tx.data, args.link)
         if lk["status"] in ("done", "skipped"):
@@ -6875,6 +7151,15 @@ def cmd_review_budget(args: argparse.Namespace) -> dict[str, Any]:
         att = find_attempt(lk, lk["current_attempt_id"]) if lk.get("current_attempt_id") else None
         if args.attempt:
             att = require_current_attempt(lk, args.attempt)
+
+        if review_rules == "pilot" and (lk["status"] != "todo" or lk.get("attempts") or lk["kind"] == "closeout"):
+            raise ChainError(
+                f"the pilot review rules can only be chosen before link {lk['id']!r} first launches (its brief carries them), and never for a closeout link",
+                code="illegal_transition",
+                exit_code=2,
+            )
+        if review_rules is not None:
+            lk["review_rules"] = review_rules
 
         if grant is not None:
             new_extra = int(lk.get("review_extra_rounds_granted") or 0) + grant
@@ -6942,6 +7227,7 @@ def cmd_review_budget(args: argparse.Namespace) -> dict[str, Any]:
                 "override_verdict": bool(override_verdict),
                 "review_id": args.review_id if override_verdict else None,
                 "reset_infra_failures": reset_infra,
+                "review_rules": review_rules,
                 "reason": clean_reason,
                 "effective_cap": rstate["effective_cap"],
             },
@@ -6954,6 +7240,8 @@ def cmd_review_budget(args: argparse.Namespace) -> dict[str, Any]:
             "completed_rounds": rstate["completed_rounds"],
             "rounds_remaining": rstate["rounds_remaining"],
             "override": override_rec,
+            "review_rules": lk.get("review_rules") or "standard",
+            "warnings": budget_warnings,
         }
 
 
@@ -8524,6 +8812,7 @@ def cmd_status(args: argparse.Namespace) -> dict[str, Any]:
                 "operator_recovery": recovery,
                 "review_rounds": rstate["completed_rounds"],
                 "max_review_rounds": rstate["effective_cap"],
+                "review_rules": lk.get("review_rules") or "standard",
                 "latest_verdict": rstate["latest_verdict"],
                 "cumulative_churn_ratio": rstate["cumulative_churn_ratio"],
                 "diff_vs_base": rstate["latest_diff_vs_base"],
@@ -8869,6 +9158,7 @@ def build_parser() -> StrictArgumentParser:
     p_rb.add_argument("--review-id", help="Exact review_id for --override-verdict")
     p_rb.add_argument("--head-sha", help="Exact head_sha for --override-verdict")
     p_rb.add_argument("--reset-infra-failures", action="store_true", help="Reset trailing infra failure cap on current attempt after fixing auth/provider")
+    p_rb.add_argument("--review-rules", choices=REVIEW_RULES, help="Choose this link's review rules; 'pilot' only before its first launch")
     p_rb.add_argument("--reason", required=True, help="Audit rationale for budget grant, override, or infra reset")
 
     p_cmp = sub.add_parser("complete", parents=[common], help="Verify ack, review/check/merge evidence and mark a running link done")
