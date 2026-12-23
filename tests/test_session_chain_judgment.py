@@ -75,7 +75,10 @@ class Review:
 
     def merge_main(self, resolve: dict[str, str] | None = None) -> str:
         _git(self.wt, "fetch", "origin")
-        subprocess.run(["git", "-C", str(self.wt), "merge", "--no-commit", "--no-ff", "origin/main"], capture_output=True, check=False)
+        try:
+            _git(self.wt, "merge", "--no-commit", "--no-ff", "origin/main")
+        except subprocess.CalledProcessError as exc:
+            assert "CONFLICT" in exc.stdout, exc.stderr
         for name, text in (resolve or {}).items():
             (self.wt / name).write_text(text)
         _git(self.wt, "add", "-A")
@@ -149,6 +152,8 @@ def test_owner_switches_a_link_that_has_not_launched(tmp_path: Path):
     assert ch.cli(*switch, "--operator")[1]["error"]["code"] == "illegal_transition"
     code, out, _ = ch.cli("review-budget", "--link", "P01", "--review-rules", "standard", "--reason", "stop", "--operator")
     assert code == 0 and out["review_rules"] == "standard"
+    # The worker still has the old brief, so the owner is told to pass the change on.
+    assert [w["code"] for w in out["warnings"]] == ["WORKER_BRIEF_OUTDATED"]
 
 
 @pytest.mark.parametrize(
@@ -213,7 +218,7 @@ def test_standard_links_keep_the_plain_range_after_a_merge(tmp_path: Path):
     r.main_moves({"unrelated.py": "NOISE = 1\n"})
     r.merge_main()
     code, out = r.review()
-    assert code == 0 and "+NOISE = 1" in _patch(out)
+    assert code == 0 and "+NOISE = 1" in _patch(out) and out["review_rules"] == "standard"
 
 
 def test_a_merge_after_the_last_round_gets_one_more_and_only_one(tmp_path: Path):

@@ -84,7 +84,7 @@ This section is the single authoritative review-triage and convergence protocol 
 
 ## Pilot Review Rules
 
-**These apply only when your `brief.md` has a "Pilot Review Rules" section** (`review_rules: "pilot"` on the link). Every other link ignores this section. Where these rules differ from Phase 4 above, these win. What clears a commit does not change: a reviewer `PASS` on the exact commit, or an owner override.
+**These apply only when your `brief.md` has a "Pilot Review Rules" section** (`review_rules: "pilot"` on the link). Every other link ignores this section. The owner can switch a link back while you work: if `chain-ctl review` returns `"review_rules": "standard"`, stop using these rules. Where these rules differ from Phase 4 above, these win. What clears a commit does not change: a reviewer `PASS` on the exact commit, or an owner override.
 
 ### Core-purpose test (replaces "Fix" in Stage 2)
 

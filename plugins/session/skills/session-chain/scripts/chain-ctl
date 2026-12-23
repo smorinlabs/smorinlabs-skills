@@ -7200,6 +7200,7 @@ def cmd_review(args: argparse.Namespace) -> dict[str, Any]:
             "convergence": post_convergence,
             "degraded_reviewers": degraded_reviewers,
             "malformed_replies": malformed_replies,
+            "review_rules": "pilot" if link_is_pilot(snap_lk) else "standard",
             "merge_round": merge_round,
             "rejudges": audit_target.get("rejudges"),
             "next_step": next_step,
@@ -7266,6 +7267,13 @@ def cmd_review_budget(args: argparse.Namespace) -> dict[str, Any]:
         if review_rules is not None:
             if att is not None and _pid_is_alive((att.get("pending_review") or {}).get("pid")):
                 raise ChainError("a review is running; change the review rules after it finishes", code="review_in_progress", exit_code=2)
+            if link_is_pilot(lk) and review_rules == "standard" and lk["status"] in ("starting", "running", "blocked"):
+                budget_warnings.append(
+                    {
+                        "code": "WORKER_BRIEF_OUTDATED",
+                        "detail": f"the worker on {lk['id']} still has a brief with the pilot rules; tell it in its tab that the standard rules now apply",
+                    }
+                )
             lk["review_rules"] = review_rules
 
         if grant is not None:
