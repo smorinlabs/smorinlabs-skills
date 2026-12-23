@@ -46,7 +46,7 @@ and self-reconciling; and `carry-forward.md` is a derived view regenerated from
   atomic `pending_review` reservations, link-wide round budgets (default `4`
   for `implement`/`hardening`/`custom`, `3` for `ci-audit`/`validate`/
   `adversarial-review`), controller-generated diff artifacts
-  (`changed-files.txt`, bounded `diff.patch`, Round 2+ `prior-review.md`), an
+  (`changed-files.txt`, rename-aware `diff.patch` parts, Round 2+ `prior-review.md`), an
   always-on Review Contract Envelope wrapping untrusted worker notes, strict
   contiguous 7-line verdict parsing, cumulative churn & 2-wave divergence early
   stops, and SHA-256 receipt/prompt/output verification through `closeout`.
@@ -57,7 +57,12 @@ and self-reconciling; and `carry-forward.md` is a derived view regenerated from
   `resume --grant-review-rounds --reason`, and `status` / `--watchdog` surface
   `anomalies[]` (`REVIEW_ROUND_HIGH`,
   `REVIEW_CAP_REACHED`, `REVIEW_CHURN_HIGH`, `CI_AUDIT_DIFF_HIGH`,
-  `REVIEW_DIVERGING`, `REVIEW_EARLY_STOP`, `REVIEWER_DEGRADED`).
+  `REVIEW_DIVERGING`, `REVIEW_EARLY_STOP`, `REVIEWER_DEGRADED`,
+  `REVIEWER_LOGIN_FAILED`, `LOW_DISK_SPACE`).
+- **Disk space and recovery:** `prune` deletes `target/` from merged links
+  even while their agents stay open. `next` and `resume` refuse to launch below
+  `min_free_disk_gib` (default `10`). A blocked link prints the commands that
+  clear it, with a placeholder where the owner must decide, and `--watchdog` repeats the alert at growing intervals.
 - **Safe tab closeout & crash recovery:** Finished Rex tabs stay open until
   `closeout` (or opt-in `--auto-close-prev`). Automatic tab closure enforces
   single-pane, verified-idle, and caller-identity checks (refusing split panes

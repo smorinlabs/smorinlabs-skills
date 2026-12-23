@@ -9,7 +9,7 @@ kind-specific rules below.
 1. **Acknowledge & Orient:**
    - Run `chain-ctl ack --dir <dir> --link <id> --attempt <attempt_id>` immediately.
    - Read `<chain-dir>/CHAIN.md`, `<attempt-dir>/brief.md`, and the scope files.
-   - Run `chain-ctl prune --dir <dir>` to clean up prior completed worktrees whose agents have exited (never touches your own worktree).
+   - Run `chain-ctl prune --dir <dir>` to clean up prior completed worktrees whose agents have exited, and to reclaim `target/` from merged links whose agents are still open (never touches a link that is not `done`).
    - If this is a recovery attempt (`attempt > 1`), run `git status` and `git log -n 5` first and preserve valid prior work.
 2. **Sign-Off Gate (before heavy coding):**
    - Check `<chain-dir>/CHAIN.md` owner pre-approvals.
@@ -73,7 +73,7 @@ This section is the single authoritative review-triage and convergence protocol 
      - **Option A — Defer residue & ship:** list exact findings to defer/track externally and the receipt/head SHA for `review-budget --override-verdict` (paired with operator `chain-ctl unblock --operator` to finish shipping in the live tab, or `chain-ctl resume` if launching a fresh tab).
      - **Option B — Revert/simplify review-added machinery & run 1 capped round:** state exactly what review-added code will be removed before requesting `--grant-review-rounds 1` (via operator `chain-ctl unblock --operator --grant-review-rounds 1` in the live tab, or `chain-ctl resume --grant-review-rounds 1` in a fresh tab).
      - **Option C — Reset scope / redesign:** split or re-scope the link cleanly.
-  4. Leave the worktree and any open PR intact, call `chain-ctl block --code <reason_code> --reason "<summary>"`, and stop. **Never self-unblock:** `chain-ctl unblock` is strictly operator-only; wait for the operator to run `unblock` (continuing in this live tab) or `resume` (spawning a fresh attempt).
+  4. Leave the worktree and any open PR intact, call `chain-ctl block --code <reason_code> --reason "<summary>"`, show the owner the `operator_recovery` note and commands it returns verbatim, and stop. **Never self-unblock:** `chain-ctl unblock` is strictly operator-only; wait for the operator to run `unblock` (continuing in this live tab) or `resume` (spawning a fresh attempt).
 
 ### Pre-Merge Gate & `pr-merge-flow` Coordination
 
@@ -134,6 +134,8 @@ If another parallel chain publishes `<candidate>` first and `git push` rejects:
 | Link review budget exhausted (`completed_rounds >= max_review_rounds`) | **Hard stop** (`chain-ctl block --code review_round_cap_exceeded`) with trajectory, stopping question, and 3 concrete options in `report.md` |
 | Two successive rounds trip divergence signals (`early_stop_triggered`) | **Hard stop** (`chain-ctl block --code review_divergence_bound`) with trajectory, stopping question, and 3 concrete options in `report.md` |
 | **Worker** live-API test/service hits `401`/`403`, quota/spend limit, or persistent `429` | **Hard stop** (`chain-ctl block --code other`) immediately — zero retry hammering |
+| Disk full (`ENOSPC`, "No space left on device") | Run `chain-ctl prune` once and retry. If it still fails, **hard stop** (`chain-ctl block --code environment`) |
+| Another machine condition needs repair but no design decision (missing tool, unreachable service) | **Hard stop** (`chain-ctl block --code environment`). Use `spec_departure` when a decision is needed |
 | Unrecoverable build/test failure after 3 bounded fix attempts | **Hard stop** (`chain-ctl block --code build_failure`), keep worktree intact |
 | Sign-Off Gate or reviewer hits unapproved spec fork, architectural redesign, or fenced `out_of_scope` edit | **Hard stop** (`chain-ctl block --code spec_departure`), state options clearly in `report.md` |
 | `pr-merge-flow` escalates an architectural thread or hits convergence limit | **Hard stop** (`chain-ctl block --code pr_escalation`), leave PR & worktree for owner |
