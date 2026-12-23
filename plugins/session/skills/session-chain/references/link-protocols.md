@@ -108,7 +108,8 @@ If a finding is wrong or below the blocking bar, do not change code to satisfy i
 
 - The same reviewer judges the same change once more. No other reviewer is tried. A `PASS` clears the commit.
 - It uses a round, and is allowed once per commit.
-- If the second judgment also fails, no reviewer can clear that commit. Change the code or ask the owner.
+- A malformed reply or an outage is not a judgment and uses no round. Read the files in `malformed_replies`, then run the same review again. When `chain-ctl` refuses more retries, block with `review_infra_failure`.
+- If the second judgment also returns `FAIL`, no reviewer can clear that commit. Change the code or ask the owner.
 - It is not available for `ESCALATED` findings or `COVERAGE: PARTIAL`. Those need the owner or complete evidence.
 
 ### Merging the default branch
@@ -126,7 +127,7 @@ Otherwise `review` refuses with `review_round_cap_exceeded` and gives the reason
 ### Size signals and malformed replies
 
 - `cumulative_churn_high` and `ci_audit_diff_high` are still reported but no longer trigger `early_stop_triggered`. Treat them as a reason to demand more of new code. The other signals and the round cap still stop you.
-- A reply without a valid verdict header goes to the next reviewer and does not use a round. Read the files in `malformed_replies`, because they can still name a real defect.
+- A reply without a valid verdict header goes to the next reviewer (except in a second judgment, which has only one) and does not use a round. Read the files in `malformed_replies`, because they can still name a real defect.
 
 ### Ask the owner once
 

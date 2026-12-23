@@ -6051,6 +6051,9 @@ def plan_review_target(data: dict[str, Any], lk: dict[str, Any], att: dict[str, 
     if link_is_pilot(lk) and prev_ok_rev is not None:
         rejudge = _rejudge_target(lk, prev_ok_rev, head_sha)
         if rejudge is not None:
+            if proven_merges(rejudge):
+                # Git settings may have changed since the failed review; if the replay is no longer proven, show the full range.
+                rejudge["default_merges"] = inspect_default_merges(data, att, wt, rejudge["range_base"], head_sha)
             return rejudge
     target = resolve_review_audit_target(data, lk, att, wt, head_sha, prev_ok_rev)
     if link_is_pilot(lk):

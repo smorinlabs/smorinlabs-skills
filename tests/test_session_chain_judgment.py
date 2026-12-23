@@ -663,6 +663,21 @@ def test_a_shallow_clone_falls_back_to_the_full_range(tmp_path: Path, monkeypatc
     assert chain_ctl.inspect_default_merges(st, st["links"][0]["attempts"][-1], r.wt, anchor, head)["proven"] is False
 
 
+def test_a_second_judgment_of_a_merge_shows_no_less_if_git_settings_change(tmp_path: Path):
+    r = Review(tmp_path)
+    r.reply(claude=PASS)
+    r.review()
+    _hand_merge(r)
+    r.reply(claude=FAIL())
+    _, first = r.review()
+    assert " A = 2" in _patch(first)
+    info = Path(_git(r.wt, "rev-parse", "--path-format=absolute", "--git-path", "info/attributes"))
+    info.parent.mkdir(exist_ok=True)
+    info.write_text("*.py merge=union\n")
+    _, again = r.review()
+    assert again["rejudges"] == first["review_id"] and "+A = 2" in _patch(again)
+
+
 def test_a_re_judgment_respects_the_cap(tmp_path: Path):
     r = Review(tmp_path, max_review_rounds=1)
     r.reply(claude=FAIL())
