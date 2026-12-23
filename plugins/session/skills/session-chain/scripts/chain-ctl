@@ -329,10 +329,14 @@ def redact_url(url: str) -> str:
     if not url:
         return ""
     if "://" in url:
-        parsed = urllib.parse.urlsplit(url)
+        try:
+            parsed = urllib.parse.urlsplit(url)
+            port = parsed.port
+        except ValueError:  # punctuation next to a URL in an error message, such as "http://host:8080)."
+            return "***"
         host = parsed.hostname or ""
-        if parsed.port:
-            host = f"{host}:{parsed.port}"
+        if port:
+            host = f"{host}:{port}"
         netloc = f"***@{host}" if (parsed.username or parsed.password) else parsed.netloc
         query = parsed.query
         if query:
@@ -6033,15 +6037,20 @@ def _rejudge_target(lk: dict[str, Any], prev_ok_rev: dict[str, Any], head_sha: s
 
 
 def _commit_stands_failed(lk: dict[str, Any], head_sha: str) -> bool:
-    """Whether a complete or escalated FAIL on this commit was never withdrawn by a second judgment."""
-    failed = False
+    """Whether a complete or escalated FAIL on this commit was never withdrawn by a second judgment.
+
+    Once the second judgment is spent, blocking findings from an incomplete review count too.
+    """
+    failed = judged_twice = False
     for r in _all_link_reviews(lk):
         if r.get("ok") is not True or r.get("head_sha") != head_sha:
             continue
         pv = r.get("parsed_verdict") or {}
+        judged_twice = judged_twice or bool(r.get("rejudges"))
+        blockers = (pv.get("critical") or 0) + (pv.get("important") or 0)
         if _verdict_is_cleared(pv):
             failed = failed and not r.get("rejudges")
-        elif r.get("rejudges") or (pv.get("escalated") or 0) > 0 or (pv.get("coverage") or "").upper() == "COMPLETE":
+        elif (judged_twice and blockers > 0) or r.get("rejudges") or (pv.get("escalated") or 0) > 0 or (pv.get("coverage") or "").upper() == "COMPLETE":
             failed = True
     return failed
 
@@ -6052,8 +6061,17 @@ def plan_review_target(data: dict[str, Any], lk: dict[str, Any], att: dict[str, 
         rejudge = _rejudge_target(lk, prev_ok_rev, head_sha)
         if rejudge is not None:
             if proven_merges(rejudge):
-                # Git settings may have changed since the failed review; if the replay is no longer proven, show the full range.
-                rejudge["default_merges"] = inspect_default_merges(data, att, wt, rejudge["range_base"], head_sha)
+                # Git settings or the network may have changed since the failed review. A plain range would omit
+                # incoming changes that the merge dropped, so never judge again on less than the reviewer saw before.
+                found = inspect_default_merges(data, att, wt, rejudge["range_base"], head_sha)
+                if not found or not found["proven"]:
+                    reason = found["reason"] if found else "the merge is no longer visible"
+                    raise ChainError(
+                        f"cannot rebuild the merge evidence for a second judgment: {reason}. Fix that and retry, or change the code",
+                        code="merge_evidence_unavailable",
+                        exit_code=1,
+                    )
+                rejudge["default_merges"] = found
             return rejudge
     target = resolve_review_audit_target(data, lk, att, wt, head_sha, prev_ok_rev)
     if link_is_pilot(lk):

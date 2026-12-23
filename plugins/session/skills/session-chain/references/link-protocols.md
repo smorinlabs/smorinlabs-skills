@@ -109,6 +109,7 @@ If a finding is wrong or below the blocking bar, do not change code to satisfy i
 - The same reviewer judges the same change once more. No other reviewer is tried. A `PASS` clears the commit.
 - It uses a round, and is allowed once per commit.
 - A malformed reply or an outage is not a judgment and uses no round. Read the files in `malformed_replies`, then run the same review again. When `chain-ctl` refuses more retries, block with `review_infra_failure`.
+- `merge_evidence_unavailable` means the merge can no longer be shown as the reviewer first saw it, for example because the remote is unreachable. No round is used. Fix the stated cause and retry.
 - If the second judgment also returns `FAIL`, no reviewer can clear that commit. Change the code or ask the owner.
 - It is not available for `ESCALATED` findings or `COVERAGE: PARTIAL`. Those need the owner or complete evidence.
 

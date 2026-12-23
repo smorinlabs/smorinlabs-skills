@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -593,6 +594,27 @@ def test_another_reviewer_cannot_clear_a_failed_audit_of_merged_links(tmp_path: 
     assert out["convergence"]["latest_cleared"] is False
 
 
+def test_a_new_blocker_after_the_second_judgment_is_not_forgotten():
+    def rev(verdict: str, *, coverage: str = "COMPLETE", critical: int = 0, rejudges: str | None = None) -> dict[str, Any]:
+        text = _make_verdict_header(verdict, critical=critical).replace("COVERAGE: COMPLETE", f"COVERAGE: {coverage}")
+        return {"ok": True, "head_sha": "a", "rejudges": rejudges, "parsed_verdict": chain_ctl.parse_review_verdict(text)}
+
+    def stands(*reviews: dict[str, Any]) -> bool:
+        return chain_ctl._commit_stands_failed({"attempts": [{"reviews": list(reviews)}]}, "a")
+
+    failed, withdrawn = rev("FAIL", critical=1), rev("PASS", rejudges="x")
+    partial = rev("FAIL", critical=1, coverage="PARTIAL")
+    assert stands(failed) and not stands(failed, withdrawn)
+    assert stands(failed, withdrawn, partial, rev("PASS"))
+    assert not stands(failed, withdrawn, rev("FAIL", coverage="PARTIAL"))  # only the coverage was short
+    assert not stands(partial)  # an incomplete first review may simply be run again
+
+
+def test_punctuation_after_a_url_does_not_break_redaction():
+    text = chain_ctl.redact_text("remote: Failed to connect to proxy (http://user:pw@localhost:8080).")
+    assert "Failed to connect" in text and "pw" not in text
+
+
 def test_altered_findings_give_no_re_judgment(tmp_path: Path):
     r = Review(tmp_path)
     r.reply(claude=FAIL())
@@ -600,6 +622,19 @@ def test_altered_findings_give_no_re_judgment(tmp_path: Path):
     Path(out["receipt"]["winner"]["output_path"]).write_text("nothing to see\n")
     r.reply(claude=PASS)
     assert not r.review()[1].get("rejudges") and not r.ready()
+
+
+def test_a_garbled_reply_does_not_block_the_link(tmp_path: Path):
+    """Replies may hold Windows line endings, accents or bytes that are not text."""
+    r = Review(tmp_path)
+    raw = FAIL().replace("\n", "\r\n").encode() + "caf\u00e9\r\n".encode() + b"\xff\xfe\n"
+    (r.ch.bin_dir / "claude").write_text(f"#!{sys.executable}\nimport sys\nsys.stdout.buffer.write({raw!r})\n")
+    code, first = r.review()
+    assert code == 0 and first["parsed_verdict"]["verdict"] == "FAIL"
+    code, again = r.review()
+    assert code == 0 and again["rejudges"] == first["review_id"]
+    r.commit("fix.py", "F = 1\n")
+    assert r.review()[0] == 0
 
 
 def test_rules_cannot_change_while_a_review_runs(tmp_path: Path):
@@ -635,6 +670,16 @@ def test_the_full_range_fallback_ignores_replaced_commits(tmp_path: Path):
     _replaced_merge(r)
     _, out = r.review()
     assert "+E = 1" in _patch(out)
+
+
+def test_local_settings_cannot_hide_a_submodule_from_an_ordinary_round(tmp_path: Path):
+    r = Review(tmp_path)
+    _git(r.wt, "config", "diff.ignoreSubmodules", "all")
+    _git(r.wt, "update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},sub")
+    _git(r.wt, "commit", "-m", "pin submodule")
+    r.reply(claude=PASS)
+    _, out = r.review()
+    assert "Subproject commit" in _patch(out)
 
 
 def test_returning_to_a_failed_commit_does_not_reopen_it(tmp_path: Path):
@@ -674,8 +719,12 @@ def test_a_second_judgment_of_a_merge_shows_no_less_if_git_settings_change(tmp_p
     info = Path(_git(r.wt, "rev-parse", "--path-format=absolute", "--git-path", "info/attributes"))
     info.parent.mkdir(exist_ok=True)
     info.write_text("*.py merge=union\n")
+    _, refused = r.review()
+    assert refused["error"]["code"] == "merge_evidence_unavailable"
+    info.unlink()
     _, again = r.review()
-    assert again["rejudges"] == first["review_id"] and "+A = 2" in _patch(again)
+    assert again["rejudges"] == first["review_id"] and _patch(again) == _patch(first)
+    assert again["convergence"]["completed_rounds"] == 3
 
 
 def test_a_re_judgment_respects_the_cap(tmp_path: Path):
