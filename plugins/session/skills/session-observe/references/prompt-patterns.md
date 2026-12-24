@@ -1,6 +1,6 @@
 # Multi-Agent Prompt Patterns (`agy`, `claude`, `codex`, `muse`, `borg1`)
 
-`session-observe` parses active prompt menus from the bottom tail of `rex capture --trim --unwrap` output (ANSI-stripped, box-drawing rules removed), joining wrapped continuation lines onto each numbered option before evaluating `O2` safety checks (`Persist to settings.json`, conversation-scoped wording, deny lines, and `(Recommended)` tags). The bottom of the menu must terminate at the active tail (skipping modal footer chrome while rejecting stale numbered lists buried above scrollback prose).
+`session-observe` parses active prompt menus from the bottom tail of `rex capture --trim --unwrap` output (ANSI-stripped, box-drawing rules removed), joining wrapped continuation lines onto each numbered option before evaluating `O2` safety checks (`Persist to settings.json`, conversation-scoped wording, deny lines, and `(Recommended)` tags). The bottom of the menu must terminate at the active tail (skipping modal footer chrome while rejecting stale numbered lists buried above scrollback prose). Because a wrap can fall mid-word, safety checks evaluate every rejoin variant of the requested command and option text, not just the space-joined display text (see `accuracy-guarantees.md`, narrow-pane wrap safety).
 
 ## Recognized prompt shapes
 

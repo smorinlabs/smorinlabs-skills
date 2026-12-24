@@ -24,7 +24,7 @@ from .done import (
     parse_transcript_summary,
     resolve_inventory_script,
 )
-from .prompts import classify_capture, evaluate_approval_policy, parse_gh_pr_merge_command
+from .prompts import classify_capture, evaluate_approval_policy, parse_merge_target, subject_safety_texts
 from .rex_io import (
     block_call,
     capture_block,
@@ -554,8 +554,8 @@ def _cmd_scan(args: argparse.Namespace, *, persist_state: bool = True) -> int:
         # Mine PR refs from recent capture + transcript tail
         target_prs = set(mine_pr_refs(cap_text)) | set(ts.get("mined_prs") or [])
         # Also include any PR explicitly targeted in a gh pr merge command (T3)
-        parsed_m = parse_gh_pr_merge_command(classified.get("subject") or "")
-        if parsed_m["has_merge"] and parsed_m["repo_slug"] and parsed_m["pr_number"] is not None:
+        parsed_m = parse_merge_target(subject_safety_texts(classified))
+        if parsed_m["has_merge"] and not parsed_m["ambiguous"] and parsed_m["repo_slug"] and parsed_m["pr_number"] is not None:
             target_prs.add(f"{parsed_m['repo_slug']}#{parsed_m['pr_number']}")
         mined_pr_refs |= target_prs
 
@@ -713,7 +713,10 @@ def _cmd_scan(args: argparse.Namespace, *, persist_state: bool = True) -> int:
 
         # Match target PR for gh pr merge explicitly if named in command (T3), else match window's open PR
         primary_gi = next((g for g in r["git_infos"] if g.get("is_git") and g.get("exists")), None)
-        parsed_merge = parse_gh_pr_merge_command(cl.get("subject") or "")
+        parsed_merge = parse_merge_target(subject_safety_texts(cl))
+        if parsed_merge["ambiguous"]:
+            # Never resolve readiness for one guess of a wrapped PR number; policy HOLDs it.
+            parsed_merge = {**parsed_merge, "pr_number": None}
         target_pr_for_merge = None
         if parsed_merge["has_merge"] and parsed_merge["pr_number"] is not None:
             m_slug = parsed_merge["repo_slug"] or (primary_gi.get("github_slug", "") if primary_gi else "")
