@@ -3578,11 +3578,11 @@ def _foreground_is_agent(proc_data: dict[str, Any], agent: str) -> bool:
 
 
 def _input_box_is_one_line(text: str) -> bool:
-    """Whether a blank line or a border directly follows the first input line. A longer draft would sit there instead."""
+    """Whether the box's border directly follows the first input line. A longer draft, even a blank line of it, would sit there instead."""
     lines = [ln.rstrip() for ln in text.splitlines()]
     starts = [i for i, ln in enumerate(lines) if re.match(r"[>❯›]", ln)] + [i + 1 for i, ln in enumerate(lines) if re.match(r"\s*┌ Input\b", ln)]
     after = max(starts, default=len(lines)) + 1
-    return after < len(lines) and re.match(r"\s*(?:$|[─└])", lines[after]) is not None
+    return after < len(lines) and re.match(r"\s*[─└]", lines[after]) is not None
 
 
 def _later_link_acknowledged(data: dict[str, Any], lk: dict[str, Any]) -> bool:
@@ -3591,10 +3591,11 @@ def _later_link_acknowledged(data: dict[str, Any], lk: dict[str, Any]) -> bool:
     return finished is not None and any(ts is not None and ts >= finished for ts in acks)
 
 
-def _automatic_cleanup_refusal(data: dict[str, Any], lk: dict[str, Any]) -> str | None:
+def _automatic_cleanup_refusal(data: dict[str, Any], lk: dict[str, Any], *, closing: bool) -> str | None:
+    """`closing`: `closeout` has verified that every link finished, which stands in for a later link's acknowledgement."""
     if data["execution"]["monitor_only"]:
         return "monitor_only chain: tabs are left to the operator"
-    if not _later_link_acknowledged(data, lk):
+    if not closing and not _later_link_acknowledged(data, lk):
         return "no later link has acknowledged its brief yet"
     return None
 
@@ -3622,6 +3623,7 @@ def _end_finished_agent(
     whoami: RexResult,
     caller_window_id: str | None,
     caller_note: str | None,
+    closing: bool,
 ) -> dict[str, Any]:
     """Quit a finished link's idle agent through its own `/exit`, or leave its tab as it was and say why."""
 
@@ -3629,7 +3631,7 @@ def _end_finished_agent(
         return {"ended": False, "reason": reason}
 
     att = lk["attempts"][-1]
-    policy_refusal = _automatic_cleanup_refusal(data, lk)
+    policy_refusal = _automatic_cleanup_refusal(data, lk, closing=closing)
     if policy_refusal is not None:
         return kept(policy_refusal)
     if not caller_window_id:
@@ -8035,6 +8037,7 @@ def _prune_safe_worktrees(
     *,
     caps: SiblingCapabilities,
     close_tabs_if_auto: bool,
+    closing: bool = False,
 ) -> dict[str, Any]:
     """Deferred pruning with fail-closed occupancy, NUL status, exit-marker, and atomic update-ref (D2, C10, C11, C13, C15, C17)."""
     data = store.read_unlocked()
@@ -8061,13 +8064,13 @@ def _prune_safe_worktrees(
         if cleanup and in_use is not None and in_use["reason"].startswith("pane_not_exited"):
             # An agent whose worktree would be refused anyway keeps running: its work may be unsaved.
             refusal, disposable = ({"reason": "caller_cwd_contains_worktree"}, []) if is_subpath(wt, caller_cwd) else _verify_finished_worktree(data, lk, registered)
-            if refusal is None and _automatic_cleanup_refusal(data, lk) is None:
+            if refusal is None and _automatic_cleanup_refusal(data, lk, closing=closing) is None:
                 refusal = _nested_checkout_refusal(lk, disposable)
             if refusal is not None:
                 in_use["agent_exit"] = {"ended": False, **refusal}
             else:
                 in_use["agent_exit"] = _end_finished_agent(
-                    data, lk, chain_dir=store.chain_dir, caps=caps, whoami=whoami, caller_window_id=caller_win_id, caller_note=caller_note
+                    data, lk, chain_dir=store.chain_dir, caps=caps, whoami=whoami, caller_window_id=caller_win_id, caller_note=caller_note, closing=closing
                 )
             if in_use["agent_exit"]["ended"]:
                 ended.append({"link_id": lk["id"], "history": in_use["agent_exit"]["history"]})
@@ -8136,7 +8139,7 @@ def _prune_safe_worktrees(
         for lk in data["links"]:
             if lk["status"] != "done" or lk["kind"] == "closeout" or not lk["worktree_pruned"] or lk["tab_closed"] or not lk["attempts"]:
                 continue
-            why = _automatic_cleanup_refusal(data, lk)
+            why = _automatic_cleanup_refusal(data, lk, closing=closing)
             res = {"closed": False, "reason": why} if why else _close_finished_tab(store, data, lk, caps=caps, whoami=whoami, caller_window_id=caller_win_id, caller_note=caller_note)
             tabs.append({"link_id": lk["id"], **res})
 
@@ -9359,7 +9362,7 @@ def cmd_closeout(args: argparse.Namespace) -> dict[str, Any]:
     data = store.read_unlocked()
     _validate_closeout_gates(data)
 
-    prune_res = _prune_safe_worktrees(store, caps=caps, close_tabs_if_auto=False)
+    prune_res = _prune_safe_worktrees(store, caps=caps, close_tabs_if_auto=False, closing=True)
 
     data = store.read_unlocked()
     whoami = rex_json(["whoami", "--json"])
@@ -9373,7 +9376,7 @@ def cmd_closeout(args: argparse.Namespace) -> dict[str, Any]:
         if not att or not att.get("rex_session_id") or not att.get("rex_window_id"):
             continue
         rec_cmd = rex_window_close_cmd(att["rex_session_id"], att["rex_window_id"])
-        if args.close_tabs or (data["rex"].get("cleanup_finished") is True and lk["worktree_pruned"] and _automatic_cleanup_refusal(data, lk) is None):
+        if args.close_tabs or (data["rex"].get("cleanup_finished") is True and lk["worktree_pruned"] and _automatic_cleanup_refusal(data, lk, closing=True) is None):
             res_close = _close_finished_tab(
                 store, data, lk, caps=caps, whoami=whoami, caller_window_id=caller_win_id, caller_note=caller_note, owner_asked=args.close_tabs
             )

@@ -136,9 +136,10 @@ def test_an_older_exit_on_screen_never_submits_a_draft(tmp_path: Path, draft: st
     assert ch.rex()["tui"][ch.old["block_id"]]["draft"] == draft
 
 
-def test_text_below_an_empty_first_line_is_a_draft(tmp_path: Path):
+@pytest.mark.parametrize("rest", ["  please also check", "\n  please also check"])
+def test_text_below_an_empty_first_line_is_a_draft(tmp_path: Path, rest: str):
     ch = CleanupChain(tmp_path)
-    ch.tui(box="────────\n> @\n  please also check\n────────")
+    ch.tui(box=f"────────\n> @\n{rest}\n────────")
     ch.assert_untouched(ch.prune(), "unsent text")
     assert ch.sent() == []
 
@@ -246,10 +247,11 @@ def test_a_tab_reported_gone_is_never_sent_a_close(tmp_path: Path, monkeypatch: 
     assert res == {"closed": True, "already_gone": True} and ch.state()["links"][0]["tab_closed"] is True
 
 
-def test_closeout_waits_for_its_own_acknowledgement(tmp_path: Path):
+def test_only_closeout_waives_the_later_acknowledgement(tmp_path: Path):
     ch = CleanupChain(tmp_path, ack_next=False)
     st = ch.state()
-    assert chain_ctl._automatic_cleanup_refusal(st, st["links"][0]) == "no later link has acknowledged its brief yet"
+    assert chain_ctl._automatic_cleanup_refusal(st, st["links"][0], closing=False) == "no later link has acknowledged its brief yet"
+    assert chain_ctl._automatic_cleanup_refusal(st, st["links"][0], closing=True) is None
 
 
 def test_unsaved_work_keeps_the_agent_running(tmp_path: Path):
@@ -347,7 +349,8 @@ def test_cleanup_can_be_off(tmp_path: Path, how: str):
     assert out["reclaimed_bytes"] > 0  # Build output is still reclaimed, as before.
 
 
-def test_closeout_sweeps_the_last_link(tmp_path: Path):
+@pytest.mark.parametrize("worker", [True, False])
+def test_closeout_sweeps_the_last_link(tmp_path: Path, worker: bool):
     ch = CleanupChain(tmp_path)
     assert ch.prune()["tabs"][0]["closed"]
     (ch.new_wt / "ci.py").write_text("CI = 1\n")
@@ -356,12 +359,20 @@ def test_closeout_sweeps_the_last_link(tmp_path: Path):
     _git(ch.new_wt, "push", "origin", "HEAD:refs/heads/main")
     code, out, err = ch.cli("complete", "--link", "P01-CI", "--attempt", ch.new_att, "--outcome", "merged")
     assert code == 0, (out, err)
-    code, last, err = ch.cli("next", "--no-watch")
-    assert code == 0, (last, err)
-    assert ch.cli("ack", "--link", "CLOSEOUT", "--attempt", last["attempt_id"])[0] == 0
+    if worker:
+        code, last, err = ch.cli("next", "--no-watch")
+        assert code == 0, (last, err)
+        assert ch.cli("ack", "--link", "CLOSEOUT", "--attempt", last["attempt_id"])[0] == 0
+        caller = {"REX_SESSION": last["rex"]["session_id"], "REX_BLOCK": last["rex"]["block_id"]}
+    else:  # The owner runs closeout from a tab of their own.
+        st = ch.rex()
+        st["windows"][ch.new["session_id"]].append({"window_id": "win-owner", "label": "owner"})
+        st["blocks"][ch.new["session_id"]].append({"block_id": "blk-owner", "window_id": "win-owner"})
+        ch.rex_state.write_text(json.dumps(st))
+        caller = {"REX_SESSION": ch.new["session_id"], "REX_BLOCK": "blk-owner"}
     ch.old, ch.wt, ch.evidence = ch.new, ch.new_wt, ch.dir / "runs" / "P01-CI" / ch.new_att
     ch.tui()
-    code, out, err = ch.cli("closeout", REX_SESSION=last["rex"]["session_id"], REX_BLOCK=last["rex"]["block_id"])
+    code, out, err = ch.cli("closeout", **caller)
     assert code == 0, (out, err)
     assert [e["link_id"] for e in out["prune"]["ended_agents"]] == ["P01-CI"]
     assert [(t["link_id"], t["closed"]) for t in out["tabs"]] == [("P01-CI", True)] and not ch.new_wt.exists()
