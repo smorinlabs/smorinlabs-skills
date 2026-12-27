@@ -157,6 +157,21 @@ DEFAULT_DISPOSABLE_IGNORED = (
 # Large build output that a finished link's worktree may lose while its agent is still open.
 # Applies only to entries the chain also lists in `disposable_ignored`.
 RECLAIMABLE_BUILD_DIRS = ("target",)
+# Tool caches that appear beside the code they serve, so they are disposable at any depth.
+# Every other `disposable_ignored` entry matches only from the worktree root.
+NESTED_CACHE_DIRS = ("__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache")
+
+# Ending a finished agent: `/exit` quits every supported agent. It is typed first and submitted only
+# once the input box shows exactly that, because idle agents fill the box with changing hint text.
+AGENT_EXIT_TEXT = "/exit"
+AGENT_SETTLE_SEC = 1.0
+AGENT_EXIT_WAIT_SEC = 15.0
+TAB_HISTORY_MAX_BYTES = 100_000_000
+AGENT_BUSY_RE = re.compile(r"\besc to (?:cancel|interrupt)\b|\bctrl\+c to (?:interrupt|stop)\b|\btimer running\b", re.I)
+INPUT_BOX_RE = re.compile(r"^\s*(?:[>❯›]|│)", re.M)
+NUMBERED_MENU_RE = re.compile(r"^\s*[>❯›⟩]\s*\d+\b", re.M)
+# borg1 draws a box, so its first input line must sit directly under the top border.
+EXIT_TYPED_RE = re.compile(r"^(?:\s*[>❯›]|\s*┌[^\n]*\n\s*│)\s*/exit\s*│?\s*$", re.M)
 LINUX_MOUNTINFO = Path("/proc/self/mountinfo")
 
 # Bounded startup barrier + attempt exit marker + CWD-relocating post-exit login shell wrapper.
@@ -1344,6 +1359,7 @@ def validate_chain_state(data: Any, *, chain_dir: Path | None = None) -> dict[st
         raise ChainError("rex must be a JSON object", code="schema_error", exit_code=2)
     validate_label(rex_cfg.get("session_label"), field="rex.session_label")
     require_bool(rex_cfg, "auto_close_prev")
+    require_bool(rex_cfg, "cleanup_finished", default=False)
 
     reviewers = data.get("reviewers")
     if not isinstance(reviewers, list):
@@ -2693,6 +2709,7 @@ def git_status_classified(worktree: Path, *, disposable_ignored: list[str]) -> d
     unexpected_ignored: list[str] = []
     disposable: list[str] = []
     allowed_roots = {p.strip("/") for p in disposable_ignored if p.strip("/")}
+    nested_caches = allowed_roots.intersection(NESTED_CACHE_DIRS)
 
     tokens = res.stdout.split("\0")
     i = 0
@@ -2706,9 +2723,9 @@ def git_status_classified(worktree: Path, *, disposable_ignored: list[str]) -> d
         # Rename/copy entries carry an extra NUL-separated original path token
         if code[0] in ("R", "C") or code[1] in ("R", "C"):
             i += 1
-        top_part = rel.rstrip("/").split("/", 1)[0]
+        parts = rel.rstrip("/").split("/")
         if code == "!!":
-            if top_part in allowed_roots or rel.rstrip("/") in allowed_roots:
+            if parts[0] in allowed_roots or rel.rstrip("/") in allowed_roots or nested_caches.intersection(parts):
                 disposable.append(rel)
             else:
                 unexpected_ignored.append(rel)
@@ -2968,6 +2985,11 @@ def rex_capture(session_id: str, block_id: str, *, timeout: float = 10.0) -> Rex
     if res.error or res.timed_out or res.returncode != 0:
         return RexResult(ok=False, error=res.error or ("timeout" if res.timed_out else redact_text(res.stderr.strip())))
     return RexResult(ok=True, data=res.stdout)
+
+
+def rex_send(session_id: str, block_id: str, text: str) -> bool:
+    res = run_bounded(["rex", "send", "-s", session_id, "-b", block_id, text], timeout=10.0)
+    return res.returncode == 0 and not res.timed_out and not res.error
 
 
 def rex_window_close_cmd(session_id: str, window_id: str) -> list[str]:
@@ -3519,6 +3541,146 @@ def safe_close_rex_window(
     return {"closed": True, "session_id": sess_id, "window_id": win_id}
 
 
+def _save_tab_history(att: dict[str, Any]) -> str | None:
+    """Write the tab's whole redacted scrollback to the attempt's evidence folder, or return None if any of it is missing."""
+    res = run_bounded(
+        ["rex", "capture", "-s", att["rex_session_id"], "-b", att["rex_block_id"], "--trim", "--unwrap"],
+        timeout=60.0,
+        max_bytes=TAB_HISTORY_MAX_BYTES,
+    )
+    if res.error or res.timed_out or res.returncode != 0 or res.output_truncated or not res.stdout.strip():
+        return None
+    path = Path(att["evidence_dir"]) / "tab-history.txt"
+    try:
+        atomic_write_text(path, redact_text(res.stdout), mode=0o600)
+    except (OSError, ChainError):
+        return None
+    return str(path)
+
+
+def _foreground_is_agent(proc_data: dict[str, Any], agent: str) -> bool:
+    """Installed agents run under names such as `agy.<timestamp>.old` or `muse-bin-<version>`."""
+    fg = proc_data.get("foreground") or {}
+    names = (os.path.basename(str(fg.get(key) or "")) for key in ("argv0", "name", "path"))
+    return any(re.match(rf"{re.escape(agent)}(?:$|[.\-_])", name) for name in names)
+
+
+def _later_link_acknowledged(data: dict[str, Any], lk: dict[str, Any]) -> bool:
+    finished = parse_utc(lk["attempts"][-1].get("finished_at"))
+    acks = (parse_utc(att.get("acked_at")) for other in data["links"] if other["id"] != lk["id"] for att in other.get("attempts") or [])
+    return finished is not None and any(ts is not None and ts >= finished for ts in acks)
+
+
+def _end_finished_agent(
+    data: dict[str, Any],
+    lk: dict[str, Any],
+    *,
+    chain_dir: Path,
+    caps: SiblingCapabilities,
+    whoami: RexResult,
+    caller_window_id: str | None,
+    caller_note: str | None,
+) -> dict[str, Any]:
+    """Quit a finished link's idle agent through its own `/exit`, or leave its tab as it was and say why."""
+
+    def kept(reason: str) -> dict[str, Any]:
+        return {"ended": False, "reason": reason}
+
+    att = lk["attempts"][-1]
+    if data["execution"]["monitor_only"]:
+        return kept("monitor_only chain: no input is sent to tabs")
+    if not _later_link_acknowledged(data, lk):
+        return kept("no later link has acknowledged its brief yet")
+    if not caller_window_id:
+        return kept(f"caller window unidentifiable ({caller_note})")
+    if att.get("rex_window_id") == caller_window_id:
+        return kept("this is the caller's own tab")
+    if _attempt_exited_marker_exists(att):
+        return kept("the worker already exited; its tab was reused")
+
+    obs = observe_link_health(data, lk, chain_dir=chain_dir, caps=caps, whoami=whoami, inv_status="unavailable", inv_sessions=[])
+    if obs["health"] != "ALIVE_ACTIVE":
+        return kept(f"tab state is {obs['health']}" + (f" ({obs['detail']})" if obs.get("detail") else ""))
+    if obs.get("pane_count") != 1:
+        return kept("tab has more than one pane")
+    sess_id, blk_id = att["rex_session_id"], att["rex_block_id"]
+
+    def agent_pid() -> int | None:
+        proc = rex_block_process(sess_id, blk_id)
+        if not proc.ok or not _foreground_is_agent(proc.data, data["execution"]["agent"]):
+            return None
+        return proc.data["foreground"].get("pid")
+
+    def screen() -> str | None:
+        cap = rex_capture(sess_id, blk_id)
+        return "\n".join([ln for ln in cap.data.splitlines() if ln.strip()][-30:]) if cap.ok else None
+
+    pid = agent_pid()
+    if pid is None:
+        return kept("the chain's agent is not in the foreground")
+    before = screen()
+    time.sleep(AGENT_SETTLE_SEC)
+    if before is None or screen() != before:
+        return kept("agent is busy (its screen is changing)")
+    tail = "\n".join(before.splitlines()[-10:])
+    if AGENT_BUSY_RE.search(tail):
+        return kept("agent is busy")
+    if NUMBERED_MENU_RE.search(tail) or not INPUT_BOX_RE.search(tail):
+        return kept("agent is not at its input box")
+    # Saving first also proves the disk can hold the exit marker that every later step relies on.
+    if _save_tab_history(att) is None:
+        return kept("tab history could not be saved")
+
+    if not rex_send(sess_id, blk_id, AGENT_EXIT_TEXT):
+        return kept("could not type into the tab")
+    typed = False
+    for _ in range(5):
+        time.sleep(AGENT_SETTLE_SEC / 2)
+        if EXIT_TYPED_RE.search(screen() or ""):
+            typed = True
+            break
+    if not typed or agent_pid() != pid:
+        restored = rex_send(sess_id, blk_id, "\x7f" * len(AGENT_EXIT_TEXT))
+        return kept("input box holds unsent text" if restored else f"input box holds unsent text, now ending in {AGENT_EXIT_TEXT}")
+    if not rex_send(sess_id, blk_id, "\r"):
+        return kept("could not submit /exit")
+
+    deadline = time.monotonic() + AGENT_EXIT_WAIT_SEC
+    while time.monotonic() < deadline:
+        time.sleep(AGENT_SETTLE_SEC / 2)
+        proc = rex_block_process(sess_id, blk_id)
+        if _attempt_exited_marker_exists(att) and proc.ok and _fg_is_shell_only(proc.data) and _fg_cwd_matches_fallback(proc.data, chain_dir):
+            # Again, now that the agent has printed how to resume its conversation.
+            return {"ended": True, "history": _save_tab_history(att) or str(Path(att["evidence_dir"]) / "tab-history.txt")}
+    return kept(f"agent did not exit within {AGENT_EXIT_WAIT_SEC:.0f}s of /exit")
+
+
+def _close_finished_tab(
+    store: ChainStore,
+    data: dict[str, Any],
+    lk: dict[str, Any],
+    *,
+    caps: SiblingCapabilities,
+    whoami: RexResult,
+    caller_window_id: str | None,
+    caller_note: str | None,
+) -> dict[str, Any]:
+    """Save a finished link's tab history, then close the tab if `safe_close_rex_window` agrees."""
+    att = lk["attempts"][-1]
+    obs = observe_link_health(data, lk, chain_dir=store.chain_dir, caps=caps, whoami=whoami, inv_status="unavailable", inv_sessions=[])
+    history = None
+    if obs["health"] == "EXITED_IDLE":
+        history = _save_tab_history(att)
+        if history is None:
+            return {"closed": False, "reason": "tab history could not be saved"}
+    res = safe_close_rex_window(lk, chain_dir=store.chain_dir, whoami=whoami, caller_window_id=caller_window_id, caller_note=caller_note)
+    if res.get("closed"):
+        with store.transaction() as tx:
+            find_link(tx.data, lk["id"])["tab_closed"] = True
+            tx.record_event("tab_closed", link_id=lk["id"], detail={"history": history})
+    return {**res, "history": history} if history else res
+
+
 # ── template rendering (I6, I14) ─────────────────────────────────────────
 
 
@@ -3901,6 +4063,7 @@ def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
         "session_label",
         "session_id",
         "auto_close_prev",
+        "cleanup_finished",
         "execution",
         "reviewers",
         "disposable_ignored",
@@ -3940,6 +4103,7 @@ def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
 
     yolo = bool(args.yolo)
     auto_close_prev = bool(args.auto_close_prev)
+    cleanup_finished = require_bool(spec, "cleanup_finished", default=True) and not args.keep_finished
     trust = require_bool(exec_in, "trust", default=True)
     if args.no_trust:
         trust = False
@@ -4191,6 +4355,7 @@ def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
             "session_label": session_label,
             "session_id": session_id_init,
             "auto_close_prev": auto_close_prev,
+            "cleanup_finished": cleanup_finished,
         },
         "execution": {
             "agent": agent,
@@ -7809,13 +7974,16 @@ def _prune_safe_worktrees(
     repo_cfg = data["repo"]
     caller_cwd = Path(os.path.realpath(os.getcwd()))
     whoami = rex_json(["whoami", "--json"])
-    caller_win_id, caller_note = identify_caller_window(whoami) if close_tabs_if_auto else (None, None)
+    cleanup = data["rex"].get("cleanup_finished") is True
+    caller_win_id, caller_note = identify_caller_window(whoami) if close_tabs_if_auto or cleanup else (None, None)
 
     registered_list = list_registered_worktrees(Path(repo_cfg["root"]))
     registered = {os.path.realpath(w["path"]): w for w in registered_list if w.get("path")}
 
     pruned: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
+    ended: list[dict[str, Any]] = []
+    tabs: list[dict[str, Any]] = []
 
     for lk in data["links"]:
         if lk["status"] != "done" or lk["worktree_pruned"] or not lk.get("worktree"):
@@ -7823,6 +7991,20 @@ def _prune_safe_worktrees(
         wt = Path(lk["worktree"])
 
         in_use = _worktree_in_use(store, data, lk, caller_cwd=caller_cwd, caps=caps, whoami=whoami)
+        if cleanup and in_use is not None and in_use["reason"].startswith("pane_not_exited"):
+            # An agent whose worktree would be refused anyway keeps running: its work may be unsaved.
+            refusal = {"reason": "caller_cwd_contains_worktree"} if is_subpath(wt, caller_cwd) else _verify_finished_worktree(data, lk, registered)[0]
+            if refusal is not None:
+                in_use["agent_exit"] = {"ended": False, **refusal}
+            else:
+                in_use["agent_exit"] = _end_finished_agent(
+                    data, lk, chain_dir=store.chain_dir, caps=caps, whoami=whoami, caller_window_id=caller_win_id, caller_note=caller_note
+                )
+            if in_use["agent_exit"]["ended"]:
+                ended.append({"link_id": lk["id"], "history": in_use["agent_exit"]["history"]})
+                with store.transaction() as tx:
+                    tx.record_event("agent_ended", link_id=lk["id"], detail={"history": in_use["agent_exit"]["history"]})
+                in_use = _worktree_in_use(store, data, lk, caller_cwd=caller_cwd, caps=caps, whoami=whoami)
         if in_use is not None:
             # The worktree must stay, but a finished link no longer needs its build output.
             in_use["reclaim"] = _reclaim_build_output(store, data, lk, registered) if in_use.pop("certain") else {"bytes": 0, "refused": in_use["reason"]}
@@ -7861,7 +8043,7 @@ def _prune_safe_worktrees(
         branch_deleted = _atomic_delete_local_branch(repo_cfg["root"], br, expected_sha, post_wt_list) if (br and expected_sha) else False
 
         tab_close_result = None
-        if close_tabs_if_auto and data["rex"].get("auto_close_prev") and not lk["tab_closed"]:
+        if close_tabs_if_auto and not cleanup and data["rex"].get("auto_close_prev") and not lk["tab_closed"]:
             tab_close_result = safe_close_rex_window(
                 lk,
                 chain_dir=store.chain_dir,
@@ -7878,8 +8060,26 @@ def _prune_safe_worktrees(
             tx.record_event("prune", link_id=lk["id"], detail={"branch_deleted": branch_deleted, "tab_closed": t_lk["tab_closed"]})
         pruned.append({"link_id": lk["id"], "worktree": str(wt), "branch_deleted": branch_deleted, "tab_close": tab_close_result})
 
+    if cleanup and close_tabs_if_auto:
+        data = store.read_unlocked()
+        for lk in data["links"]:
+            if lk["status"] == "done" and lk["kind"] != "closeout" and lk["worktree_pruned"] and not lk["tab_closed"] and lk["attempts"]:
+                tabs.append(
+                    {
+                        "link_id": lk["id"],
+                        **_close_finished_tab(store, data, lk, caps=caps, whoami=whoami, caller_window_id=caller_win_id, caller_note=caller_note),
+                    }
+                )
+
     reclaimed = sum(sk.get("reclaim", {}).get("bytes", 0) for sk in skipped)
-    return {"pruned": pruned, "skipped": skipped, "reclaimed_bytes": reclaimed, "leftover_dirs": _reclaim_leftovers(data)}
+    return {
+        "pruned": pruned,
+        "skipped": skipped,
+        "ended_agents": ended,
+        "tabs": tabs,
+        "reclaimed_bytes": reclaimed,
+        "leftover_dirs": _reclaim_leftovers(data),
+    }
 
 
 def cmd_prune(args: argparse.Namespace) -> dict[str, Any]:
@@ -9104,20 +9304,9 @@ def cmd_closeout(args: argparse.Namespace) -> dict[str, Any]:
         if not att or not att.get("rex_session_id") or not att.get("rex_window_id"):
             continue
         rec_cmd = rex_window_close_cmd(att["rex_session_id"], att["rex_window_id"])
-        if args.close_tabs:
-            res_close = safe_close_rex_window(
-                lk,
-                chain_dir=store.chain_dir,
-                whoami=whoami,
-                caller_window_id=caller_win_id,
-                caller_note=caller_note,
-            )
+        if args.close_tabs or (data["rex"].get("cleanup_finished") is True and lk["worktree_pruned"]):
+            res_close = _close_finished_tab(store, data, lk, caps=caps, whoami=whoami, caller_window_id=caller_win_id, caller_note=caller_note)
             tab_actions.append({"link_id": lk["id"], **res_close})
-            if res_close.get("closed"):
-                with store.transaction() as tx:
-                    t_lk = find_link(tx.data, lk["id"])
-                    t_lk["tab_closed"] = True
-                    tx.record_event("tab_closed", link_id=lk["id"])
         else:
             # C16: only emit close recommendations for verified-idle single-pane tabs!
             obs = observe_link_health(data, lk, chain_dir=store.chain_dir, caps=caps, whoami=whoami, inv_status="unavailable", inv_sessions=[])
@@ -9243,6 +9432,7 @@ def build_parser() -> StrictArgumentParser:
     p_init.add_argument("--no-trust", action="store_true", help="Disable per-run CLI folder trust flags")
     p_init.add_argument("--monitor-only", action="store_true", help="Surface all prompts without sending input")
     p_init.add_argument("--auto-close-prev", action="store_true", help="Authorize prune to close verified-idle single-pane tabs")
+    p_init.add_argument("--keep-finished", action="store_true", help="Leave finished links' agents and tabs open instead of cleaning them up once a later link has started")
     p_init.add_argument("--allow-disposable", action="append", help="Authorize an additional disposable ignored directory path (repeatable)")
     p_init.add_argument("--owner-pre-approvals-file", help="Path to owner-authored pre-approvals markdown snippet")
     p_init.add_argument("--threat-model-file", help="Path to owner-authored Threat Model & Non-Goals markdown snippet (snapshotted at init)")

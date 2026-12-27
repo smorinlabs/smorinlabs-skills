@@ -69,8 +69,13 @@ and self-reconciling; and `carry-forward.md` is a derived view regenerated from
   even while their agents stay open. `next` and `resume` refuse to launch below
   `min_free_disk_gib` (default `10`). A blocked link prints the commands that
   clear it, with a placeholder where the owner must decide, and `--watchdog` repeats the alert at growing intervals.
-- **Safe tab closeout & crash recovery:** Finished Rex tabs stay open until
-  `closeout` (or opt-in `--auto-close-prev`). Automatic tab closure enforces
+- **Automatic cleanup of finished links:** Once a later link has started, the
+  chain saves the finished link's tab history, quits its idle agent, removes the
+  worktree and branch, and closes the tab. It skips tabs that are busy, hold
+  unsent text, or were reused, and worktrees with unsaved work. On by default for
+  new chains; `--keep-finished` turns it off. Workers running in Codex cannot
+  identify their own tab, so they skip this step.
+- **Safe tab closeout & crash recovery:** Automatic tab closure enforces
   single-pane, verified-idle, and caller-identity checks (refusing split panes
   or Codex's unreliable inherited `REX_BLOCK`). Failed Rex queries always
   produce `UNKNOWN` health — never false `CRASHED` — and recovery reuses the
@@ -90,7 +95,7 @@ moving a live tab between Rex sessions (`session-move`), and not triaging
 **Arguments:** `[create|status|next|pause|resume|closeout] [<chain-dir|slug>]
 [--repo <name|path>] [--dir <path>] [--session <label|id>] [--claude | --codex |
 --muse | --agy | --borg1] [--yolo] [--trust | --no-trust] [--monitor-only]
-[--auto-close-prev] [--watchdog] [--dry-run]`
+[--keep-finished] [--auto-close-prev] [--watchdog] [--dry-run]`
 
 | Flag | Effect |
 |---|---|
@@ -101,7 +106,8 @@ moving a live tab between Rex sessions (`session-move`), and not triaging
 | `--trust` / `--no-trust` | Per-run CLI folder trust flags (enabled by default for unattended chains on `codex`, `muse`, `agy`, `borg1`; pass `--no-trust` to disable) |
 | `--yolo` | Opt-in permission bypass (requires explicit owner confirmation and CLI `--yolo`; never silently enabled from a spec file) |
 | `--monitor-only` | Forbid all pane input; surface every prompt to the operator |
-| `--auto-close-prev` | Allow `prune` to close verified-idle single-pane Rex tabs from completed prior links |
+| `--keep-finished` | Leave finished links' agents and tabs open (cleanup is on by default for new chains) |
+| `--auto-close-prev` | With `--keep-finished`, allow `prune` to close verified-idle single-pane Rex tabs from completed prior links |
 | `--watchdog` | Configure an opt-in recurring `chain-ctl status` check alerting on `READY`, stalls, `CRASHED`, `BLOCKED`, or `COMPLETE` |
 | `--dry-run` | Validate the spec and preview complete effective policy + first-launch command with zero writes or Rex mutations |
 

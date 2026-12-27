@@ -246,7 +246,39 @@ if args[:1] == ["capture"]:
         sys.stderr.write(f"bad capture args: {{args}}\\n")
         sys.exit(2)
     bid = args[args.index("-b") + 1]
-    print(st["capture"].get(bid, "Working on task..."))
+    tui = st.get("tui", {{}}).get(bid)
+    if tui is None:
+        print(st["capture"].get(bid, "Working on task..."))
+        sys.exit(0)
+    if os.environ.get("FAKE_REX_CAPTURE_FAIL") == "1":
+        sys.exit(1)
+    if tui.get("gone"):
+        print(tui["log"] + "\\nResume with: agy --conversation=conv-1\\nuser@host %")
+        sys.exit(0)
+    tui["ticks"] = tui.get("ticks", 0) + 1
+    save(st)
+    spinner = f"working {{tui['ticks']}}s\\n" if tui.get("busy") else ""
+    print(tui["log"] + "\\n" + spinner + tui["box"].replace("@", tui["draft"] or tui.get("hint", "")) + "\\n" + tui.get("footer", "? for shortcuts"))
+    sys.exit(0)
+
+if args[:1] == ["send"]:
+    # Real Rex `send -s SID -b BID TEXT` types raw text; "\\r" is Enter and "\\x7f" is Backspace.
+    if len(args) != 6 or args[1] != "-s" or args[3] != "-b":
+        sys.stderr.write(f"bad send args: {{args}}\\n")
+        sys.exit(2)
+    bid, text = args[4], args[5]
+    st.setdefault("sent", []).append([bid, text])
+    tui = st.get("tui", {{}}).get(bid)
+    if tui is not None:
+        if text == "\\r":
+            if tui["draft"] == "/exit" and not tui.get("ignores_exit"):
+                tui["gone"] = True
+                st["process"][bid] = {{"foreground": {{"argv0": "zsh", "pid": 9000, "cwd": tui["chain_dir"]}}}}
+                Path(tui["marker"]).write_text("0\\n")
+        else:
+            for ch in text:
+                tui["draft"] = tui["draft"][:-1] if ch == "\\x7f" else tui["draft"] + ch
+    save(st)
     sys.exit(0)
 
 if args[:2] == ["window", "close"]:
