@@ -128,12 +128,35 @@ def test_nothing_is_typed_unless_the_agent_is_idle_at_its_input_box(tmp_path: Pa
     assert ch.sent() == []
 
 
-@pytest.mark.parametrize("draft", ["please also check", "first line\n  second"])
+@pytest.mark.parametrize("draft", ["please also check", "first line\n  second", "first line\n  > ", "please explain /exit"])
 def test_an_older_exit_on_screen_never_submits_a_draft(tmp_path: Path, draft: str):
     ch = CleanupChain(tmp_path)
     ch.tui(log="> /exit\nThat did not work.", draft=draft)
     ch.assert_untouched(ch.prune(), "unsent text")
     assert ch.rex()["tui"][ch.old["block_id"]]["draft"] == draft
+
+
+def test_a_report_with_arrows_is_not_a_menu(tmp_path: Path):
+    ch = CleanupChain(tmp_path)
+    ch.tui(log="Memory usage ↓ 20%.")
+    assert ch.prune()["tabs"][0]["closed"] is True
+
+
+def test_a_build_directory_that_vanishes_is_skipped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    def gone(path: Path):
+        raise FileNotFoundError(2, "No such file or directory")
+
+    monkeypatch.setattr(chain_ctl, "_scan_build_dir", gone)
+    (tmp_path / "target").mkdir()
+    refusal = chain_ctl._nested_checkout_refusal({"worktree": str(tmp_path)}, ["target/"])
+    assert refusal is not None and "could not be checked" in refusal["reason"]
+
+
+def test_a_menu_that_appears_while_typing_gets_no_enter(tmp_path: Path):
+    ch = CleanupChain(tmp_path)
+    ch.tui(prompt_after_typing="How should I merge?\n❯ 1. Merge commit\n  2. Rebase")
+    ch.assert_untouched(ch.prune(), "prompt appeared")
+    assert ch.sent() == ["/exit"]
 
 
 def test_a_permission_prompt_that_appears_while_typing_gets_no_enter(tmp_path: Path):
@@ -155,9 +178,10 @@ def test_a_nested_checkout_in_ignored_output_keeps_everything(tmp_path: Path):
     assert "contains a Git checkout" in out["skipped"][0]["reason"] and (inner / "wip.txt").exists()
 
 
-def test_a_tab_whose_shell_is_in_use_stays_open(tmp_path: Path):
+@pytest.mark.parametrize("command", [" echo hel", " cat report.md >"])
+def test_a_tab_whose_shell_is_in_use_stays_open(tmp_path: Path, command: str):
     ch = CleanupChain(tmp_path)
-    ch.mark_exited(shell_input=" echo hel")
+    ch.mark_exited(shell_input=command)
     out = ch.prune()
     assert not ch.wt.exists() and out["tabs"][0]["closed"] is False and "empty prompt" in out["tabs"][0]["reason"]
     assert ch.tab_open()
@@ -187,6 +211,22 @@ def test_a_closed_tab_needs_saved_history(monkeypatch: pytest.MonkeyPatch):
     store = type("S", (), {"chain_dir": Path("/x")})()
     res = chain_ctl._close_finished_tab(store, {}, {"id": "P01", "attempts": [{}]}, caps=None, whoami=None, caller_window_id="w", caller_note=None)
     assert res["closed"] is False and "UNKNOWN" in res["reason"]
+
+
+def test_a_tab_reported_gone_is_never_sent_a_close(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    ch = CleanupChain(tmp_path)
+    monkeypatch.setattr(chain_ctl, "observe_link_health", lambda *a, **k: {"health": "CLOSED"})
+    monkeypatch.setattr(chain_ctl, "safe_close_rex_window", lambda *a, **k: pytest.fail("closed without history"))
+    res = chain_ctl._close_finished_tab(
+        chain_ctl.ChainStore(ch.dir), ch.state(), ch.state()["links"][0], caps=None, whoami=None, caller_window_id="w", caller_note=None
+    )
+    assert res == {"closed": True, "already_gone": True} and ch.state()["links"][0]["tab_closed"] is True
+
+
+def test_closeout_waits_for_its_own_acknowledgement(tmp_path: Path):
+    ch = CleanupChain(tmp_path, ack_next=False)
+    st = ch.state()
+    assert chain_ctl._automatic_cleanup_refusal(st, st["links"][0]) == "no later link has acknowledged its brief yet"
 
 
 def test_unsaved_work_keeps_the_agent_running(tmp_path: Path):
@@ -351,6 +391,7 @@ def test_installed_agent_names_are_recognised(agent: str, fg: dict[str, str]):
         ("┌ Input (Enter: send) ──\n│/exit          │\n└────", True),  # borg1
         ("❯ my draft/exit", False),
         ("❯ first line\n  /exit", False),
+        ("> first line\n  > /exit", False),
         ("┌ Input (Enter: send) ──\n│first line │\n│/exit │\n└────", False),
         ("  ❯ /exit      Exit the CLI", False),
         ("❯ /exit now", False),
