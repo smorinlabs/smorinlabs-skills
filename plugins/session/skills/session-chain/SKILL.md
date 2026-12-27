@@ -87,7 +87,8 @@ Bundled references:
   `<attempt-dir>/tab-history.txt`, quits the idle agent with its own `/exit`,
   removes the worktree and branch, and closes the tab. It leaves alone a tab that
   is busy, holds unsent text, or was reused, and a worktree with unsaved work.
-  The saved history ends with the agent's resume command where it prints one.
+  A second file, `tab-history-after-exit.txt`, holds the agent's resume command
+  where it prints one.
   Automatic window closure applies single-pane, verified-idle, caller-identity
   checks and refuses split, active, remote, or unidentifiable caller windows
   (including Codex's shared app-server inherited `REX_BLOCK`).
@@ -244,8 +245,9 @@ Run `python3 "$CHAIN_CTL" next --dir <chain-dir>` (with `--dry-run` if requested
    the canonical repo — never from inside a worktree being pruned).
 3. Present the chain summary (PRs merged, Path A clean audits, tags created,
    worktrees pruned, any skipped/dirty worktrees preserved, and the list of
-   idle Rex tabs).
-4. Ask the user before running `chain-ctl closeout --dir <chain-dir> --close-tabs`
+   idle Rex tabs). With `cleanup_finished`, `closeout` has already closed the
+   tabs of pruned links; list those it kept and why (`tabs[].reason`).
+4. For tabs that are still open, ask the user before running `chain-ctl closeout --dir <chain-dir> --close-tabs`
    (unless they explicitly requested tab closure). If caller window identity is
    ambiguous, print the copyable `rex window close` commands instead of closing
    tabs automatically. Optionally suggest a manual fast-forward command if the

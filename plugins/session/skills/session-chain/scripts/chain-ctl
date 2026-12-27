@@ -3581,10 +3581,10 @@ def _later_link_acknowledged(data: dict[str, Any], lk: dict[str, Any]) -> bool:
     return finished is not None and any(ts is not None and ts >= finished for ts in acks)
 
 
-def _automatic_cleanup_refusal(data: dict[str, Any], lk: dict[str, Any], *, chain_finished: bool) -> str | None:
+def _automatic_cleanup_refusal(data: dict[str, Any], lk: dict[str, Any]) -> str | None:
     if data["execution"]["monitor_only"]:
         return "monitor_only chain: tabs are left to the operator"
-    if not chain_finished and not _later_link_acknowledged(data, lk):
+    if not _later_link_acknowledged(data, lk):
         return "no later link has acknowledged its brief yet"
     return None
 
@@ -3609,7 +3609,6 @@ def _end_finished_agent(
     whoami: RexResult,
     caller_window_id: str | None,
     caller_note: str | None,
-    chain_finished: bool,
 ) -> dict[str, Any]:
     """Quit a finished link's idle agent through its own `/exit`, or leave its tab as it was and say why."""
 
@@ -3617,7 +3616,7 @@ def _end_finished_agent(
         return {"ended": False, "reason": reason}
 
     att = lk["attempts"][-1]
-    policy_refusal = _automatic_cleanup_refusal(data, lk, chain_finished=chain_finished)
+    policy_refusal = _automatic_cleanup_refusal(data, lk)
     if policy_refusal is not None:
         return kept(policy_refusal)
     if not caller_window_id:
@@ -8016,7 +8015,6 @@ def _prune_safe_worktrees(
     *,
     caps: SiblingCapabilities,
     close_tabs_if_auto: bool,
-    chain_finished: bool = False,
 ) -> dict[str, Any]:
     """Deferred pruning with fail-closed occupancy, NUL status, exit-marker, and atomic update-ref (D2, C10, C11, C13, C15, C17)."""
     data = store.read_unlocked()
@@ -8048,7 +8046,7 @@ def _prune_safe_worktrees(
                 in_use["agent_exit"] = {"ended": False, **refusal}
             else:
                 in_use["agent_exit"] = _end_finished_agent(
-                    data, lk, chain_dir=store.chain_dir, caps=caps, whoami=whoami, caller_window_id=caller_win_id, caller_note=caller_note, chain_finished=chain_finished
+                    data, lk, chain_dir=store.chain_dir, caps=caps, whoami=whoami, caller_window_id=caller_win_id, caller_note=caller_note
                 )
             if in_use["agent_exit"]["ended"]:
                 ended.append({"link_id": lk["id"], "history": in_use["agent_exit"]["history"]})
@@ -8117,7 +8115,7 @@ def _prune_safe_worktrees(
         for lk in data["links"]:
             if lk["status"] != "done" or lk["kind"] == "closeout" or not lk["worktree_pruned"] or lk["tab_closed"] or not lk["attempts"]:
                 continue
-            why = _automatic_cleanup_refusal(data, lk, chain_finished=chain_finished)
+            why = _automatic_cleanup_refusal(data, lk)
             res = {"closed": False, "reason": why} if why else _close_finished_tab(store, data, lk, caps=caps, whoami=whoami, caller_window_id=caller_win_id, caller_note=caller_note)
             tabs.append({"link_id": lk["id"], **res})
 
@@ -9340,7 +9338,7 @@ def cmd_closeout(args: argparse.Namespace) -> dict[str, Any]:
     data = store.read_unlocked()
     _validate_closeout_gates(data)
 
-    prune_res = _prune_safe_worktrees(store, caps=caps, close_tabs_if_auto=False, chain_finished=True)
+    prune_res = _prune_safe_worktrees(store, caps=caps, close_tabs_if_auto=False)
 
     data = store.read_unlocked()
     whoami = rex_json(["whoami", "--json"])

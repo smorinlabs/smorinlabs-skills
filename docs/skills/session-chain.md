@@ -153,7 +153,7 @@ Codex, Muse, OpenCode, Antigravity, and borg1; borg1 also loads
 > external `CHAIN.md`, and calls `chain-ctl next` to launch `P01` in its own
 > worktree and Rex tab. When `P01` finishes and merges, it calls
 > `chain-ctl complete` and `chain-ctl next`; `P01-CI` opens in a clean worktree,
-> prunes `P01`'s exited worktree, runs `chain-ctl check`, completes on Path A
+> ends `P01`'s idle agent, removes its worktree, closes its tab, runs `chain-ctl check`, completes on Path A
 > without opening a PR, and advances to `P02`. At the end, `closeout` verifies
-> every receipt and carry-forward item, prunes the final worktree, and offers
-> to close verified-idle tabs.
+> every receipt and carry-forward item, prunes the final worktree, and
+> closes its tab. It asks before closing any other tab that is still open.
