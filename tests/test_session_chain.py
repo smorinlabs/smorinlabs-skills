@@ -253,10 +253,12 @@ if args[:1] == ["capture"]:
     if os.environ.get("FAKE_REX_CAPTURE_FAIL") == "1":
         sys.exit(1)
     if tui.get("gone"):
-        print(tui["log"] + "\\nResume with: agy --conversation=conv-1\\nuser@host %")
+        print("Resume with: agy --conversation=conv-1\\nuser@host %" + tui.get("shell_input", ""))
         sys.exit(0)
     tui["ticks"] = tui.get("ticks", 0) + 1
     save(st)
+    if tui.get("prompt_after_typing") and tui["draft"].endswith("/exit"):
+        tui["footer"] = tui["prompt_after_typing"]
     spinner = f"working {{tui['ticks']}}s\\n" if tui.get("busy") else ""
     print(tui["log"] + "\\n" + spinner + tui["box"].replace("@", tui["draft"] or tui.get("hint", "")) + "\\n" + tui.get("footer", "? for shortcuts"))
     sys.exit(0)
@@ -276,6 +278,8 @@ if args[:1] == ["send"]:
                 st["process"][bid] = {{"foreground": {{"argv0": "zsh", "pid": 9000, "cwd": tui["chain_dir"]}}}}
                 Path(tui["marker"]).write_text("0\\n")
         else:
+            if tui.get("replaced_while_typing"):
+                st["process"][bid]["foreground"]["pid"] = 777
             for ch in text:
                 tui["draft"] = tui["draft"][:-1] if ch == "\\x7f" else tui["draft"] + ch
     save(st)

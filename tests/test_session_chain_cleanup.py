@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-
 from test_session_chain import _git, base_spec, chain_ctl, run_cli
 from test_session_chain_sturdiness import Chain
 
@@ -42,13 +41,20 @@ class CleanupChain(Chain):
     def tui(self, **fields: Any) -> None:
         st = self.rex()
         base = {"log": "P01 merged. Shall I delete the remote branch?", "box": BOX, "draft": "", "hint": "Auto mode: tips change here", "chain_dir": str(self.dir), "marker": str(self.evidence / "exited")}
-        st.setdefault("tui", {})[self.old["block_id"]] = {**st.get("tui", {}).get(self.old["block_id"], base), **fields}
+        tui = st.setdefault("tui", {})[self.old["block_id"]] = {**st.get("tui", {}).get(self.old["block_id"], base), **fields}
+        if not tui.get("gone"):
+            st["process"][self.old["block_id"]] = {"foreground": {"argv0": "agy", "pid": 4242, "cwd": str(self.wt)}}
         self.rex_state.write_text(json.dumps(st))
 
     def foreground(self, **fg: Any) -> None:
         st = self.rex()
         st["process"][self.old["block_id"]] = {"foreground": fg}
         self.rex_state.write_text(json.dumps(st))
+
+    def mark_exited(self, **fields: Any) -> None:
+        self.tui(gone=True, **fields)
+        self.foreground(argv0="zsh", pid=9000, cwd=str(self.dir))
+        (self.evidence / "exited").write_text("0\n")
 
     def sent(self) -> list[str]:
         st = self.rex()
@@ -80,8 +86,9 @@ def test_next_worker_ends_saves_removes_and_closes_the_finished_link(tmp_path: P
     assert [p["link_id"] for p in out["pruned"]] == ["P01"] and out["skipped"] == []
     assert out["tabs"][0]["closed"] is True and not ch.tab_open() and not ch.wt.exists()
     assert _git(ch.repo, "branch", "--list", "feat/p01") == ""
-    # The closing question and the way back into the conversation both survive the tab.
-    assert "Shall I delete the remote branch?" in history.read_text() and "--conversation=conv-1" in history.read_text()
+    # The closing question and the way back into the conversation both survive, although the exit clears the screen.
+    assert "Shall I delete the remote branch?" in history.read_text()
+    assert "--conversation=conv-1" in (ch.evidence / "tab-history-after-exit.txt").read_text()
     assert history.stat().st_mode & 0o777 == 0o600
     link = ch.state()["links"][0]
     assert link["worktree_pruned"] and link["tab_closed"]
@@ -108,6 +115,9 @@ def test_a_draft_is_put_back_exactly(tmp_path: Path):
         ({"box": "› 1. Trust and continue\n  2. Quit"}, "not at its input box"),
         ({"box": "⟩ 1  Trust and continue\n  2  Quit"}, "not at its input box"),
         ({"box": "Loading"}, "not at its input box"),
+        ({"box": "❯ Standard\n  Fast", "footer": "Enter to select"}, "not at its input box"),
+        ({"box": "│ a table │ row │"}, "not at its input box"),
+        ({"footer": "Press up to edit queued messages"}, "busy"),
         ({"box": "Do you want to proceed?\n❯ 1. Yes\n  2. No"}, "STALLED_PROMPT"),
     ],
 )
@@ -116,6 +126,67 @@ def test_nothing_is_typed_unless_the_agent_is_idle_at_its_input_box(tmp_path: Pa
     ch.tui(**fields)
     ch.assert_untouched(ch.prune(), reason)
     assert ch.sent() == []
+
+
+@pytest.mark.parametrize("draft", ["please also check", "first line\n  second"])
+def test_an_older_exit_on_screen_never_submits_a_draft(tmp_path: Path, draft: str):
+    ch = CleanupChain(tmp_path)
+    ch.tui(log="> /exit\nThat did not work.", draft=draft)
+    ch.assert_untouched(ch.prune(), "unsent text")
+    assert ch.rex()["tui"][ch.old["block_id"]]["draft"] == draft
+
+
+def test_a_permission_prompt_that_appears_while_typing_gets_no_enter(tmp_path: Path):
+    ch = CleanupChain(tmp_path)
+    ch.tui(prompt_after_typing="Do you want to proceed?\n❯ 1. Yes\n  2. No")
+    ch.assert_untouched(ch.prune(), "prompt appeared")
+    assert ch.sent() == ["/exit"]
+
+
+def test_a_nested_checkout_in_ignored_output_keeps_everything(tmp_path: Path):
+    ch = CleanupChain(tmp_path)
+    inner = ch.wt / "target" / "deep" / "scratch"
+    inner.mkdir(parents=True)
+    _git(inner, "init", "-q")
+    (inner / "wip.txt").write_text("unsaved\n")
+    ch.assert_untouched(ch.prune(), "contains a Git checkout")
+    ch.mark_exited()
+    out = ch.prune()
+    assert "contains a Git checkout" in out["skipped"][0]["reason"] and (inner / "wip.txt").exists()
+
+
+def test_a_tab_whose_shell_is_in_use_stays_open(tmp_path: Path):
+    ch = CleanupChain(tmp_path)
+    ch.mark_exited(shell_input=" echo hel")
+    out = ch.prune()
+    assert not ch.wt.exists() and out["tabs"][0]["closed"] is False and "empty prompt" in out["tabs"][0]["reason"]
+    assert ch.tab_open()
+    ch.tui(shell_input="")
+    out = ch.prune()
+    assert out["tabs"][0]["closed"] is True, out["tabs"]
+
+
+@pytest.mark.parametrize("how", ["not_acknowledged", "monitor_only", "history"])
+def test_a_tab_whose_agent_left_by_itself_follows_the_same_rules(tmp_path: Path, how: str):
+    ch = CleanupChain(tmp_path, ack_next=how != "not_acknowledged")
+    ch.mark_exited()
+    if how == "monitor_only":
+        st = ch.state()
+        st["execution"]["monitor_only"] = True
+        (ch.dir / "chain.json").write_text(json.dumps(st, indent=2) + "\n")
+    if how == "history":
+        (ch.evidence / "tab-history-after-exit.txt").symlink_to(tmp_path / "elsewhere")
+    out = ch.prune()
+    reason = {"not_acknowledged": "no later link", "monitor_only": "monitor_only", "history": "could not be saved"}[how]
+    assert out["tabs"][0]["closed"] is False and reason in out["tabs"][0]["reason"] and ch.tab_open()
+
+
+def test_a_closed_tab_needs_saved_history(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(chain_ctl, "observe_link_health", lambda *a, **k: {"health": "UNKNOWN", "detail": "session list failed"})
+    monkeypatch.setattr(chain_ctl, "safe_close_rex_window", lambda *a, **k: pytest.fail("closed without history"))
+    store = type("S", (), {"chain_dir": Path("/x")})()
+    res = chain_ctl._close_finished_tab(store, {}, {"id": "P01", "attempts": [{}]}, caps=None, whoami=None, caller_window_id="w", caller_note=None)
+    assert res["closed"] is False and "UNKNOWN" in res["reason"]
 
 
 def test_unsaved_work_keeps_the_agent_running(tmp_path: Path):
@@ -162,11 +233,27 @@ def test_callers_that_cannot_be_identified_send_no_input(tmp_path: Path):
     assert ch.sent() == []
 
 
+def test_a_reused_or_replaced_agent_is_left_alone(tmp_path: Path):
+    ch = CleanupChain(tmp_path)
+    ch.tui(replaced_while_typing=True)
+    ch.assert_untouched(ch.prune(), "changed while typing")
+    # The new program's input is not touched, so nothing is taken back either.
+    assert "\x7f" not in "".join(ch.sent())
+    # The worker exited, then someone started the agent again in the same tab.
+    before = len(ch.sent())
+    (ch.evidence / "exited").write_text("0\n")
+    ch.assert_untouched(ch.prune(), "tab was reused")
+    assert len(ch.sent()) == before
+
+
 def test_split_tabs_and_other_programs_are_left_alone(tmp_path: Path):
     ch = CleanupChain(tmp_path)
     ch.foreground(argv0="vim", pid=1)
     ch.assert_untouched(ch.prune(), "not in the foreground")
-    ch.foreground(argv0="agy", pid=2)
+    # The same agent started again after the worker left its worktree.
+    ch.foreground(argv0="agy", pid=2, cwd=str(ch.dir))
+    ch.assert_untouched(ch.prune(), "not in the foreground")
+    ch.foreground(argv0="agy", pid=2, cwd=str(ch.wt))
     st = ch.rex()
     st["blocks"][ch.old["session_id"]].append({"block_id": "blk-extra", "window_id": ch.old["window_id"]})
     ch.rex_state.write_text(json.dumps(st))
@@ -209,7 +296,7 @@ def test_closeout_sweeps_the_last_link(tmp_path: Path):
     code, last, err = ch.cli("next", "--no-watch")
     assert code == 0, (last, err)
     assert ch.cli("ack", "--link", "CLOSEOUT", "--attempt", last["attempt_id"])[0] == 0
-    ch.old, ch.evidence = ch.new, ch.dir / "runs" / "P01-CI" / ch.new_att
+    ch.old, ch.wt, ch.evidence = ch.new, ch.new_wt, ch.dir / "runs" / "P01-CI" / ch.new_att
     ch.tui()
     code, out, err = ch.cli("closeout", REX_SESSION=last["rex"]["session_id"], REX_BLOCK=last["rex"]["block_id"])
     assert code == 0, (out, err)
@@ -223,14 +310,14 @@ def test_closeout_sweeps_the_last_link(tmp_path: Path):
 def test_nested_caches_are_disposable_but_nothing_else_is(tmp_path: Path):
     ch = Chain(tmp_path)
     _, wt, _ = ch.start()
-    (wt / ".gitignore").write_text(".env\n__pycache__/\n/target\ntarget/\nbaml_sdk/\n")
-    for rel in ("a/b/__pycache__/m.pyc", "__pycache__/m.pyc", "a/target/x", "a/.env", "x/baml_sdk/y", "crates/baml_sdk/z", "node/__pycache__x/.env"):
+    (wt / ".gitignore").write_text(".env\n__pycache__/\n.pytest_cache\n/target\ntarget/\nbaml_sdk/\n")
+    for rel in ("a/b/__pycache__/m.pyc", "__pycache__/m.pyc", "a/target/x", "a/.env", "x/baml_sdk/y", "crates/baml_sdk/z", "src/.pytest_cache", "node/__pycache__x/.env"):
         (wt / rel).parent.mkdir(parents=True, exist_ok=True)
         (wt / rel).write_text("x")
-    listed = ["__pycache__", "target", "crates/baml_sdk"]
+    listed = ["__pycache__", ".pytest_cache", "target", "crates/baml_sdk"]
     st = chain_ctl.git_status_classified(wt, disposable_ignored=listed)
     assert sorted(st["disposable_ignored"]) == ["__pycache__/", "a/b/__pycache__/", "crates/baml_sdk/"]
-    assert sorted(st["unexpected_ignored"]) == ["a/.env", "a/target/", "node/__pycache__x/.env", "x/baml_sdk/"]
+    assert sorted(st["unexpected_ignored"]) == ["a/.env", "a/target/", "node/__pycache__x/.env", "src/.pytest_cache", "x/baml_sdk/"]
     # Only caches the chain itself lists.
     assert "a/b/__pycache__/" in chain_ctl.git_status_classified(wt, disposable_ignored=["target"])["unexpected_ignored"]
 
@@ -279,7 +366,8 @@ def test_truncated_history_is_not_accepted(tmp_path: Path, monkeypatch: pytest.M
     fake.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
     att = {"rex_session_id": "s", "rex_block_id": "b", "evidence_dir": str(tmp_path)}
-    assert chain_ctl._save_tab_history(att) == str(tmp_path / "tab-history.txt")
+    assert chain_ctl._save_tab_history(att, "tab-history.txt") == str(tmp_path / "tab-history.txt")
     (tmp_path / "tab-history.txt").unlink()
     monkeypatch.setattr(chain_ctl, "TAB_HISTORY_MAX_BYTES", 1000)
-    assert chain_ctl._save_tab_history(att) is None and not (tmp_path / "tab-history.txt").exists()
+    assert chain_ctl._capture_whole_tab(att) is None  # The live screen is judged from the same capture.
+    assert chain_ctl._save_tab_history(att, "tab-history.txt") is None and not (tmp_path / "tab-history.txt").exists()

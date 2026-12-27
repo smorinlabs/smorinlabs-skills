@@ -167,11 +167,13 @@ AGENT_EXIT_TEXT = "/exit"
 AGENT_SETTLE_SEC = 1.0
 AGENT_EXIT_WAIT_SEC = 15.0
 TAB_HISTORY_MAX_BYTES = 100_000_000
-AGENT_BUSY_RE = re.compile(r"\besc to (?:cancel|interrupt)\b|\bctrl\+c to (?:interrupt|stop)\b|\btimer running\b", re.I)
-INPUT_BOX_RE = re.compile(r"^\s*(?:[>❯›]|│)", re.M)
-NUMBERED_MENU_RE = re.compile(r"^\s*[>❯›⟩]\s*\d+\b", re.M)
+AGENT_BUSY_RE = re.compile(r"\besc to (?:cancel|interrupt)\b|\bctrl\+c to (?:interrupt|stop)\b|\btimer running\b|\bqueued messages?\b", re.I)
+INPUT_BOX_RE = re.compile(r"^\s*(?:[>❯›]|┌ Input\b)", re.M)
+MENU_RE = re.compile(r"^\s*[>❯›⟩]\s*\d+\b|\benter\b[^\n]{0,12}\b(?:select|confirm|continue|choose|save)\b|[↑↓]", re.M | re.I)
 # borg1 draws a box, so its first input line must sit directly under the top border.
-EXIT_TYPED_RE = re.compile(r"^(?:\s*[>❯›]|\s*┌[^\n]*\n\s*│)\s*/exit\s*│?\s*$", re.M)
+EXIT_TYPED_RE = re.compile(r"^(?:\s*[>❯›]|\s*┌ Input\b[^\n]*\n\s*│)\s*/exit\s*│?\s*$", re.M)
+EXIT_AT_LINE_END_RE = re.compile(r"/exit\s*│?\s*$", re.M)
+SHELL_PROMPT_END_RE = re.compile(r"[%$#>❯]$")
 LINUX_MOUNTINFO = Path("/proc/self/mountinfo")
 
 # Bounded startup barrier + attempt exit marker + CWD-relocating post-exit login shell wrapper.
@@ -2725,7 +2727,7 @@ def git_status_classified(worktree: Path, *, disposable_ignored: list[str]) -> d
             i += 1
         parts = rel.rstrip("/").split("/")
         if code == "!!":
-            if parts[0] in allowed_roots or rel.rstrip("/") in allowed_roots or nested_caches.intersection(parts):
+            if parts[0] in allowed_roots or rel.rstrip("/") in allowed_roots or nested_caches.intersection(parts if rel.endswith("/") else parts[:-1]):
                 disposable.append(rel)
             else:
                 unexpected_ignored.append(rel)
@@ -3541,8 +3543,8 @@ def safe_close_rex_window(
     return {"closed": True, "session_id": sess_id, "window_id": win_id}
 
 
-def _save_tab_history(att: dict[str, Any]) -> str | None:
-    """Write the tab's whole redacted scrollback to the attempt's evidence folder, or return None if any of it is missing."""
+def _capture_whole_tab(att: dict[str, Any]) -> str | None:
+    """The tab's complete scrollback. A partial capture keeps the oldest lines, so it would hide the live screen."""
     res = run_bounded(
         ["rex", "capture", "-s", att["rex_session_id"], "-b", att["rex_block_id"], "--trim", "--unwrap"],
         timeout=60.0,
@@ -3550,9 +3552,17 @@ def _save_tab_history(att: dict[str, Any]) -> str | None:
     )
     if res.error or res.timed_out or res.returncode != 0 or res.output_truncated or not res.stdout.strip():
         return None
-    path = Path(att["evidence_dir"]) / "tab-history.txt"
+    return res.stdout
+
+
+def _save_tab_history(att: dict[str, Any], name: str) -> str | None:
+    """Write the redacted scrollback to the attempt's evidence folder, or return None if any of it is missing."""
+    text = _capture_whole_tab(att)
+    if text is None:
+        return None
+    path = Path(att["evidence_dir"]) / name
     try:
-        atomic_write_text(path, redact_text(res.stdout), mode=0o600)
+        atomic_write_text(path, redact_text(text), mode=0o600)
     except (OSError, ChainError):
         return None
     return str(path)
@@ -3571,6 +3581,25 @@ def _later_link_acknowledged(data: dict[str, Any], lk: dict[str, Any]) -> bool:
     return finished is not None and any(ts is not None and ts >= finished for ts in acks)
 
 
+def _automatic_cleanup_refusal(data: dict[str, Any], lk: dict[str, Any], *, chain_finished: bool) -> str | None:
+    if data["execution"]["monitor_only"]:
+        return "monitor_only chain: tabs are left to the operator"
+    if not chain_finished and not _later_link_acknowledged(data, lk):
+        return "no later link has acknowledged its brief yet"
+    return None
+
+
+def _nested_checkout_refusal(lk: dict[str, Any], disposable: list[str]) -> dict[str, Any] | None:
+    """Ignored folders are deleted with the worktree, so none may hold another Git checkout or a mounted volume."""
+    for rel in disposable:
+        path = Path(lk["worktree"]) / rel
+        if path.is_dir() and not path.is_symlink():
+            problem = _scan_build_dir(path)[1]
+            if problem is not None:
+                return {"reason": f"{rel.rstrip('/')} {problem}"}
+    return None
+
+
 def _end_finished_agent(
     data: dict[str, Any],
     lk: dict[str, Any],
@@ -3580,6 +3609,7 @@ def _end_finished_agent(
     whoami: RexResult,
     caller_window_id: str | None,
     caller_note: str | None,
+    chain_finished: bool,
 ) -> dict[str, Any]:
     """Quit a finished link's idle agent through its own `/exit`, or leave its tab as it was and say why."""
 
@@ -3587,10 +3617,9 @@ def _end_finished_agent(
         return {"ended": False, "reason": reason}
 
     att = lk["attempts"][-1]
-    if data["execution"]["monitor_only"]:
-        return kept("monitor_only chain: no input is sent to tabs")
-    if not _later_link_acknowledged(data, lk):
-        return kept("no later link has acknowledged its brief yet")
+    policy_refusal = _automatic_cleanup_refusal(data, lk, chain_finished=chain_finished)
+    if policy_refusal is not None:
+        return kept(policy_refusal)
     if not caller_window_id:
         return kept(f"caller window unidentifiable ({caller_note})")
     if att.get("rex_window_id") == caller_window_id:
@@ -3609,39 +3638,53 @@ def _end_finished_agent(
         proc = rex_block_process(sess_id, blk_id)
         if not proc.ok or not _foreground_is_agent(proc.data, data["execution"]["agent"]):
             return None
-        return proc.data["foreground"].get("pid")
+        # Once the worker exits, its tab moves to the chain folder; an agent started there is somebody else's.
+        fg = proc.data["foreground"]
+        return fg.get("pid") if os.path.realpath(str(fg.get("cwd") or "")) == os.path.realpath(lk["worktree"]) else None
 
     def screen() -> str | None:
-        cap = rex_capture(sess_id, blk_id)
-        return "\n".join([ln for ln in cap.data.splitlines() if ln.strip()][-30:]) if cap.ok else None
+        text = _capture_whole_tab(att)
+        return "\n".join([ln for ln in text.splitlines() if ln.strip()][-30:]) if text is not None else None
 
     pid = agent_pid()
     if pid is None:
-        return kept("the chain's agent is not in the foreground")
+        return kept("the worker's own agent is not in the foreground")
     before = screen()
     time.sleep(AGENT_SETTLE_SEC)
     if before is None or screen() != before:
-        return kept("agent is busy (its screen is changing)")
+        return kept("agent is busy (its screen is changing) or its screen could not be read")
     tail = "\n".join(before.splitlines()[-10:])
     if AGENT_BUSY_RE.search(tail):
         return kept("agent is busy")
-    if NUMBERED_MENU_RE.search(tail) or not INPUT_BOX_RE.search(tail):
+    if MENU_RE.search(tail) or not INPUT_BOX_RE.search(tail) or classify_screen_safe(caps, before)[0] is not None:
         return kept("agent is not at its input box")
     # Saving first also proves the disk can hold the exit marker that every later step relies on.
-    if _save_tab_history(att) is None:
+    history = _save_tab_history(att, "tab-history.txt")
+    if history is None:
         return kept("tab history could not be saved")
 
     if not rex_send(sess_id, blk_id, AGENT_EXIT_TEXT):
         return kept("could not type into the tab")
+
+    def appeared(pattern: re.Pattern[str], now: str) -> bool:
+        """More matches than before typing, so an older `/exit` further up never counts."""
+        return len(pattern.findall(now)) > len(pattern.findall(before))
+
     typed = False
+    now = ""
     for _ in range(5):
         time.sleep(AGENT_SETTLE_SEC / 2)
-        if EXIT_TYPED_RE.search(screen() or ""):
+        now = screen() or ""
+        if appeared(EXIT_TYPED_RE, now):
             typed = True
             break
-    if not typed or agent_pid() != pid:
-        restored = rex_send(sess_id, blk_id, "\x7f" * len(AGENT_EXIT_TEXT))
-        return kept("input box holds unsent text" if restored else f"input box holds unsent text, now ending in {AGENT_EXIT_TEXT}")
+    prompt = classify_screen_safe(caps, now)[0]
+    same_agent = agent_pid() == pid
+    if not typed or prompt is not None or not same_agent:
+        why = "the agent changed while typing" if not same_agent else f"a {prompt} prompt appeared" if prompt else "input box holds unsent text"
+        # Take back only what is visibly still the last thing typed; anything else may be a person's.
+        undone = same_agent and prompt is None and appeared(EXIT_AT_LINE_END_RE, now) and rex_send(sess_id, blk_id, "\x7f" * len(AGENT_EXIT_TEXT))
+        return kept(why if undone else f"{why}; {AGENT_EXIT_TEXT} may still be in the tab")
     if not rex_send(sess_id, blk_id, "\r"):
         return kept("could not submit /exit")
 
@@ -3650,8 +3693,7 @@ def _end_finished_agent(
         time.sleep(AGENT_SETTLE_SEC / 2)
         proc = rex_block_process(sess_id, blk_id)
         if _attempt_exited_marker_exists(att) and proc.ok and _fg_is_shell_only(proc.data) and _fg_cwd_matches_fallback(proc.data, chain_dir):
-            # Again, now that the agent has printed how to resume its conversation.
-            return {"ended": True, "history": _save_tab_history(att) or str(Path(att["evidence_dir"]) / "tab-history.txt")}
+            return {"ended": True, "history": history}
     return kept(f"agent did not exit within {AGENT_EXIT_WAIT_SEC:.0f}s of /exit")
 
 
@@ -3668,11 +3710,17 @@ def _close_finished_tab(
     """Save a finished link's tab history, then close the tab if `safe_close_rex_window` agrees."""
     att = lk["attempts"][-1]
     obs = observe_link_health(data, lk, chain_dir=store.chain_dir, caps=caps, whoami=whoami, inv_status="unavailable", inv_sessions=[])
+    if obs["health"] not in ("EXITED_IDLE", "CLOSED"):
+        return {"closed": False, "reason": f"tab state is {obs['health']}" + (f" ({obs['detail']})" if obs.get("detail") else "")}
     history = None
     if obs["health"] == "EXITED_IDLE":
-        history = _save_tab_history(att)
+        # A separate file: some agents clear their conversation from the screen when they exit.
+        history = _save_tab_history(att, "tab-history-after-exit.txt")
         if history is None:
             return {"closed": False, "reason": "tab history could not be saved"}
+        lines = [ln.rstrip() for ln in (_capture_whole_tab(att) or "").splitlines() if ln.strip()]
+        if not lines or not SHELL_PROMPT_END_RE.search(lines[-1]):
+            return {"closed": False, "reason": "the shell is not at an empty prompt"}
     res = safe_close_rex_window(lk, chain_dir=store.chain_dir, whoami=whoami, caller_window_id=caller_window_id, caller_note=caller_note)
     if res.get("closed"):
         with store.transaction() as tx:
@@ -7968,6 +8016,7 @@ def _prune_safe_worktrees(
     *,
     caps: SiblingCapabilities,
     close_tabs_if_auto: bool,
+    chain_finished: bool = False,
 ) -> dict[str, Any]:
     """Deferred pruning with fail-closed occupancy, NUL status, exit-marker, and atomic update-ref (D2, C10, C11, C13, C15, C17)."""
     data = store.read_unlocked()
@@ -7993,12 +8042,13 @@ def _prune_safe_worktrees(
         in_use = _worktree_in_use(store, data, lk, caller_cwd=caller_cwd, caps=caps, whoami=whoami)
         if cleanup and in_use is not None and in_use["reason"].startswith("pane_not_exited"):
             # An agent whose worktree would be refused anyway keeps running: its work may be unsaved.
-            refusal = {"reason": "caller_cwd_contains_worktree"} if is_subpath(wt, caller_cwd) else _verify_finished_worktree(data, lk, registered)[0]
+            refusal, disposable = ({"reason": "caller_cwd_contains_worktree"}, []) if is_subpath(wt, caller_cwd) else _verify_finished_worktree(data, lk, registered)
+            refusal = refusal or _nested_checkout_refusal(lk, disposable)
             if refusal is not None:
                 in_use["agent_exit"] = {"ended": False, **refusal}
             else:
                 in_use["agent_exit"] = _end_finished_agent(
-                    data, lk, chain_dir=store.chain_dir, caps=caps, whoami=whoami, caller_window_id=caller_win_id, caller_note=caller_note
+                    data, lk, chain_dir=store.chain_dir, caps=caps, whoami=whoami, caller_window_id=caller_win_id, caller_note=caller_note, chain_finished=chain_finished
                 )
             if in_use["agent_exit"]["ended"]:
                 ended.append({"link_id": lk["id"], "history": in_use["agent_exit"]["history"]})
@@ -8028,7 +8078,9 @@ def _prune_safe_worktrees(
             pruned.append({"link_id": lk["id"], "already_absent": True, "branch_deleted": branch_deleted})
             continue
 
-        refusal, _ = _verify_finished_worktree(data, lk, registered)
+        refusal, disposable = _verify_finished_worktree(data, lk, registered)
+        if refusal is None and cleanup:
+            refusal = _nested_checkout_refusal(lk, disposable)
         if refusal is not None:
             skipped.append({"link_id": lk["id"], **refusal})
             continue
@@ -8063,13 +8115,11 @@ def _prune_safe_worktrees(
     if cleanup and close_tabs_if_auto:
         data = store.read_unlocked()
         for lk in data["links"]:
-            if lk["status"] == "done" and lk["kind"] != "closeout" and lk["worktree_pruned"] and not lk["tab_closed"] and lk["attempts"]:
-                tabs.append(
-                    {
-                        "link_id": lk["id"],
-                        **_close_finished_tab(store, data, lk, caps=caps, whoami=whoami, caller_window_id=caller_win_id, caller_note=caller_note),
-                    }
-                )
+            if lk["status"] != "done" or lk["kind"] == "closeout" or not lk["worktree_pruned"] or lk["tab_closed"] or not lk["attempts"]:
+                continue
+            why = _automatic_cleanup_refusal(data, lk, chain_finished=chain_finished)
+            res = {"closed": False, "reason": why} if why else _close_finished_tab(store, data, lk, caps=caps, whoami=whoami, caller_window_id=caller_win_id, caller_note=caller_note)
+            tabs.append({"link_id": lk["id"], **res})
 
     reclaimed = sum(sk.get("reclaim", {}).get("bytes", 0) for sk in skipped)
     return {
@@ -9290,7 +9340,7 @@ def cmd_closeout(args: argparse.Namespace) -> dict[str, Any]:
     data = store.read_unlocked()
     _validate_closeout_gates(data)
 
-    prune_res = _prune_safe_worktrees(store, caps=caps, close_tabs_if_auto=False)
+    prune_res = _prune_safe_worktrees(store, caps=caps, close_tabs_if_auto=False, chain_finished=True)
 
     data = store.read_unlocked()
     whoami = rex_json(["whoami", "--json"])
@@ -9304,7 +9354,7 @@ def cmd_closeout(args: argparse.Namespace) -> dict[str, Any]:
         if not att or not att.get("rex_session_id") or not att.get("rex_window_id"):
             continue
         rec_cmd = rex_window_close_cmd(att["rex_session_id"], att["rex_window_id"])
-        if args.close_tabs or (data["rex"].get("cleanup_finished") is True and lk["worktree_pruned"]):
+        if args.close_tabs or (data["rex"].get("cleanup_finished") is True and lk["worktree_pruned"] and not data["execution"]["monitor_only"]):
             res_close = _close_finished_tab(store, data, lk, caps=caps, whoami=whoami, caller_window_id=caller_win_id, caller_note=caller_note)
             tab_actions.append({"link_id": lk["id"], **res_close})
         else:
