@@ -59,6 +59,12 @@ and self-reconciling; and `carry-forward.md` is a derived view regenerated from
   `REVIEW_CAP_REACHED`, `REVIEW_CHURN_HIGH`, `CI_AUDIT_DIFF_HIGH`,
   `REVIEW_DIVERGING`, `REVIEW_EARLY_STOP`, `REVIEWER_DEGRADED`,
   `REVIEWER_LOGIN_FAILED`, `LOW_DISK_SPACE`).
+- **Pilot review rules:** `review_rules: "pilot"` on one link makes review less
+  rigid there: a test for whether a finding is worth fixing, one second judgment
+  by the same reviewer on an unchanged commit, merge-aware review evidence with
+  one extra round for a small merge of the default branch, size signals that
+  warn without stopping, and malformed replies passed to the next reviewer. A
+  `PASS` on the exact commit is still required. Links are `standard` by default.
 - **Disk space and recovery:** `prune` deletes `target/` from merged links
   even while their agents stay open. `next` and `resume` refuse to launch below
   `min_free_disk_gib` (default `10`). A blocked link prints the commands that

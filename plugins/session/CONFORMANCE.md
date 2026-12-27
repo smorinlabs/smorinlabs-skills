@@ -96,6 +96,7 @@ Interface specification: [skills/session-chain/references/cli-interface.md](skil
 |---|---|---|---|
 | 2026-12-17 | 1.4.14 | plan + review | Interface spec (`references/cli-interface.md`), two-pass adversarial design review, post-build adversarial review (all Critical/Important findings resolved), and isolated offline + contract-faithful Rex regression suite in `tests/test_session_chain.py` |
 | 2026-12-22 | 1.4.14 | review | P84 phase 1: `target/` reclaim for finished links with live agents, `low_disk_space` launch refusal, `operator_recovery` commands, and rename-aware split review patches; covered by `tests/test_session_chain_sturdiness.py` |
+| 2026-12-22 | 1.4.14 | review | P84 phase 2: opt-in `review_rules: "pilot"` per link and `review-budget --review-rules`; covered by `tests/test_session_chain_judgment.py` |
 
 ---
 

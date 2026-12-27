@@ -183,6 +183,13 @@ Run `python3 "$CHAIN_CTL" next --dir <chain-dir>` (with `--dry-run` if requested
   or `--reset-infra-failures`, plus `--reason "<why>"`. When the link is
   `blocked` in a healthy live Rex tab, follow `review-budget` with `unblock`
   below to return that same live attempt to `running` without restarting the tab.
+- **Pilot review rules (operator-flagged, one link, before it first launches):**
+  Run `python3 "$CHAIN_CTL" review-budget --dir <chain-dir> --link <id> --operator --review-rules pilot --reason "<why>"`,
+  or set `"review_rules": "pilot"` on the link in the spec. The worker then
+  tests whether each finding is worth fixing, may ask the same reviewer to judge
+  an unchanged commit once more, and gets one extra round for a small merge of
+  the default branch. A reviewer `PASS` on the exact commit is still required.
+  Show the owner any `warnings[]` it returns. Other links are unaffected.
 - **`unblock` (operator-only, healthy live Rex tab):** When you interactively
   resolve a `blocked` link inside its live Rex tab (e.g., after a review cap,
   divergence early-stop, or `review-budget --override-verdict` /

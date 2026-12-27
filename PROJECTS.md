@@ -2919,7 +2919,7 @@ routing, 1 miss), recommendation 2.
 - [x] [P83-TS03] Add three acceptance traces: a user-requested override of a named refusal, a `delete-branch` preference deferred to step 9 for tracked items, and gitignored content listed under a warning.
 - [x] [P83-T07] PR review fixes (cycle 1): `session-loose-ends` offers an orphan's reconcile row with adoption as its first step and checks the change set after adoption; one shared reconcile row (or C item) names every object one reconcile run touches; the pre-execution re-run uses the item's own dry run (`brot reconcile --open-only --dry-run` for reconcile items); a user-requested override is previewed with `--dry-run` before it runs; step 7's guard also covers a tracked remote branch.
 
-## [~] Project P84: Make session-chain sturdier and less rigid (session 0.26.0 → 0.27.0)
+## [~] Project P84: Make session-chain sturdier and less rigid (session 0.26.0 → 0.28.0)
 
 **Goal**: A chain no longer stops for reasons that need no decision, and review
 effort matches what the worker wrote. Source: a chain that filled the disk
@@ -2928,7 +2928,7 @@ blocked for more than 29 hours. Owner decision (2026-12-22): fix the mechanical
 faults first (phase 1), then pilot looser review rules on one link (phase 2).
 
 **Out of Scope**
-- Raising review round caps, worker self-unblock, or automatic review clearance.
+- Raising review round caps (except the one merge round in T08), worker self-unblock, or automatic review clearance.
 - Any gate on removing a whole worktree.
 - `pr-merge-flow` changes (separate owner decision, still open).
 - Releasing.
@@ -2948,8 +2948,10 @@ Phase 1: mechanical fixes
 
 Phase 2: judgment pilot on one link
 
-- [ ] [P84-T07] Core-purpose test before fixing a finding, with a warning when owner pre-approvals contradict it.
-- [ ] [P84-T08] After merging the default branch, review authored commits plus the conflict resolution, with one bounded round beyond the cap.
-- [ ] [P84-T09] Size signals no longer trigger the early stop; decision blocks ask every question at once.
-- [ ] [P84-T10] Malformed reviewer replies and one same-reviewer re-judgment of an unchanged commit (preventive; not seen in the source run).
+- [x] [P84-T11] `review_rules` switch per link (`standard` by default), so the phase 2 rules reach only the pilot link.
+- [x] [P84-TS04] Add `tests/test_session_chain_judgment.py`, including that no pilot rule clears a commit without a PASS on it.
+- [x] [P84-T07] Core-purpose test before fixing a finding, with a warning when owner pre-approvals contradict it.
+- [x] [P84-T08] After merging the default branch, review authored commits plus the conflict resolution, with one bounded round beyond the cap.
+- [x] [P84-T09] Size signals no longer trigger the early stop; decision blocks ask every question at once.
+- [x] [P84-T10] Malformed reviewer replies and one same-reviewer re-judgment of an unchanged commit (preventive; not seen in the source run).
 - [ ] [P84-TS03] Pilot on one link and record the result before wider use.
