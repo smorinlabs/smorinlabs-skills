@@ -9,7 +9,7 @@ kind-specific rules below.
 1. **Acknowledge & Orient:**
    - Run `chain-ctl ack --dir <dir> --link <id> --attempt <attempt_id>` immediately.
    - Read `<chain-dir>/CHAIN.md`, `<attempt-dir>/brief.md`, and the scope files.
-   - Run `chain-ctl prune --dir <dir>` to clean up prior completed worktrees whose agents have exited, and to reclaim `target/` from merged links whose agents are still open (never touches a link that is not `done`).
+   - Run `chain-ctl prune --dir <dir>` to clean up prior completed worktrees whose agents have exited, and to reclaim `target/` from merged links whose agents are still open (never touches a link that is not `done`). When the chain has `cleanup_finished`, it also ends finished idle agents and closes their tabs. Do not end agents or close tabs yourself; a `skipped` entry with an `agent_exit` reason needs no action.
    - If this is a recovery attempt (`attempt > 1`), run `git status` and `git log -n 5` first and preserve valid prior work.
 2. **Sign-Off Gate (before heavy coding):**
    - Check `<chain-dir>/CHAIN.md` owner pre-approvals.
@@ -27,6 +27,7 @@ kind-specific rules below.
    - Run `chain-ctl complete --dir <dir> --link <id> --attempt <attempt_id> --outcome merged --check-ready` **before** merging the PR so unreviewed bot-fix commits never merge.
    - Push explicitly (`git push -u origin <branch>`), open the PR, and drive review/CI to merge (delegating to `pr-merge-flow` / `ci-fix` when available — **skipping `pr-merge-flow` Step 8 deep review**).
 5. **Complete & Advance:**
+   - Run `chain-ctl prune --dir <dir>` once more. The previous link's agent is often still finishing when you start, so the first run skips it. A skipped link never blocks `complete`.
    - Run `chain-ctl complete` with the exact outcome and `--attempt <attempt_id>`.
    - **Only after `complete` exits `0`**, run `chain-ctl next --dir <dir>`.
    - **Zero post-spawn mutation:** Once `next` returns, stop immediately. Do not edit `CHAIN.md`, `chain.json`, or `carry-forward.md`, and do not delete your own worktree.

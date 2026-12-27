@@ -1,7 +1,7 @@
 ---
 name: session-chain
 allowed-tools: Bash, Read, Write, Edit, Skill, AskUserQuestion
-argument-hint: "[create|status|next|pause|resume|closeout] [<chain-dir|slug>] [--repo <name|path>] [--dir <path>] [--session <label|id>] [--claude | --codex | --muse | --agy | --borg1] [--yolo] [--trust | --no-trust] [--monitor-only] [--auto-close-prev] [--watchdog] [--dry-run]"
+argument-hint: "[create|status|next|pause|resume|closeout] [<chain-dir|slug>] [--repo <name|path>] [--dir <path>] [--session <label|id>] [--claude | --codex | --muse | --agy | --borg1] [--yolo] [--trust | --no-trust] [--monitor-only] [--keep-finished] [--auto-close-prev] [--watchdog] [--dry-run]"
 arguments: [action, target]
 description: Create, run, monitor, pause, resume, and close out a multi-link serial chain of coding-agent sessions in Rex, where each non-closeout link (implement, ci-audit, adversarial-review, validate, hardening, or custom) runs in its own git worktree, closeout runs in the chain directory, and links advance cleanly to the next. Use when the user says "create a chain", "run these projects as a chain", "chain these in Rex", "check chain status", "pause the chain", "resume the chain", or "close out the chain". Not for spinning off one standalone side idea (session-spinoff), packaging a single cold handoff (session-handoff), listing or resuming one past session (session-agent-list), mid-flight probe-free status of one conversation (session-status), moving a live tab between Rex sessions (session-move), or triaging PROJECTS.md without launching Rex sessions (project-next).
 ---
@@ -82,7 +82,13 @@ Bundled references:
   runs an observational watch with **zero blind keystrokes**. Kickoff is declared
   verified only when the worker executes `chain-ctl ack` with its immutable
   `attempt_id`.
-- **Finished Rex tabs stay open until `closeout`** (or opt-in `--auto-close-prev`).
+- **Finished links are cleaned up once a later link has started** (new chains;
+  `--keep-finished` turns it off). `prune` saves the tab's history to
+  `<attempt-dir>/tab-history.txt`, quits the idle agent with its own `/exit`,
+  removes the worktree and branch, and closes the tab. It leaves alone a tab that
+  is busy, holds unsent text, or was reused, and a worktree with unsaved work.
+  A second file, `tab-history-after-exit.txt`, holds the agent's resume command
+  where it prints one.
   Automatic window closure applies single-pane, verified-idle, caller-identity
   checks and refuses split, active, remote, or unidentifiable caller windows
   (including Codex's shared app-server inherited `REX_BLOCK`).
@@ -119,6 +125,7 @@ or inspect existing chains under `${XDG_DATA_HOME:-$HOME/.local/share}/session-c
      the user wants permission bypass), auto-detected cross-model reviewer ladder
      (preferring a different model family from the worker), link review caps
      (`4` implement / `3` audit), `single_flight: "chain"`, `versioning: "none"`,
+     `cleanup_finished: true` (say that finished agents and tabs are closed),
      `auto_close_prev: false`, `watchdog: false`, `min_free_disk_gib: 10`. For
      repositories with large build output (Rust `target/` can exceed 50 GiB per
      link), recommend a minimum larger than one link's output.
@@ -131,7 +138,7 @@ or inspect existing chains under `${XDG_DATA_HOME:-$HOME/.local/share}/session-c
    - **Otherwise:**
      1. Run `python3 "$CHAIN_CTL" preflight --agent <agent> --reviewer <r1> --reviewer <r2> --probe-auth` (exits non-zero if required checks fail; surface any `warnings[]` if a primary reviewer's auth is degraded even when a fallback passes).
      2. Run `python3 "$CHAIN_CTL" init --spec - --dry-run` to preview the resolved `<chain-dir>`, `<worktree_root>`, effective policy, threat model, and branches.
-     3. Run `python3 "$CHAIN_CTL" init --spec -` (passing `--yolo`, `--auto-close-prev`, `--allow-disposable`, `--owner-pre-approvals-file`, or `--threat-model-file` ONLY when explicitly authorized by the user).
+     3. Run `python3 "$CHAIN_CTL" init --spec -` (passing `--keep-finished` if the user wants finished tabs left open, and `--yolo`, `--auto-close-prev`, `--allow-disposable`, `--owner-pre-approvals-file`, or `--threat-model-file` ONLY when explicitly authorized by the user).
 5. **Confirm & launch Link 1:**
    - Confirm launch, run `python3 "$CHAIN_CTL" next --dir <chain-dir>`, and report:
      - Rex session label/ID, window name, and copyable jump command
@@ -238,8 +245,9 @@ Run `python3 "$CHAIN_CTL" next --dir <chain-dir>` (with `--dry-run` if requested
    the canonical repo — never from inside a worktree being pruned).
 3. Present the chain summary (PRs merged, Path A clean audits, tags created,
    worktrees pruned, any skipped/dirty worktrees preserved, and the list of
-   idle Rex tabs).
-4. Ask the user before running `chain-ctl closeout --dir <chain-dir> --close-tabs`
+   idle Rex tabs). With `cleanup_finished`, `closeout` has already closed the
+   tabs of pruned links; list those it kept and why (`tabs[].reason`).
+4. For tabs that are still open, ask the user before running `chain-ctl closeout --dir <chain-dir> --close-tabs`
    (unless they explicitly requested tab closure). If caller window identity is
    ambiguous, print the copyable `rex window close` commands instead of closing
    tabs automatically. Optionally suggest a manual fast-forward command if the
@@ -250,7 +258,8 @@ Run `python3 "$CHAIN_CTL" next --dir <chain-dir>` (with `--dry-run` if requested
 When you are a spawned chain worker reading `<attempt-dir>/brief.md`, follow
 `references/link-protocols.md`:
 1. Run `chain-ctl ack` immediately.
-2. Run `chain-ctl prune` to clean up prior links' worktrees and build output.
+2. Run `chain-ctl prune` to clean up prior links, and again just before
+   `complete`: the previous agent is often still busy the first time.
 3. Execute the link kind's protocol, using `chain-ctl check` for verifiable check
    receipts and `chain-ctl review` for bounded read-only cross-model reviews
    (stopping via `chain-ctl block --code <reason_code>` on cap, 2-wave

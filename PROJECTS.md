@@ -2955,3 +2955,28 @@ Phase 2: judgment pilot on one link
 - [x] [P84-T09] Size signals no longer trigger the early stop; decision blocks ask every question at once.
 - [x] [P84-T10] Malformed reviewer replies and one same-reviewer re-judgment of an unchanged commit (preventive; not seen in the source run).
 - [ ] [P84-TS03] Pilot on one link and record the result before wider use.
+
+## [~] Project P85: Clean up finished session-chain links automatically (session 0.28.0 → 0.29.0)
+
+**Goal**: Once a later link has started, the chain ends each finished link's
+idle agent, removes its worktree and branch, and closes its tab. Source: five
+merged links whose agents never exited had to be cleaned up by hand. Owner
+decision (2026-12-27): everything automatic, on by default for new chains, with
+a setting to turn it off.
+
+**Out of Scope**
+- Turning it on for chains that already exist.
+- Running `senv` before launching `muse` or `borg1` workers (separate owner decision).
+- Cleanup when the caller runs in Codex, which cannot identify its own tab.
+
+### Tests & Tasks
+
+- [x] [P85-TS01] Add `tests/test_session_chain_cleanup.py`: the whole sweep, a draft put back exactly, busy, menu, split, and reused tabs, unsaved work, unsaved history, policy off, and closeout.
+- [x] [P85-T01] End a finished idle agent through `/exit`, submitted only when the input box holds exactly that text.
+- [x] [P85-T02] Save the tab history before the exit and again after it, then close the tab.
+- [x] [P85-T03] `cleanup_finished` policy, `--keep-finished`, and a second `prune` before `complete`.
+- [x] [P85-T04] Treat listed tool caches such as `__pycache__` as disposable at any depth.
+- [x] [P85-T05] Skill references, templates, `docs/skills/session-chain.md`, conformance record, plugin version, and generated manifests.
+- [x] [P85-TS02] Run a throwaway chain on real Rex with an idle agent, one holding a draft, and a busy one.
+- [x] [P85-TS03] Repository checks, three adversarial Codex reviews with their findings fixed or recorded as known limits, and draft and exit checks on live `claude`, `codex`, `agy`, `muse`, and `borg1`.
+- [ ] [P85-TS04] Merge, then watch the first real chain that uses cleanup.
