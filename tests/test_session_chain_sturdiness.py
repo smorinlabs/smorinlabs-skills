@@ -242,7 +242,7 @@ def test_reclaim_puts_target_back_if_the_worktree_changes_during_the_check(tmp_p
 
 @pytest.mark.parametrize("swap", ["target", "worktree"])
 def test_reclaim_never_deletes_a_replacement_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, swap: str):
-    ch = Chain(tmp_path)
+    ch = Chain(tmp_path, cleanup_finished=False)
     wt, _, _ = ch.finish_first()
     _in_process(ch, monkeypatch)
     scan, calls = chain_ctl._scan_build_dir, []

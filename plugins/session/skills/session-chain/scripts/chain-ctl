@@ -3705,6 +3705,7 @@ def _close_finished_tab(
     whoami: RexResult,
     caller_window_id: str | None,
     caller_note: str | None,
+    owner_asked: bool = False,
 ) -> dict[str, Any]:
     """Save a finished link's tab history, then close the tab if `safe_close_rex_window` agrees."""
     att = lk["attempts"][-1]
@@ -3718,7 +3719,7 @@ def _close_finished_tab(
         if history is None:
             return {"closed": False, "reason": "tab history could not be saved"}
         lines = [ln.rstrip() for ln in (_capture_whole_tab(att) or "").splitlines() if ln.strip()]
-        if not lines or not SHELL_PROMPT_END_RE.search(lines[-1]):
+        if not owner_asked and (not lines or not SHELL_PROMPT_END_RE.search(lines[-1])):
             return {"closed": False, "reason": "the shell is not at an empty prompt"}
     res = safe_close_rex_window(lk, chain_dir=store.chain_dir, whoami=whoami, caller_window_id=caller_window_id, caller_note=caller_note)
     if res.get("closed"):
@@ -9353,7 +9354,9 @@ def cmd_closeout(args: argparse.Namespace) -> dict[str, Any]:
             continue
         rec_cmd = rex_window_close_cmd(att["rex_session_id"], att["rex_window_id"])
         if args.close_tabs or (data["rex"].get("cleanup_finished") is True and lk["worktree_pruned"] and not data["execution"]["monitor_only"]):
-            res_close = _close_finished_tab(store, data, lk, caps=caps, whoami=whoami, caller_window_id=caller_win_id, caller_note=caller_note)
+            res_close = _close_finished_tab(
+                store, data, lk, caps=caps, whoami=whoami, caller_window_id=caller_win_id, caller_note=caller_note, owner_asked=args.close_tabs
+            )
             tab_actions.append({"link_id": lk["id"], **res_close})
         else:
             # C16: only emit close recommendations for verified-idle single-pane tabs!
