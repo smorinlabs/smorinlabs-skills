@@ -174,8 +174,8 @@ NUMBERED_OPTION_RE = re.compile(r"^\s*[>❯›⟩]\s*\d+\b", re.M)
 # The first input line starts at the left edge; later lines of a longer draft are indented.
 # borg1 draws a box, so its first input line must sit directly under the top border.
 EXIT_TYPED_RE = re.compile(r"^(?:[>❯›]|\s*┌ Input\b[^\n]*\n\s*│)\s*/exit\s*│?\s*$", re.M)
-EXIT_AT_LINE_END_RE = re.compile(r"/exit\s*│?\s*$", re.M)
-SHELL_PROMPT_END_RE = re.compile(r"[%$❯]$")  # Not `>` or `#`, which also end unfinished commands.
+# An empty prompt has one prompt symbol, at its end. `echo $` has two; `>` and `#` also end unfinished commands.
+SHELL_PROMPT_RE = re.compile(r"^[^%$❯]*[%$❯]$")
 LINUX_MOUNTINFO = Path("/proc/self/mountinfo")
 
 # Bounded startup barrier + attempt exit marker + CWD-relocating post-exit login shell wrapper.
@@ -3577,6 +3577,14 @@ def _foreground_is_agent(proc_data: dict[str, Any], agent: str) -> bool:
     return any(re.match(rf"{re.escape(agent)}(?:$|[.\-_])", name) for name in names)
 
 
+def _input_box_is_one_line(text: str) -> bool:
+    """Whether a blank line or a border directly follows the first input line. A longer draft would sit there instead."""
+    lines = [ln.rstrip() for ln in text.splitlines()]
+    starts = [i for i, ln in enumerate(lines) if re.match(r"[>❯›]", ln)] + [i + 1 for i, ln in enumerate(lines) if re.match(r"\s*┌ Input\b", ln)]
+    after = max(starts, default=len(lines)) + 1
+    return after < len(lines) and re.match(r"\s*(?:$|[─└])", lines[after]) is not None
+
+
 def _later_link_acknowledged(data: dict[str, Any], lk: dict[str, Any]) -> bool:
     finished = parse_utc(lk["attempts"][-1].get("finished_at"))
     acks = (parse_utc(att.get("acked_at")) for other in data["links"] if other["id"] != lk["id"] for att in other.get("attempts") or [])
@@ -3662,6 +3670,8 @@ def _end_finished_agent(
         return kept("agent is busy")
     if MENU_RE.search(tail) or not INPUT_BOX_RE.search(tail) or classify_screen_safe(caps, before)[0] is not None:
         return kept("agent is not at its input box")
+    if not _input_box_is_one_line(_capture_whole_tab(att) or ""):
+        return kept("input box holds unsent text")
     # Saving first also proves the disk can hold the exit marker that every later step relies on.
     history = _save_tab_history(att, "tab-history.txt")
     if history is None:
@@ -3687,7 +3697,7 @@ def _end_finished_agent(
     if not typed or prompt is not None or not same_agent:
         why = "the agent changed while typing" if not same_agent else f"a {prompt} prompt appeared" if prompt else "input box holds unsent text"
         # Take back only what is visibly still the last thing typed; anything else may be a person's.
-        visible = EXIT_AT_LINE_END_RE.search(now) and now.count(AGENT_EXIT_TEXT) > before.count(AGENT_EXIT_TEXT)
+        visible = now.count(AGENT_EXIT_TEXT) > before.count(AGENT_EXIT_TEXT)
         undone = same_agent and prompt is None and visible and rex_send(sess_id, blk_id, "\x7f" * len(AGENT_EXIT_TEXT))
         return kept(why if undone else f"{why}; {AGENT_EXIT_TEXT} may still be in the tab")
     if not rex_send(sess_id, blk_id, "\r"):
@@ -3723,11 +3733,12 @@ def _close_finished_tab(
         return {"closed": False, "reason": f"tab state is {obs['health']}" + (f" ({obs['detail']})" if obs.get("detail") else "")}
     else:
         lines = [ln.rstrip() for ln in (_capture_whole_tab(att) or "").splitlines() if ln.strip()]
-        if not owner_asked and (not lines or not SHELL_PROMPT_END_RE.search(lines[-1])):
+        if not owner_asked and (not lines or not SHELL_PROMPT_RE.search(lines[-1])):
             return {"closed": False, "reason": "the shell is not at an empty prompt"}
         # A separate file: some agents clear their conversation from the screen when they exit.
-        history = _save_tab_history(att, "tab-history-after-exit.txt")
-        if history is None:
+        # Without a known caller the close below is refused, so an earlier save is left as it is.
+        history = _save_tab_history(att, "tab-history-after-exit.txt") if caller_window_id else None
+        if history is None and caller_window_id:
             return {"closed": False, "reason": "tab history could not be saved"}
         res = safe_close_rex_window(lk, chain_dir=store.chain_dir, whoami=whoami, caller_window_id=caller_window_id, caller_note=caller_note)
     if res.get("closed"):

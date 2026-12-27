@@ -136,6 +136,29 @@ def test_an_older_exit_on_screen_never_submits_a_draft(tmp_path: Path, draft: st
     assert ch.rex()["tui"][ch.old["block_id"]]["draft"] == draft
 
 
+def test_text_below_an_empty_first_line_is_a_draft(tmp_path: Path):
+    ch = CleanupChain(tmp_path)
+    ch.tui(box="────────\n> @\n  please also check\n────────")
+    ch.assert_untouched(ch.prune(), "unsent text")
+    assert ch.sent() == []
+
+
+def test_a_draft_with_the_cursor_in_the_middle_is_put_back(tmp_path: Path):
+    ch = CleanupChain(tmp_path)
+    ch.tui(box="────────\n> please @review\n────────", hint="")
+    ch.assert_untouched(ch.prune(), "unsent text")
+    assert ch.sent() == ["/exit", "\x7f" * 5]
+
+
+def test_a_refused_close_keeps_the_saved_resume_command(tmp_path: Path):
+    ch = CleanupChain(tmp_path)
+    ch.mark_exited()
+    saved = ch.evidence / "tab-history-after-exit.txt"
+    saved.write_text("codex resume abc")
+    assert ch.prune(CODEX_THREAD_ID="thr-1")["tabs"][0]["closed"] is False
+    assert saved.read_text() == "codex resume abc"
+
+
 def test_a_report_with_arrows_is_not_a_menu(tmp_path: Path):
     ch = CleanupChain(tmp_path)
     ch.tui(log="Memory usage ↓ 20%.")
@@ -178,7 +201,7 @@ def test_a_nested_checkout_in_ignored_output_keeps_everything(tmp_path: Path):
     assert "contains a Git checkout" in out["skipped"][0]["reason"] and (inner / "wip.txt").exists()
 
 
-@pytest.mark.parametrize("command", [" echo hel", " cat report.md >"])
+@pytest.mark.parametrize("command", [" echo hel", " cat report.md >", " echo $"])
 def test_a_tab_whose_shell_is_in_use_stays_open(tmp_path: Path, command: str):
     ch = CleanupChain(tmp_path)
     ch.mark_exited(shell_input=command)

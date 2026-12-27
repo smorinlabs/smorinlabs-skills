@@ -2978,4 +2978,5 @@ a setting to turn it off.
 - [x] [P85-T04] Treat listed tool caches such as `__pycache__` as disposable at any depth.
 - [x] [P85-T05] Skill references, templates, `docs/skills/session-chain.md`, conformance record, plugin version, and generated manifests.
 - [x] [P85-TS02] Run a throwaway chain on real Rex with an idle agent, one holding a draft, and a busy one.
-- [ ] [P85-TS03] Repository checks and adversarial review before merge.
+- [x] [P85-TS03] Repository checks, three adversarial Codex reviews with their findings fixed or recorded as known limits, and draft and exit checks on live `claude`, `codex`, `agy`, `muse`, and `borg1`.
+- [ ] [P85-TS04] Merge, then watch the first real chain that uses cleanup.
