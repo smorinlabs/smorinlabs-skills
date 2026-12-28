@@ -3012,8 +3012,8 @@ request (2026-12-27): run `senv` first, but support arbitrary commands.
 - [x] [P87-TS01] Add `tests/test_session_chain_pre_command.py`: aliases, failure, `exit` inside the command, hidden output, kept folder and arguments, authorisation, trial run, and reviewer environment.
 - [x] [P87-T01] `execution.pre_command` and `init --pre-command`, tried once before the chain is created.
 - [x] [P87-T02] Run it after the release barrier in a subshell shared with the agent, and report a failure separately from an agent crash.
-- [x] [P87-T03] Record the names of the variables it sets, and remove them from reviews and the reviewer login check.
+- [x] [P87-T03] Carry the names of the variables it sets in the worker's environment, and remove them from reviews and reviewer login checks.
 - [x] [P87-T04] Skill guide, references, template, `docs/skills/session-chain.md`, conformance record, plugin version, and generated manifests.
 - [x] [P87-TS02] Run a throwaway chain on real Rex, with success, failure, and cleanup.
-- [ ] [P87-TS03] Repository checks and an adversarial Codex review.
+- [x] [P87-TS03] Repository checks and adversarial Codex reviews, with their findings fixed or judged too unusual to handle.
 - [ ] [P87-TS04] Merge, then use it on the next `borg1` chain.

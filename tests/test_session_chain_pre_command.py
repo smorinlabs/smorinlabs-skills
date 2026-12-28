@@ -39,19 +39,17 @@ def show(expr: str) -> list[str]:
 
 
 def test_agent_sees_the_variables_and_the_shell_left_behind_does_not(tmp_path: Path):
-    res, ev = run_wrapper(tmp_path, f"export DEMO_KEY={SECRET}; echo {SECRET}; echo {SECRET} >&2", *show("os.environ['DEMO_KEY'][:3]"))
-    assert "agent s3c" in res.stdout and "after=none" in res.stdout
+    res, ev = run_wrapper(tmp_path, f"export DEMO_KEY={SECRET}; echo {SECRET}; echo {SECRET} >&2", *show("os.environ['DEMO_KEY'][:3], os.environ['SESSION_CHAIN_PRE_COMMAND_VARS']"))
+    assert "agent s3c DEMO_KEY\n" in res.stdout and "after=none" in res.stdout
     assert SECRET not in res.stdout + res.stderr
     assert (ev / "exited").read_text().strip() == "0"
-    assert json.loads((ev / "pre-command-env.json").read_text()) == ["DEMO_KEY"]
-    assert (ev / "pre-command-env.json").stat().st_mode & 0o777 == 0o600
     assert not (ev / "pre-command-failed").exists()
     assert all(SECRET not in p.read_text() for p in ev.iterdir())
 
 
 def test_overwritten_and_multi_line_variables_are_recorded_by_name(tmp_path: Path):
-    _, ev = run_wrapper(tmp_path, "export OLD=new; export MULTI='a\nFAKE=b'; export PATH=\"$PATH:/x\"", *show("1"), env={"OLD": "old", "SAME": "1"})
-    assert json.loads((ev / "pre-command-env.json").read_text()) == ["MULTI", "OLD"]
+    res, _ = run_wrapper(tmp_path, "export OLD=new; export MULTI='a\nFAKE=b'; export PATH=\"$PATH:/x\"", *show("os.environ['SESSION_CHAIN_PRE_COMMAND_VARS']"), env={"OLD": "old", "SAME": "1"})
+    assert "agent MULTI OLD\n" in res.stdout
 
 
 @pytest.mark.parametrize(("command", "code"), [("false", 1), ("exit 7", 7), ("exit 0", 0), ("no-such-command-here", 127)])
@@ -94,8 +92,8 @@ def test_output_of_an_exit_handler_stays_hidden(tmp_path: Path, shell: str):
 
 @pytest.mark.parametrize("shell", [s for s in SHELLS if s != "/bin/sh"])
 def test_declared_exports_reach_the_agent(tmp_path: Path, shell: str):
-    res, ev = run_wrapper(tmp_path, "typeset -x DEMO_KEY=$(printf new)", *show("os.environ['DEMO_KEY']"), shell=shell, env={"DEMO_KEY": "old"})
-    assert "agent new" in res.stdout and json.loads((ev / "pre-command-env.json").read_text()) == ["DEMO_KEY"]
+    res, _ = run_wrapper(tmp_path, "typeset -x DEMO_KEY=$(printf new)", *show("os.environ['DEMO_KEY'], os.environ['SESSION_CHAIN_PRE_COMMAND_VARS']"), shell=shell, env={"DEMO_KEY": "old"})
+    assert "agent new DEMO_KEY\n" in res.stdout
 
 
 @pytest.mark.parametrize(("shell", "rc"), [("/bin/bash", ".bash_profile"), ("/bin/zsh", ".zshrc")])
@@ -189,8 +187,7 @@ def test_init_tries_the_command_first_and_creates_nothing_when_it_fails(tmp_path
 
 def test_a_trial_that_times_out_fails_even_if_the_shell_then_exits_cleanly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     def slow(cmd: list[str], **_: Any):
-        Path(cmd[5]).write_text("[]")
-        return chain_ctl.RunResult(0, "", "", True, 60.0)
+        return chain_ctl.RunResult(0, "vars: DEMO_KEY\n", "", True, 60.0)
 
     monkeypatch.setattr(chain_ctl, "run_bounded", slow)
     with pytest.raises(chain_ctl.ChainError, match="did not finish"):
@@ -230,7 +227,7 @@ def started(tmp_path: Path) -> tuple[Chain, str, Path, Path]:
 def test_next_puts_the_command_in_the_launch_and_a_restart_does_too(tmp_path: Path):
     ch, _, _, ev = started(tmp_path)
     cmd = json.loads(ch.rex_state.read_text())["launches"][0]["cmd"]
-    assert cmd[2] == chain_ctl.CHAIN_PRE_COMMAND_WRAPPER and "loadkeys" in cmd and str(ev / "pre-command-env.json") in cmd
+    assert cmd[2] == chain_ctl.CHAIN_PRE_COMMAND_WRAPPER and "loadkeys" in cmd and str(ev / "pre-command-failed") in cmd
 
 
 def test_status_says_the_command_failed(tmp_path: Path):
@@ -259,59 +256,36 @@ def reviewer_that_reports_its_environment(ch: Chain) -> Path:
     return log
 
 
+WORKER_ENV = {"DEMO_KEY": SECRET, "SESSION_CHAIN_PRE_COMMAND_VARS": "DEMO_KEY OTHER", "KEEP_ME": "1"}
+
+
+def assert_hidden(log: Path) -> None:
+    lines = [ln.split(",") for ln in log.read_text().splitlines()]
+    assert lines and all("DEMO_KEY" not in ln and {"KEEP_ME", "PATH"} <= set(ln) for ln in lines)
+
+
 def test_reviewers_do_not_get_the_commands_variables(tmp_path: Path):
-    ch, att, wt, ev = started(tmp_path)
+    ch, att, wt, _ = started(tmp_path)
     log = reviewer_that_reports_its_environment(ch)
     prompt = ch.tmp / "prompt.md"
     prompt.write_text("Review it")
-    args = ("review", "--link", "P01", "--attempt", att, "--prompt-file", str(prompt))
-    # Without the record of names nothing can be removed, so the review does not run.
-    code, out, _ = ch.cli(*args, cwd=wt, DEMO_KEY=SECRET)
-    assert code != 0 and error_code(out) == "pre_command_env_missing" and not log.exists()
-    (ev / "pre-command-env.json").write_text('["DEMO_KEY"]')
-    code, out, err = ch.cli(*args, cwd=wt, DEMO_KEY=SECRET, KEEP_ME="1")
+    _, out, err = ch.cli("review", "--link", "P01", "--attempt", att, "--prompt-file", str(prompt), cwd=wt, **WORKER_ENV)
     assert log.exists(), (out, err)
-    names = log.read_text().splitlines()[0].split(",")
-    assert "DEMO_KEY" not in names and "KEEP_ME" in names and "PATH" in names
+    assert_hidden(log)
 
 
-def test_the_login_check_uses_the_same_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    ch, _, _, ev = started(tmp_path)
-    (ev / "pre-command-env.json").write_text('["DEMO_KEY"]')
-    seen: list[dict[str, str]] = []
-    monkeypatch.setenv("DEMO_KEY", SECRET)
-    monkeypatch.setattr(chain_ctl.shutil, "which", lambda _: "/bin/true")
-    monkeypatch.setattr(chain_ctl, "run_bounded", lambda *a, **k: seen.append(k["env"]) or chain_ctl.RunResult(0, "OK", "", False, 0.1))
-    data = ch.state()
-    chain_ctl._check_reviewer_logins(data, data["links"][0])
-    assert seen and all("DEMO_KEY" not in env and "PATH" in env for env in seen)
-
-
-def test_a_missing_record_fails_the_login_check_without_running_a_reviewer(tmp_path: Path):
-    ch, _, wt, ev = started(tmp_path)
+def test_login_checks_do_not_get_them_either(tmp_path: Path):
+    ch, _, wt, _ = started(tmp_path)
     log = reviewer_that_reports_its_environment(ch)
-    code, out, _ = ch.cli("preflight", "--probe-auth", cwd=wt, DEMO_KEY=SECRET)
-    assert "pre_command_env_missing" in json.dumps(out) and not log.exists()
-    (ev / "pre-command-env.json").write_text('["DEMO_KEY"]')
-    ch.cli("preflight", "--probe-auth", cwd=wt, DEMO_KEY=SECRET)
-    assert all("DEMO_KEY" not in ln.split(",") for ln in log.read_text().splitlines())
+    ch.cli("preflight", "--probe-auth", cwd=wt, **WORKER_ENV)
+    # Also without a chain folder, when nothing says which chain the caller belongs to.
+    run_cli(["preflight", "--agent", "borg1", "--reviewer", "codex", "--probe-auth"], env={**ch.env, **WORKER_ENV}, cwd=wt)
+    assert len(log.read_text().splitlines()) == 3
+    assert_hidden(log)
 
 
-def test_a_record_lost_during_a_review_does_not_expose_keys_to_the_next_reviewer(tmp_path: Path):
-    ch, att, wt, ev = started(tmp_path)
+def test_the_login_check_before_a_launch_does_not_get_them(tmp_path: Path):
+    ch = Chain(tmp_path, reviewers=[{"cli": "claude"}, {"cli": "codex"}])
     log = reviewer_that_reports_its_environment(ch)
-    names = ev / "pre-command-env.json"
-    names.write_text('["DEMO_KEY"]')
-    (ch.bin_dir / "claude").write_text(f"#!/bin/sh\nrm -f '{names}'\nexit 1\n")
-    prompt = ch.tmp / "prompt.md"
-    prompt.write_text("Review it")
-    ch.cli("review", "--link", "P01", "--attempt", att, "--prompt-file", str(prompt), cwd=wt, DEMO_KEY=SECRET)
-    assert not names.exists() and "DEMO_KEY" not in log.read_text().split(",")
-
-
-def test_a_damaged_record_of_an_attempt_that_never_started_is_ignored(tmp_path: Path):
-    ch, _, _, ev = started(tmp_path)
-    (ev / "pre-command-env.json").write_text("")
-    data = ch.state()
-    data["links"][0]["attempts"][0]["acked_at"] = None
-    assert chain_ctl.pre_command_env_names(data) == set()
+    assert ch.cli("next", "--no-watch", **WORKER_ENV)[0] == 0
+    assert_hidden(log)
