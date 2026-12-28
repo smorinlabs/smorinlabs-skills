@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from test_session_chain import _make_verdict_header, base_spec, chain_ctl, clean_env, make_base_shims, make_repo_with_origin, run_cli
+from test_session_chain import CHAIN_CTL, _make_verdict_header, base_spec, chain_ctl, clean_env, make_base_shims, make_repo_with_origin, run_cli
 from test_session_chain_sturdiness import Chain
 
 SECRET = "s3cret-value-never-stored"
@@ -70,6 +70,32 @@ def test_a_sourced_file_does_not_see_the_agents_arguments(tmp_path: Path):
     (tmp_path / "setup.sh").write_text('export SEEN="$#"\n')
     res, _ = run_wrapper(tmp_path, f". '{tmp_path}/setup.sh'", *show("os.environ['SEEN']"))
     assert "agent 0" in res.stdout
+
+
+SHELLS = [s for s in ("/bin/bash", "/bin/zsh", "/bin/sh") if os.access(s, os.X_OK)]
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_output_of_an_exit_handler_stays_hidden(tmp_path: Path, shell: str):
+    res, _ = run_wrapper(tmp_path, f"trap 'echo {SECRET}; touch {tmp_path}/cleaned' EXIT", *show("sys.stdin.read()"), shell=shell)
+    assert "agent" in res.stdout and SECRET not in res.stdout + res.stderr and (tmp_path / "cleaned").exists()
+    res, _ = run_wrapper(tmp_path, f"trap 'echo {SECRET}' EXIT; exit 4", *show("1"), shell=shell)
+    assert "exit 4" in res.stdout and SECRET not in res.stdout + res.stderr
+
+
+@pytest.mark.parametrize("shell", [s for s in SHELLS if s != "/bin/sh"])
+def test_declared_exports_reach_the_agent(tmp_path: Path, shell: str):
+    res, ev = run_wrapper(tmp_path, "typeset -x DEMO_KEY=$(printf new)", *show("os.environ['DEMO_KEY']"), shell=shell, env={"DEMO_KEY": "old"})
+    assert "agent new" in res.stdout and json.loads((ev / "pre-command-env.json").read_text()) == ["DEMO_KEY"]
+
+
+@pytest.mark.parametrize(("shell", "rc"), [("/bin/bash", ".bash_profile"), ("/bin/zsh", ".zshrc")])
+def test_a_shell_that_stops_on_errors_still_reports_the_failure(tmp_path: Path, shell: str, rc: str):
+    if shell not in SHELLS:
+        pytest.skip(f"{shell} is not installed")
+    (tmp_path / rc).write_text("set -e\n")
+    res, ev = run_wrapper(tmp_path, "exit 7", *show("1"), shell=shell, env={"ZDOTDIR": str(tmp_path)})
+    assert "pre_command failed (exit 7)" in res.stdout and (ev / "exited").read_text().strip() == "7"
 
 
 def test_an_aborted_launch_never_runs_the_command(tmp_path: Path):
@@ -152,6 +178,16 @@ def test_init_tries_the_command_first_and_creates_nothing_when_it_fails(tmp_path
     assert out["preview_first_launch"][-1] and any("touch" in a for a in out["preview_first_launch"])
 
 
+def test_a_trial_that_times_out_fails_even_if_the_shell_then_exits_cleanly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    def slow(cmd: list[str], **_: Any):
+        Path(cmd[5]).write_text("[]")
+        return chain_ctl.RunResult(0, "", "", True, 60.0)
+
+    monkeypatch.setattr(chain_ctl, "run_bounded", slow)
+    with pytest.raises(chain_ctl.ChainError, match="did not finish"):
+        chain_ctl.try_pre_command("sleep 61", cwd=str(tmp_path))
+
+
 def test_init_warns_when_keys_reach_an_agent_other_than_borg1_or_muse(tmp_path: Path):
     codes = lambda out: [w["code"] for w in out["warnings"]]  # noqa: E731
     init = Init(tmp_path)
@@ -198,6 +234,8 @@ def test_status_says_the_command_failed(tmp_path: Path):
     ch.rex_state.write_text(json.dumps(st))
     _, out, _ = ch.cli("status")
     assert "pre_command failed (exit 3)" in json.dumps(out), out
+    res = subprocess.run([sys.executable, str(CHAIN_CTL), "status", "--dir", str(ch.dir), "-o", "text"], env=ch.env, capture_output=True, text=True, timeout=30)
+    assert "pre_command failed (exit 3)" in res.stdout, res.stdout
 
 
 def reviewer_that_reports_its_environment(ch: Chain) -> Path:
@@ -238,3 +276,33 @@ def test_the_login_check_uses_the_same_environment(tmp_path: Path, monkeypatch: 
     data = ch.state()
     chain_ctl._check_reviewer_logins(data, data["links"][0])
     assert seen and all("DEMO_KEY" not in env and "PATH" in env for env in seen)
+
+
+def test_a_missing_record_fails_the_login_check_without_running_a_reviewer(tmp_path: Path):
+    ch, _, wt, ev = started(tmp_path)
+    log = reviewer_that_reports_its_environment(ch)
+    code, out, _ = ch.cli("preflight", "--probe-auth", cwd=wt, DEMO_KEY=SECRET)
+    assert "pre_command_env_missing" in json.dumps(out) and not log.exists()
+    (ev / "pre-command-env.json").write_text('["DEMO_KEY"]')
+    ch.cli("preflight", "--probe-auth", cwd=wt, DEMO_KEY=SECRET)
+    assert all("DEMO_KEY" not in ln.split(",") for ln in log.read_text().splitlines())
+
+
+def test_a_record_lost_during_a_review_does_not_expose_keys_to_the_next_reviewer(tmp_path: Path):
+    ch, att, wt, ev = started(tmp_path)
+    log = reviewer_that_reports_its_environment(ch)
+    names = ev / "pre-command-env.json"
+    names.write_text('["DEMO_KEY"]')
+    (ch.bin_dir / "claude").write_text(f"#!/bin/sh\nrm -f '{names}'\nexit 1\n")
+    prompt = ch.tmp / "prompt.md"
+    prompt.write_text("Review it")
+    ch.cli("review", "--link", "P01", "--attempt", att, "--prompt-file", str(prompt), cwd=wt, DEMO_KEY=SECRET)
+    assert not names.exists() and "DEMO_KEY" not in log.read_text().split(",")
+
+
+def test_a_damaged_record_of_an_attempt_that_never_started_is_ignored(tmp_path: Path):
+    ch, _, _, ev = started(tmp_path)
+    (ev / "pre-command-env.json").write_text("")
+    data = ch.state()
+    data["links"][0]["attempts"][0]["acked_at"] = None
+    assert chain_ctl.pre_command_env_names(data) == set()

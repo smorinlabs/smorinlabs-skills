@@ -216,30 +216,32 @@ else:
 # Reviewers need these to run at all, and none of them holds a key.
 PRE_COMMAND_KEPT_ENV = ("PATH", "HOME", "SHELL", "USER", "LOGNAME", "TMPDIR", "LANG", "TERM", "PWD", "OLDPWD", "SHLVL", "_")
 
-# The subshell keeps the command's variables out of the shell that stays open after the agent exits. `eval` lets the
-# command be an alias, and the function hides the agent's arguments from files the command sources. The failure marker
-# exists until the command succeeds, so `exit 0` inside the command is caught too.
+# The subshell keeps the command's variables out of the shell that stays open after the agent exits. All of it is silent, so
+# exit handlers are too; only the agent gets the terminal back. `eval` lets the command be an alias, at the top level because
+# `typeset -x` inside a function would be local. The agent arrives as one quoted string, so files the command sources cannot
+# see its arguments. The failure marker exists until the command succeeds, so `exit 0` inside the command is caught too.
 PRE_COMMAND_STEP = (
-    '( _sc_run() { eval "$_sc_cmd"; }; _sc_dir=$(pwd); '
+    '( exec 7<&0 8>&1 9>&2 </dev/null >/dev/null 2>&1; _sc_dir=$(pwd); '
     ': > "$_sc_failed" || exit 98; '
     '_sc_before=$("$_sc_py" -I -c "$_sc_script") || exit 98; '
-    '_sc_run </dev/null >/dev/null 2>&1; _sc_rc=$?; '
+    'eval "$_sc_cmd"; _sc_rc=$?; '
     '[ "$_sc_rc" -eq 0 ] || exit "$_sc_rc"; '
     'cd -- "$_sc_dir" || exit 98; '
     'printf "%s" "$_sc_before" | "$_sc_py" -I -c "$_sc_script" "$_sc_names" "$_sc_failed" '
     + " ".join(PRE_COMMAND_KEPT_ENV)
     + ' || exit 98; '
-    '"$@" ); '
+    'eval "$_sc_agent" <&7 >&8 2>&9 7<&- 8>&- 9>&- )'
 )
-PRE_COMMAND_ARGS = "_sc_cmd=$1; _sc_names=$2; _sc_failed=$3; _sc_py=$4; _sc_script=$5; shift 5; "
+PRE_COMMAND_ARGS = "_sc_cmd=$1; _sc_names=$2; _sc_failed=$3; _sc_py=$4; _sc_script=$5; _sc_agent=$6; set --; "
 CHAIN_PRE_COMMAND_WRAPPER = CHAIN_SHELL_WRAPPER.replace("shift 4; ", "shift 4; " + PRE_COMMAND_ARGS).replace(
     '"$@"; RC=$?; ',
-    PRE_COMMAND_STEP + 'RC=$?; '
+    PRE_COMMAND_STEP + ' && RC=0 || RC=$?; '
     '[ -f "$_sc_failed" ] && printf "session-chain: pre_command failed (exit %s); the agent was not started.\\n" "$RC"; ',
 )
 PRE_COMMAND_TRIAL = PRE_COMMAND_ARGS + PRE_COMMAND_STEP
 PRE_COMMAND_NAMES_FILE = "pre-command-env.json"
 PRE_COMMAND_FAILED_FILE = "pre-command-failed"
+PRE_COMMAND_FAILURE = "pre_command failed"
 PRE_COMMAND_TIMEOUT_SEC = 60.0
 KEY_NAME_RE = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL", re.IGNORECASE)
 
@@ -1605,15 +1607,17 @@ def validate_pre_command(value: Any) -> str:
     return value.strip()
 
 
-def _pre_command_args(command: str, folder: Path) -> list[str]:
-    return [command, str(folder / PRE_COMMAND_NAMES_FILE), str(folder / PRE_COMMAND_FAILED_FILE), sys.executable, ENV_NAMES_SCRIPT]
+def _pre_command_args(command: str, folder: Path, agent_argv: list[str]) -> list[str]:
+    # Every word is quoted, unlike `shlex.join`, so an alias named after the agent is not expanded.
+    agent = " ".join("'" + word.replace("'", "'\\''") + "'" for word in agent_argv)
+    return [command, str(folder / PRE_COMMAND_NAMES_FILE), str(folder / PRE_COMMAND_FAILED_FILE), sys.executable, ENV_NAMES_SCRIPT, agent]
 
 
 def worker_shell_cmd(
     shell: str, chain_dir: Path, release: Path | str, abort: Path | str, exited: Path | str, agent_argv: list[str], *, pre_command: str | None
 ) -> list[str]:
     head = [shell, "-ilc", CHAIN_PRE_COMMAND_WRAPPER if pre_command else CHAIN_SHELL_WRAPPER, shell, str(chain_dir), str(release), str(abort), str(exited)]
-    return [*head, *(_pre_command_args(pre_command, Path(exited).parent) if pre_command else []), *agent_argv]
+    return [*head, *(_pre_command_args(pre_command, Path(exited).parent, agent_argv) if pre_command else agent_argv)]
 
 
 def try_pre_command(command: str, *, cwd: str) -> list[str]:
@@ -1623,9 +1627,9 @@ def try_pre_command(command: str, *, cwd: str) -> list[str]:
     env = {k: os.environ[k] for k in inherited if k in os.environ}
     with tempfile.TemporaryDirectory(prefix="session-chain-") as tmp:
         folder = Path(tmp)
-        res = run_bounded([shell, "-ilc", PRE_COMMAND_TRIAL, shell, *_pre_command_args(command, folder), "true"], cwd=cwd, env=env, timeout=PRE_COMMAND_TIMEOUT_SEC)
+        res = run_bounded([shell, "-ilc", PRE_COMMAND_TRIAL, shell, *_pre_command_args(command, folder, ["true"])], cwd=cwd, env=env, timeout=PRE_COMMAND_TIMEOUT_SEC)
         names_path = folder / PRE_COMMAND_NAMES_FILE
-        if res.returncode == 0 and names_path.is_file() and not (folder / PRE_COMMAND_FAILED_FILE).exists():
+        if not res.timed_out and res.returncode == 0 and names_path.is_file() and not (folder / PRE_COMMAND_FAILED_FILE).exists():
             return json.loads(names_path.read_text(encoding="utf-8"))
     outcome = f"did not finish in {PRE_COMMAND_TIMEOUT_SEC:.0f} seconds" if res.timed_out else f"failed (exit {res.returncode})"
     raise ChainError(
@@ -1650,17 +1654,33 @@ def pre_command_failure(att: dict[str, Any]) -> str | None:
     if not (folder / PRE_COMMAND_FAILED_FILE).is_file() or not _attempt_exited_marker_exists(att):
         return None
     code = (folder / "exited").read_text(encoding="utf-8", errors="replace").strip()[:10]
-    return f"pre_command failed (exit {code}); the agent was not started"
+    return f"{PRE_COMMAND_FAILURE} (exit {code}); the agent was not started"
 
 
-def reviewer_env(data: dict[str, Any], rev: dict[str, Any]) -> dict[str, str]:
+def pre_command_env_names(data: dict[str, Any], att: dict[str, Any] | None = None) -> set[str]:
+    """Names set by the chain's pre_command. Fails if `att`, by default the last worker that started, has no readable record."""
+    if not data["execution"].get("pre_command"):
+        return set()
+    attempts = [a for lk in data["links"] for a in lk.get("attempts") or []]
+    required = att or max((a for a in attempts if a.get("acked_at")), key=lambda a: a["acked_at"], default=None)
+    names: set[str] = set()
+    for a in attempts:
+        try:
+            names.update(json.loads((Path(a["evidence_dir"]) / PRE_COMMAND_NAMES_FILE).read_text(encoding="utf-8")))
+        except (OSError, ValueError, TypeError) as exc:
+            if required is not None and a["attempt_id"] == required["attempt_id"]:
+                raise ChainError(
+                    f"{PRE_COMMAND_NAMES_FILE} is missing or unreadable in {a['evidence_dir']}, so the pre_command's variables cannot be kept from the reviewers; "
+                    "exit the worker and restart its link with `chain-ctl resume`",
+                    code="pre_command_env_missing",
+                    exit_code=2,
+                ) from exc
+    return names
+
+
+def reviewer_env(rev: dict[str, Any], pre_command_names: set[str]) -> dict[str, str]:
     """The caller is often a worker, so remove what its pre_command set along with the reviewer's own `scrub_env`."""
-    drop = {*rev["scrub_env"]}
-    if data["execution"].get("pre_command"):
-        for att in (a for lk in data["links"] for a in lk.get("attempts") or []):
-            path = Path(att["evidence_dir"]) / PRE_COMMAND_NAMES_FILE
-            if path.is_file():
-                drop.update(json.loads(path.read_text(encoding="utf-8")))
+    drop = {*rev["scrub_env"], *pre_command_names}
     return {k: v for k, v in os.environ.items() if k not in drop}
 
 
@@ -4137,6 +4157,7 @@ def cmd_preflight(args: argparse.Namespace) -> dict[str, Any]:
     agent = args.agent
     reviewers_requested = args.reviewer or []
     require_indep = True
+    data = None
     preflight_dir = args.dir or os.environ.get("SESSION_CHAIN_DIR")
     if preflight_dir:
         store = ChainStore(resolve_chain_dir_arg(preflight_dir))
@@ -4168,7 +4189,7 @@ def cmd_preflight(args: argparse.Namespace) -> dict[str, Any]:
         auth_ok = True
         if args.probe_auth:
             if path is not None:
-                entry["auth_probe"] = _probe_reviewer_auth(rcli)
+                entry["auth_probe"] = _probe_reviewer_auth(rcli, data=data)
                 auth_ok = bool(entry["auth_probe"].get("ok"))
             else:
                 auth_ok = False
@@ -4224,7 +4245,10 @@ def _probe_reviewer_auth(cli: str, *, spec: dict[str, Any] | None = None, cwd: s
     if cli not in REVIEWER_CLIS:
         return {"probed": False, "note": f"no auth probe for {cli}"}
     rev = validate_reviewer_spec(spec or {"cli": cli}, idx=0, enforce_v2_bounds=False)
-    env = reviewer_env(data or {"execution": {}}, rev)
+    try:
+        env = reviewer_env(rev, pre_command_env_names(data) if data else set())
+    except ChainError as exc:
+        return {"probed": False, "ok": False, "classification": exc.code}
     model = str(rev["model"]) if rev.get("model") else None
     if cli == "claude":
         cmd = ["claude", "-p", "--permission-mode", "plan", "--tools", ""]
@@ -7159,13 +7183,7 @@ def cmd_review(args: argparse.Namespace) -> dict[str, Any]:
     reviewers = pre.get("reviewers") or []
     if not reviewers:
         raise ChainError("no reviewers configured in chain.json", code="no_reviewers", exit_code=2)
-    if pre["execution"].get("pre_command") and not (Path(att["evidence_dir"]) / PRE_COMMAND_NAMES_FILE).is_file():
-        raise ChainError(
-            f"{PRE_COMMAND_NAMES_FILE} is missing from {att['evidence_dir']}, so the pre_command's variables cannot be kept from the reviewers; "
-            "restart the link with `chain-ctl resume`",
-            code="pre_command_env_missing",
-            exit_code=2,
-        )
+    hidden_from_reviewers = pre_command_env_names(pre, att)
 
     # Dry-run preview uses the exact same renderer with zero mutations or reservations (M1).
     if dry_run:
@@ -7352,7 +7370,7 @@ def cmd_review(args: argparse.Namespace) -> dict[str, Any]:
                 provider_failures.append({"cli": rcli, "classification": "binary_missing"})
                 continue
 
-            env = reviewer_env(snap_data, rev)
+            env = reviewer_env(rev, hidden_from_reviewers)
 
             out_path = inv_dir / f"{idx:02d}-{rcli}.md"
             err_path = inv_dir / f"{idx:02d}-{rcli}.err"
@@ -9415,6 +9433,8 @@ def format_status_text(payload: dict[str, Any]) -> str:
     for lk in payload["links"]:
         rev_col = "-" if lk["kind"] == "closeout" else f"{lk.get('review_rounds', 0)}/{lk.get('max_review_rounds', '-')}"
         lines.append(f"{lk['id']:<12} {lk['kind']:<18} {lk['status']:<10} {lk['health']:<16} {lk['attempt']:<4} {rev_col:<6} {lk['outcome'] or '-'}")
+        if PRE_COMMAND_FAILURE in str(lk.get("health_detail")):
+            lines.append(f"  {lk['health_detail']}")
     for lk in payload["links"]:
         if lk.get("operator_recovery"):
             rec = lk["operator_recovery"]
