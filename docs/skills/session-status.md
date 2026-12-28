@@ -39,6 +39,10 @@ ambiently: "where was I" / "catch me up" / a cold return is
 `session-recap`; "any loose ends?" is `session-loose-ends`; "what should I work on?" is `project-next`.
 **Arguments:** none.
 
+When the conversation already contains a Brot completion receipt, the
+status can distinguish finished work from pending cleanup. It runs no shell
+commands and never checks for installed software.
+
 ## Install
 
 | Mode | When | How |

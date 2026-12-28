@@ -41,6 +41,11 @@ Everything in the output obeys these; they are the skill.
 
 ## Gathering (quiet — do not narrate)
 
+Only if the conversation already confirms Brot is installed and records a
+handoff, read “Status from existing context” in
+`references/_shared/brot-handoff.md`. Otherwise skip silently. Never probe
+for installation or run a command.
+
 1. **The active stream** — from the conversation: what's being worked on right
    now, down to the current task.
 2. **The plan of record** — the checklist that says what the whole effort is:
@@ -369,6 +374,7 @@ probes git, PRs, or CI to firm it up.
 
 ```harness-kit-shared-references
 close-verdict.md
+brot-handoff.md
 ```
 
 ## Red Flags

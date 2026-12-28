@@ -45,6 +45,10 @@ orchestrating a multi-link Rex chain (`session-chain`).
 **Arguments:** `--file` / `--inline` force the delivery mode; an optional
 free-text outcome hint seeds scoping.
 
+With Brot installed, the skill can include local ownership hints and who is
+expected to finish cleanup. The repository URL, branch and commit travel with
+the brief. Object and session IDs apply only on the originating machine.
+
 ## Install
 
 | Mode | When | How |
