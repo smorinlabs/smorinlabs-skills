@@ -105,6 +105,22 @@ def test_a_shell_that_stops_on_errors_still_reports_the_failure(tmp_path: Path, 
     assert "pre_command failed (exit 7)" in res.stdout and (ev / "exited").read_text().strip() == "7"
 
 
+@pytest.mark.parametrize("shell", SHELLS)
+def test_a_setup_script_that_stops_on_errors_stops_in_the_worker_and_in_the_trial(tmp_path: Path, shell: str, monkeypatch: pytest.MonkeyPatch):
+    (tmp_path / "setup.sh").write_text("set -e\nfalse\nexport DEMO_KEY=partial\n")
+    command = f". '{tmp_path}/setup.sh'"
+    res, ev = run_wrapper(tmp_path, command, *show("'STARTED'"), shell=shell)
+    assert "STARTED" not in res.stdout and "pre_command failed (exit 1)" in res.stdout
+    assert (ev / "exited").read_text().strip() == "1"
+    monkeypatch.setenv("SHELL", shell)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    with pytest.raises(chain_ctl.ChainError, match="failed"):
+        chain_ctl.try_pre_command(command, cwd=str(tmp_path))
+    (tmp_path / "setup.sh").write_text("set -e\nexport DEMO_KEY=whole\n")
+    res, ev = run_wrapper(tmp_path, command, *show("os.environ['DEMO_KEY']"), "x", shell=shell)
+    assert "agent whole" in res.stdout and (ev / "exited").read_text().strip() == "0"
+
+
 def test_an_aborted_launch_never_runs_the_command(tmp_path: Path):
     run_wrapper(tmp_path, f"touch '{tmp_path}/ran'", *show("1"), release=False)
     assert not (tmp_path / "ran").exists()
@@ -125,8 +141,16 @@ def test_without_a_command_the_launch_is_unchanged(tmp_path: Path):
     assert argv == ["/bin/sh", "-ilc", chain_ctl.CHAIN_SHELL_WRAPPER, "/bin/sh", str(tmp_path), str(tmp_path / "r"), str(tmp_path / "a"), str(tmp_path / "e"), "agy", "-i", "x"]
 
 
-def test_a_reference_to_a_secret_is_not_a_secret():
-    assert chain_ctl.validate_pre_command(" export API_KEY=$(op read op://x/y) ") == "export API_KEY=$(op read op://x/y)"
+@pytest.mark.parametrize("value", ["$(op read op://x/y)", '"$(op read op://x/y)"', '"$OTHER"', '"${OTHER}"', '""'])
+def test_a_reference_to_a_secret_is_not_a_secret(value: str):
+    assert chain_ctl.validate_pre_command(f" export API_KEY={value} ") == f"export API_KEY={value}"
+
+
+@pytest.mark.parametrize("quote", ["", '"', "'"])
+def test_a_literal_secret_is_refused_however_it_is_quoted(quote: str):
+    with pytest.raises(chain_ctl.ChainError) as err:
+        chain_ctl.validate_pre_command(f"export API_KEY={quote}{SECRET}{quote}")
+    assert err.value.code == "pre_command_has_secret" and SECRET not in str(err.value)
 
 
 # ── 2. init: authorisation, validation, trial run ────────────────────────
@@ -224,20 +248,32 @@ def started(tmp_path: Path) -> tuple[Chain, str, Path, Path]:
     return ch, att, wt, ch.dir / "runs" / "P01" / att
 
 
-def test_next_puts_the_command_in_the_launch_and_a_restart_does_too(tmp_path: Path):
-    ch, _, _, ev = started(tmp_path)
-    cmd = json.loads(ch.rex_state.read_text())["launches"][0]["cmd"]
-    assert cmd[2] == chain_ctl.CHAIN_PRE_COMMAND_WRAPPER and "loadkeys" in cmd and str(ev / "pre-command-failed") in cmd
-
-
-def test_status_says_the_command_failed(tmp_path: Path):
-    ch, _, wt, ev = started(tmp_path)
+def fail_the_command(ch: Chain, ev: Path) -> None:
     (ev / "exited").write_text("3\n")
     (ev / "pre-command-failed").write_text("")
     st = json.loads(ch.rex_state.read_text())
     block = ch.state()["links"][0]["attempts"][-1]["rex_block_id"]
     st.setdefault("process", {})[block] = {"foreground": {"argv0": "zsh", "pid": 9, "cwd": str(ch.dir)}}
     ch.rex_state.write_text(json.dumps(st))
+
+
+def test_next_puts_the_command_in_the_launch_and_a_restart_does_too(tmp_path: Path):
+    ch, first, _, ev = started(tmp_path)
+    fail_the_command(ch, ev)
+    code, out, err = ch.cli("resume", "--no-watch")
+    assert code == 0, (out, err)
+    second = ch.state()["links"][0]["current_attempt_id"]
+    launches = json.loads(ch.rex_state.read_text())["launches"]
+    assert second != first and len(launches) == 2
+    for att, launch in zip((first, second), launches, strict=True):
+        cmd = launch["cmd"]
+        assert cmd[2] == chain_ctl.CHAIN_PRE_COMMAND_WRAPPER and "loadkeys" in cmd
+        assert str(ev.parent / att / "pre-command-failed") in cmd
+
+
+def test_status_says_the_command_failed(tmp_path: Path):
+    ch, _, _, ev = started(tmp_path)
+    fail_the_command(ch, ev)
     _, out, _ = ch.cli("status")
     assert "pre_command failed (exit 3)" in json.dumps(out), out
     res = subprocess.run([sys.executable, str(CHAIN_CTL), "status", "--dir", str(ch.dir), "-o", "text"], env=ch.env, capture_output=True, text=True, timeout=30)

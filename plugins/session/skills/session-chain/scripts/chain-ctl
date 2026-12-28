@@ -232,10 +232,12 @@ PRE_COMMAND_STEP = (
     f'export {PRE_COMMAND_VARS}; '
     'eval "exec $_sc_agent" <&7 >&8 2>&9 7<&- 8>&- 9>&- )'
 )
-PRE_COMMAND_ARGS = "_sc_cmd=$1; _sc_failed=$2; _sc_py=$3; _sc_script=$4; _sc_agent=$5; set --; "
+# `set +e` covers a login profile that stops on errors. The subshell must not sit beside `&&` or `||`, where shells ignore a
+# `set -e` inside it: a setup script that relies on one would carry on after an error.
+PRE_COMMAND_ARGS = "set +e; _sc_cmd=$1; _sc_failed=$2; _sc_py=$3; _sc_script=$4; _sc_agent=$5; set --; "
 CHAIN_PRE_COMMAND_WRAPPER = CHAIN_SHELL_WRAPPER.replace("shift 4; ", "shift 4; " + PRE_COMMAND_ARGS).replace(
     '"$@"; RC=$?; ',
-    PRE_COMMAND_STEP + ' && RC=0 || RC=$?; '
+    PRE_COMMAND_STEP + '; RC=$?; '
     '[ -f "$_sc_failed" ] && printf "session-chain: pre_command failed (exit %s); the agent was not started.\\n" "$RC"; ',
 )
 PRE_COMMAND_TRIAL = PRE_COMMAND_ARGS + PRE_COMMAND_STEP
@@ -1596,7 +1598,8 @@ def validate_pre_command(value: Any) -> str:
     if not isinstance(value, str) or not value.strip() or len(value) > 1000 or any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
         raise ChainError("pre_command must be one non-empty line of at most 1000 characters", code="schema_error", exit_code=2)
     # `TOKEN=$(...)` and `TOKEN=$OTHER` name a source for the value; they do not contain it.
-    without_references = re.sub(r"=\$(?=[({A-Za-z_])", "= ", value)
+    unquoted = re.sub(r"=[\"'](?=[^\"'])", "=", value)
+    without_references = re.sub(r"=\$(?=[({A-Za-z_])", "= ", unquoted)
     if redact_text(without_references) != without_references:
         raise ChainError(
             "pre_command appears to contain a key or password. It is stored and shown as plain text: load the value from a file or a password manager instead",
