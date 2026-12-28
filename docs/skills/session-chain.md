@@ -69,6 +69,10 @@ and self-reconciling; and `carry-forward.md` is a derived view regenerated from
   even while their agents stay open. `next` and `resume` refuse to launch below
   `min_free_disk_gib` (default `10`). A blocked link prints the commands that
   clear it, with a placeholder where the owner must decide, and `--watchdog` repeats the alert at growing intervals.
+- **A command before each agent:** `--pre-command <cmd>` runs a command in the
+  worker's shell before its agent starts, for example an alias that loads API
+  keys. If it fails, the agent does not start. Its output is hidden, and its
+  variables are kept from the reviewers and from the shell left open afterwards.
 - **Automatic cleanup of finished links:** Once a later link has started, the
   chain saves the finished link's tab history, quits its idle agent, removes the
   worktree and branch, and closes the tab. It skips tabs that are busy, hold
@@ -95,7 +99,7 @@ moving a live tab between Rex sessions (`session-move`), and not triaging
 **Arguments:** `[create|status|next|pause|resume|closeout] [<chain-dir|slug>]
 [--repo <name|path>] [--dir <path>] [--session <label|id>] [--claude | --codex |
 --muse | --agy | --borg1] [--yolo] [--trust | --no-trust] [--monitor-only]
-[--keep-finished] [--auto-close-prev] [--watchdog] [--dry-run]`
+[--pre-command <cmd>] [--keep-finished] [--auto-close-prev] [--watchdog] [--dry-run]`
 
 | Flag | Effect |
 |---|---|
@@ -106,6 +110,7 @@ moving a live tab between Rex sessions (`session-move`), and not triaging
 | `--trust` / `--no-trust` | Per-run CLI folder trust flags (enabled by default for unattended chains on `codex`, `muse`, `agy`, `borg1`; pass `--no-trust` to disable) |
 | `--yolo` | Opt-in permission bypass (requires explicit owner confirmation and CLI `--yolo`; never silently enabled from a spec file) |
 | `--monitor-only` | Forbid all pane input; surface every prompt to the operator |
+| `--pre-command <cmd>` | Run a command in each worker's shell before its agent starts. `init` tries it once first. Never put a key in the command itself |
 | `--keep-finished` | Leave finished links' agents and tabs open (cleanup is on by default for new chains) |
 | `--auto-close-prev` | With `--keep-finished`, allow `prune` to close verified-idle single-pane Rex tabs from completed prior links |
 | `--watchdog` | Configure an opt-in recurring `chain-ctl status` check alerting on `READY`, stalls, `CRASHED`, `BLOCKED`, or `COMPLETE` |

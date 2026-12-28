@@ -2966,7 +2966,7 @@ a setting to turn it off.
 
 **Out of Scope**
 - Turning it on for chains that already exist.
-- Running `senv` before launching `muse` or `borg1` workers (separate owner decision).
+- Running `senv` before launching `muse` or `borg1` workers (separate owner decision; added in P87).
 - Cleanup when the caller runs in Codex, which cannot identify its own tab.
 
 ### Tests & Tasks
@@ -2994,3 +2994,26 @@ independent of the chosen mode.
 - [x] [P86-T02] Distinguish an unanswered question from Standard in `spinoff-plan`. Reject conflicting flags and unresolved modes. Preserve existing per-agent commands and plans that use boolean fields.
 - [x] [P86-T03] Report the selected mode in dry runs and launch receipts. Update the skill guide, README and generated plugin manifests.
 - [x] [P86-TS01] Test the four questions, flag combinations, literal flags after `--`, and command generation for all three modes across all five agents.
+
+
+## [~] Project P87: Run a command before each session-chain agent (session 0.30.0 → 0.31.0)
+
+**Goal**: A chain can run any command in the worker's shell before the agent
+starts, so that agents such as `borg1` get the API keys they need. Owner
+request (2026-12-27): run `senv` first, but support arbitrary commands.
+
+**Out of Scope**
+- Adding or changing the command on a chain that already exists.
+- A different command for each link.
+- The same option in `session-spinoff` and `session-move`.
+
+### Tests & Tasks
+
+- [x] [P87-TS01] Add `tests/test_session_chain_pre_command.py`: aliases, failure, `exit` inside the command, hidden output, kept folder and arguments, authorisation, trial run, and reviewer environment.
+- [x] [P87-T01] `execution.pre_command` and `init --pre-command`, tried once before the chain is created.
+- [x] [P87-T02] Run it after the release barrier in a subshell shared with the agent, and report a failure separately from an agent crash.
+- [x] [P87-T03] Record the names of the variables it sets, and remove them from reviews and the reviewer login check.
+- [x] [P87-T04] Skill guide, references, template, `docs/skills/session-chain.md`, conformance record, plugin version, and generated manifests.
+- [x] [P87-TS02] Run a throwaway chain on real Rex, with success, failure, and cleanup.
+- [ ] [P87-TS03] Repository checks and an adversarial Codex review.
+- [ ] [P87-TS04] Merge, then use it on the next `borg1` chain.
