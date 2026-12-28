@@ -41,8 +41,15 @@ Everything in the output obeys these; they are the skill.
 
 ## Gathering (quiet — do not narrate)
 
-Only if the conversation already confirms Brot is installed and records a
-handoff, read “Status from existing context” in
+Use a worker's completion receipt already in the conversation, even
+without a prior handoff and regardless of local installation. Attribute the
+reported work to that worker, keep pending cleanup separate and never infer
+removal or permission from a receipt. If an artifact name or ID has been
+reused, keep current completion unknown unless the conversation ties the
+receipt to the current lifetime and registration.
+
+Only if local Brot availability is already known and a handoff or receipt
+is relevant, read “Status from existing context” in
 `references/_shared/brot-handoff.md`. Otherwise skip silently. Never probe
 for installation or run a command.
 

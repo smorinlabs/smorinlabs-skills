@@ -2,18 +2,21 @@
 
 # Optional Brot session handoffs
 
-Load only the section for the current task. Skip this integration silently when
-Brot is absent. Never require installation, a hook repair, a migration, or a
+Load only the section for the current task. Skip shell integration silently
+when Brot is absent. Never require installation, a hook repair, a migration, or a
 reply from another session to finish the main task.
 
 ## Status from existing context
 
 For `session-status` use only facts already in the conversation. Run no
-commands and write nothing. A completion receipt says which session finished
-using which artifact. Report the work as done and any pending cleanup
-separately. A receipt, claim, or assignment alone never means the artifact
-was removed. Name the responsible session and the remaining blocker when
-known. No evidence means unknown.
+commands and write nothing. Attribute completion to the reporting worker
+and the specific artifact it used. Match the repository and object to the
+present task. For a reused name or ID, require evidence in the conversation
+that `current_lifetime` and `current_registration` are both true for this
+receipt on the present object. Without it, report the earlier work and
+leave current completion unknown. A receipt, claim or assignment alone
+never means the artifact was removed. Report pending cleanup separately,
+including the responsible session and any known blocker.
 
 ## Discovery for shell-capable skills
 
@@ -21,7 +24,9 @@ Probe once per invocation, reusing the result across nested skills. Read
 `brot --version -o json` and look for `handoff-v1` in `capabilities`. Check
 the actual capability even if two binaries report the same version.
 
-- Without that capability, use only existing read-only discovery and ordinary
+- Treat a nonzero exit, invalid JSON or a missing `capabilities` list as a
+  failed discovery. Use the unavailable-registry fallback below.
+- Without that capability in a valid list, use only read-only discovery and ordinary
   owner cleanup below. Include completion, actor, reason and evidence in the
   session's handoff text. Keep another live session's artifacts. Older targeted
   cleans can miss the ownership check. Never test authority by attempting one.
@@ -65,6 +70,19 @@ who should clean up. A fresh worktree created after the brief may have no
 ID yet. Ask the worker to rediscover it locally. Mark any `obj_`, `act_` and
 `ses_` identifiers as same-machine hints. Re-resolve from Git on a different
 machine. Do not copy the database or treat a local ID as portable authority.
+
+For shared artifacts, include this close-out instruction in the brief
+itself. The worker may never invoke another skill. Adapt it to the assigned
+scope and omit it when Brot is absent.
+
+> When you finish using the artifacts, report what you finished, your
+> session, the reason, evidence and any cleanup still due. At authorized
+> close-out, if local Brot supports `handoff-v1`, use your own session and
+> verified local IDs even if a hook or assignment was missed. For reporting
+> alone, use `brot handoff complete <IDs> --reason "<why>" --evidence "<proof>"`
+> and verify the receipt for each ID. If tracking is unavailable, the IDs
+> are uncertain or writes are outside scope, include those facts in a
+> written handoff and continue. A receipt grants no cleanup permission.
 
 An owner who is explicitly delegating may separately record
 `brot handoff assign <obj> --to <worker-session> --reason "<task>"` once
@@ -143,7 +161,10 @@ through raw Git cleanup, even on a refusal.
   keep the object.
 - Compare `object.orphaned` from the object view with `workspace_orphans[]`
   from `brot session report --repo <repo> -o json`. The report includes
-  current liveness checks. Verify that nobody is using the object. Obtain
+  current liveness checks. Verify that nobody is using the object.
+  Before proposing or performing adoption for reconciliation, verify
+  `merged=true` for the exact PR through the forge. If it is unmerged or
+  unverifiable, keep the object and leave ownership unchanged. Obtain
   explicit per-item consent before `brot object adopt <obj>` and recheck
   ownership afterward. A human registration needs explicit user approval
   for adoption, recorded with `--on-behalf-of user`. A missing hook alone
@@ -171,8 +192,12 @@ through raw Git cleanup, even on a refusal.
   one before retrying. Changed targets or new effects need fresh review.
   A claim never authorizes restore, purge or a deletion without backup.
   No mass sweep.
-- Ordinary owner cleanup follows the installed guide's consent flags. Use
-  `--on-behalf-of user` for explicit approval only. Never infer a force
+- Ordinary owner cleanup follows the installed guide's consent flags.
+  After any dependency clears and immediately before execution, repeat
+  `brot object clean <obj> --dry-run -o json` with the same options and
+  identity. Compare the entire plan, including ignored paths, to the
+  approved preview. Stop on refusal. Any change requires fresh approval.
+  Use `--on-behalf-of user` for explicit approval only. Never infer a force
   flag. For an explicit owner request to override a named overridable
   refusal, preview only that target using `--force-agent --override <key>
   --reason "<user request>"`. Show all effects. Stop at a new refusal or

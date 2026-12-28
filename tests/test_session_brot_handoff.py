@@ -53,10 +53,37 @@ def test_status_does_not_acquire_shell_access_or_probe():
     skill = (PLUGIN / "skills/session-status/SKILL.md").read_text()
     assert "allowed-tools: Read, Glob, Grep\n" in skill
     assert "command -v brot" not in skill
-    assert "conversation already confirms Brot is installed" in skill
+    gathering = skill.split("## Gathering", 1)[1].split("1. **The active stream**", 1)[0]
+    rule = " ".join(gathering.split())
+    assert "completion receipt" in rule and "without a prior handoff" in rule
+    assert "regardless of local installation" in rule
+    assert "Never probe" in rule and "never infer removal" in rule
+    assert rule.index("regardless of local installation") < rule.index("Only if")
     context = SOURCE.read_text().split("## Discovery")[0]
     assert "Run no\ncommands" in context
     assert "brot " not in context.split("## Status from existing context")[1].lower()
+    assert "current_lifetime" in context and "current_registration" in context
+    assert "current completion unknown" in " ".join(context.split())
+    assert "reused" in rule and "unknown" in rule
+
+
+@pytest.mark.parametrize("name", ["session-spinoff", "session-handoff"])
+def test_worker_gets_a_self_contained_close_out_in_the_brief(name):
+    package = PLUGIN / "skills" / name
+    skill = " ".join((package / "SKILL.md").read_text().split())
+    assert "read the discovery and brief sections" in skill
+    # The receiving session sees the brief alone. Test the actual packaged
+    # section both writers load, separate from loose-ends instructions.
+    reference = (package / REF).read_text()
+    section = reference.split("## Brief for spinoff or handoff", 1)[1].split("\n## ", 1)[0]
+    assert "include this close-out instruction in the brief" in " ".join(section.split())
+    worker = " ".join(line[2:] for line in section.splitlines() if line.startswith("> "))
+    for phrase in (
+        "authorized close-out", "handoff-v1", "own session", "verified local IDs",
+        "brot handoff complete", "--reason", "--evidence", "receipt",
+        "written handoff", "cleanup permission",
+    ):
+        assert phrase in worker
 
 
 def test_reference_keeps_old_clients_safe_and_current_claims_verifiable():
@@ -74,3 +101,18 @@ def test_reference_keeps_old_clients_safe_and_current_claims_verifiable():
         "reconcile --open-only --dry-run", "no force", "ignored paths", "raw Git",
     ):
         assert requirement.lower() in text.lower()
+
+
+def test_discovery_and_ordinary_cleanup_keep_the_owner_safety_checks():
+    text = " ".join(SOURCE.read_text().split())
+    discovery = text.split("## Discovery", 1)[1].split("## Brief", 1)[0]
+    assert "nonzero" in discovery and "missing `capabilities`" in discovery
+    assert "Without that capability" in discovery
+    adoption = text.split("Compare `object.orphaned`", 1)[1].split("For a present object", 1)[0]
+    adopt = adoption.index("`brot object adopt <obj>`")
+    assert adoption.index("`merged=true`") < adopt
+    assert adopt < adoption.index("`brot reconcile --open-only --dry-run -o json`")
+    owner = text.split("Ordinary owner cleanup", 1)[1].split("Verify the exact Git result", 1)[0]
+    assert "immediately before execution" in owner
+    assert "`brot object clean <obj> --dry-run -o json`" in owner
+    assert "ignored paths" in owner and "fresh approval" in owner

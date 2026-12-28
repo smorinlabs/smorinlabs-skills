@@ -48,6 +48,8 @@ free-text outcome hint seeds scoping.
 With Brot installed, the skill can include local ownership hints and who is
 expected to finish cleanup. The repository URL, branch and commit travel with
 the brief. Object and session IDs apply only on the originating machine.
+The brief tells the worker how to report completion or leave a written
+handoff when tracking is unavailable.
 
 ## Install
 

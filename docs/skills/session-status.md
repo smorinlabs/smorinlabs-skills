@@ -40,8 +40,10 @@ ambiently: "where was I" / "catch me up" / a cold return is
 **Arguments:** none.
 
 When the conversation already contains a Brot completion receipt, the
-status can distinguish finished work from pending cleanup. It runs no shell
-commands and never checks for installed software.
+skill reports the worker’s result separately from pending cleanup. A pasted
+receipt is useful even without a prior handoff or local installation.
+A reused name alone cannot tie a past result to the current task. Status
+runs no shell commands and never checks for installed software.
 
 ## Install
 

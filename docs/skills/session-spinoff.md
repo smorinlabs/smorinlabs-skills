@@ -97,6 +97,8 @@ agent CLI you launch (`claude`, `codex`, `muse`, `agy`, or `borg1`).
 If Brot is already available, a brief about shared Git artifacts can include
 local ownership hints. Launch needs no setup, registration or acknowledgement.
 The worker can rediscover the objects even when hooks missed the launch.
+The prompt also explains how to report completion without running another
+skill, including when the worker can only provide a written handoff.
 
 ## Install
 
