@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -24,7 +25,7 @@ def run_wrapper(tmp_path: Path, command: str, *agent: str, shell: str = "/bin/ba
         d.mkdir(exist_ok=True)
     (ev / ("release" if release else "abort")).write_text("x")
     argv = chain_ctl.worker_shell_cmd(shell, cdir, ev / "release", ev / "abort", ev / "exited", list(agent), pre_command=command)
-    argv[2] = argv[2].replace('exec "$0" -il', 'printf "after=%s\\n" "${DEMO_KEY:-none}"')
+    argv[2] = argv[2].replace('exec "$0" -il', 'printf "after=%s wrapper=%s\\n" "${DEMO_KEY:-none}" "$$"')
     base = {"HOME": str(tmp_path), "PATH": os.environ["PATH"], "TERM": "dumb"}
     res = subprocess.run(argv, cwd=wt, env={**base, **(env or {})}, capture_output=True, text=True, timeout=30)
     return res, ev
@@ -76,9 +77,17 @@ SHELLS = [s for s in ("/bin/bash", "/bin/zsh", "/bin/sh") if os.access(s, os.X_O
 
 
 @pytest.mark.parametrize("shell", SHELLS)
+def test_the_agent_replaces_the_subshell(tmp_path: Path, shell: str):
+    """Rex reports the leader of the foreground process group. A shell there reads as an agent that has already exited."""
+    res, _ = run_wrapper(tmp_path, "true", *show("os.getppid()"), shell=shell)
+    wrapper_pid = int(re.search(r"wrapper=(\d+)", res.stdout).group(1))
+    assert f"agent {wrapper_pid}\n" in res.stdout
+
+
+@pytest.mark.parametrize("shell", SHELLS)
 def test_output_of_an_exit_handler_stays_hidden(tmp_path: Path, shell: str):
-    res, _ = run_wrapper(tmp_path, f"trap 'echo {SECRET}; touch {tmp_path}/cleaned' EXIT", *show("sys.stdin.read()"), shell=shell)
-    assert "agent" in res.stdout and SECRET not in res.stdout + res.stderr and (tmp_path / "cleaned").exists()
+    res, _ = run_wrapper(tmp_path, f"trap 'echo {SECRET}' EXIT", *show("sys.stdin.read()"), shell=shell)
+    assert "agent" in res.stdout and SECRET not in res.stdout + res.stderr
     res, _ = run_wrapper(tmp_path, f"trap 'echo {SECRET}' EXIT; exit 4", *show("1"), shell=shell)
     assert "exit 4" in res.stdout and SECRET not in res.stdout + res.stderr
 

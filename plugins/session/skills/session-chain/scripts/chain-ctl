@@ -219,7 +219,8 @@ PRE_COMMAND_KEPT_ENV = ("PATH", "HOME", "SHELL", "USER", "LOGNAME", "TMPDIR", "L
 # The subshell keeps the command's variables out of the shell that stays open after the agent exits. All of it is silent, so
 # exit handlers are too; only the agent gets the terminal back. `eval` lets the command be an alias, at the top level because
 # `typeset -x` inside a function would be local. The agent arrives as one quoted string, so files the command sources cannot
-# see its arguments. The failure marker exists until the command succeeds, so `exit 0` inside the command is caught too.
+# see its arguments. `exec` makes the agent the tab's foreground program, which health checks and cleanup rely on; without it Rex
+# reports the shell. The failure marker exists until the command succeeds, so `exit 0` inside the command is caught too.
 PRE_COMMAND_STEP = (
     '( exec 7<&0 8>&1 9>&2 </dev/null >/dev/null 2>&1; _sc_dir=$(pwd); '
     ': > "$_sc_failed" || exit 98; '
@@ -230,7 +231,7 @@ PRE_COMMAND_STEP = (
     'printf "%s" "$_sc_before" | "$_sc_py" -I -c "$_sc_script" "$_sc_names" "$_sc_failed" '
     + " ".join(PRE_COMMAND_KEPT_ENV)
     + ' || exit 98; '
-    'eval "$_sc_agent" <&7 >&8 2>&9 7<&- 8>&- 9>&- )'
+    'eval "exec $_sc_agent" <&7 >&8 2>&9 7<&- 8>&- 9>&- )'
 )
 PRE_COMMAND_ARGS = "_sc_cmd=$1; _sc_names=$2; _sc_failed=$3; _sc_py=$4; _sc_script=$5; _sc_agent=$6; set --; "
 CHAIN_PRE_COMMAND_WRAPPER = CHAIN_SHELL_WRAPPER.replace("shift 4; ", "shift 4; " + PRE_COMMAND_ARGS).replace(
