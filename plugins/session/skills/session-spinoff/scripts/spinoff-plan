@@ -8,7 +8,8 @@
 Verbs (all print JSON to stdout; refusals print to stderr and exit 2):
 
   args -- <raw skill arguments...>
-      Validate the invocation flags and print the parsed form.
+      Validate the invocation flags. permission_mode is ask until --no-yolo
+      (standard), --trust (trust), or --yolo (yolo) answers the question.
   snapshot --repo PATH
       Read Rex sessions, each tab's working directory and agent, the current
       agent, and the connected app clients. For each tab running an agent,
@@ -30,6 +31,7 @@ Verbs (all print JSON to stdout; refusals print to stderr and exit 2):
       (exit 0). Read-only: runs `rex block call ... process` and `rex capture`.
   commands [--brief-file PATH]   (plan JSON on stdin)
       Build the worktree, launch, and jump commands. Pure: runs nothing.
+      Pass the resolved permission_mode (standard, trust, or yolo).
       The brief is read from --brief-file when given, so free text never has
       to be escaped into JSON.
       This is what --dry-run prints.
@@ -58,7 +60,7 @@ PROMPT_WINDOW_LINES = 25     # bottom non-empty lines scanned for active blocker
 YN_TAIL_LINES = 6            # trailing non-empty lines scanned for [y/N] prompts
 BLOCKER_KINDS = ("trust", "permission", "auth_or_error")
 VALUE_FLAGS = ("--session", "--name", "--repo")
-BOOL_FLAGS = ("--new", "--dry-run", "--monitor-only", "--yolo", "--trust") + tuple(
+BOOL_FLAGS = ("--new", "--dry-run", "--monitor-only", "--yolo", "--no-yolo", "--trust") + tuple(
     f"--{a}" for a in AGENTS
 )
 
@@ -70,12 +72,19 @@ class SpinoffArgError(ValueError):
 # ── argument gate ────────────────────────────────────────────────────────
 
 
+def _permission_mode(*, yolo: bool, trust: bool) -> str:
+    if yolo:
+        return "yolo"
+    return "trust" if trust else "standard"
+
+
 def parse_args(argv: list[str]) -> dict:
     out = {"idea": "", "placement": "ask", "session": None, "name": None,
            "repo": None, "agent": None, "dry_run": False, "monitor_only": False,
            "yolo": False, "trust": False}
     words: list[str] = []
     new = False
+    no_yolo = False
     agents: list[str] = []
     i = 0
     while i < len(argv):
@@ -98,6 +107,8 @@ def parse_args(argv: list[str]) -> dict:
         elif tok == "--yolo":
             out["yolo"] = True
             out["trust"] = True
+        elif tok == "--no-yolo":
+            no_yolo = True
         elif tok == "--trust":
             out["trust"] = True
         elif tok in tuple(f"--{a}" for a in AGENTS):
@@ -119,7 +130,13 @@ def parse_args(argv: list[str]) -> dict:
         raise SpinoffArgError("--new and --session conflict: choose a new session or an existing one")
     if out["name"] and out["session"]:
         raise SpinoffArgError("--name names a new session and cannot be used with --session")
+    if no_yolo and out["yolo"]:
+        raise SpinoffArgError("--yolo and --no-yolo conflict: choose one permission mode")
 
+    # Keep the original booleans for callers that predate the permission question.
+    out["permission_mode"] = "ask"
+    if no_yolo or out["trust"] or out["yolo"]:
+        out["permission_mode"] = _permission_mode(yolo=out["yolo"], trust=out["trust"])
     out["agent"] = agents[0] if agents else None
     out["idea"] = " ".join(words)
     if out["session"]:
@@ -451,8 +468,20 @@ def build_commands(plan: dict) -> dict:
     if plan["agent"] not in AGENTS:
         raise SpinoffArgError(f"unsupported agent {plan['agent']!r}; expected one of: {', '.join(AGENTS)}")
 
-    yolo = _plan_bool(plan, "yolo")
-    trust = _plan_bool(plan, "trust") or yolo
+    if "permission_mode" in plan:
+        mode = plan["permission_mode"]
+        if mode not in ("standard", "trust", "yolo"):
+            raise SpinoffArgError("resolve permission_mode before launch: choose standard, trust, or yolo")
+        yolo = mode == "yolo"
+        trust = yolo or mode == "trust"
+        for key, expected in (("yolo", yolo), ("trust", trust)):
+            if key in plan and _plan_bool(plan, key) != expected:
+                raise SpinoffArgError(f"{key} conflicts with permission_mode {mode!r}")
+    else:
+        # Older plans use only booleans and default to standard permissions.
+        yolo = _plan_bool(plan, "yolo")
+        trust = _plan_bool(plan, "trust") or yolo
+        mode = _permission_mode(yolo=yolo, trust=trust)
 
     repo = str(Path(plan["repo"]).resolve())
     wt = os.path.normpath(os.path.join(repo, plan["worktree"]))  # relative → against the repo
@@ -483,6 +512,7 @@ def build_commands(plan: dict) -> dict:
                          f"origin/{base}"],
         "launch": launch,
         "launch_dir": launch_dir,
+        "permission_mode": mode,
         "yolo": yolo,
         "trust": trust,
         "cli_trust_applied": cli_trust_applied,

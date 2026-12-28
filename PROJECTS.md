@@ -2980,3 +2980,17 @@ a setting to turn it off.
 - [x] [P85-TS02] Run a throwaway chain on real Rex with an idle agent, one holding a draft, and a busy one.
 - [x] [P85-TS03] Repository checks, three adversarial Codex reviews with their findings fixed or recorded as known limits, and draft and exit checks on live `claude`, `codex`, `agy`, `muse`, and `borg1`.
 - [ ] [P85-TS04] Merge, then watch the first real chain that uses cleanup.
+
+
+## [x] Project P86: Ask about launch permissions in session-spinoff (session 0.29.0 → 0.30.0)
+
+Ask about permissions alongside the Rex session, agent and launch directory.
+An explicit choice skips the permissions question. Startup monitoring remains
+independent of the chosen mode.
+
+### Tests & Tasks
+
+- [x] [P86-T01] Offer Standard (`--no-yolo`), Trust workspace (`--trust`) and YOLO (`--yolo`). Recommend Standard and require explicit consent for trust or bypass.
+- [x] [P86-T02] Distinguish an unanswered question from Standard in `spinoff-plan`. Reject conflicting flags and unresolved modes. Preserve existing per-agent commands and plans that use boolean fields.
+- [x] [P86-T03] Report the selected mode in dry runs and launch receipts. Update the skill guide, README and generated plugin manifests.
+- [x] [P86-TS01] Test the four questions, flag combinations, literal flags after `--`, and command generation for all three modes across all five agents.
