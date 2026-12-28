@@ -802,6 +802,10 @@ def test_skill_dialog_and_plan_agree_on_permission_modes():
     questions = [line.split("**")[1] for line in dialog.splitlines() if line.startswith("- **")]
     assert questions == ["Placement", "Agent", "Launch directory", "Permissions"]
     assert "`permission_mode` is `ask`" in dialog
+    # A host without a usable dialog must still collect the same answers before planning.
+    fallback = " ".join(dialog.split())
+    assert "ask the remaining questions in plain text" in fallback
+    assert "wait for the user's answers before step 7" in fallback
     choices = [line.split("|") for line in dialog.splitlines() if line.startswith("| **")]
     assert [(row[1].strip(" *"), row[3].strip(" `")) for row in choices] == [
         ("Standard (Recommended)", "standard"), ("Trust workspace", "trust"), ("YOLO", "yolo"),

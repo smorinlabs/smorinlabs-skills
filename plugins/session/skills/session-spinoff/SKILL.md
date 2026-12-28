@@ -173,9 +173,12 @@ The helper accepts only the worktree, a directory inside it, or a parent of it.
 
 ### 6. Ask what is still open in one dialog
 
-Combine these questions in order in one `AskUserQuestion` or the host's
-equivalent. With no launch choices supplied, ask all four together. If the
-host limits the batch size, ask the remaining questions before step 7.
+Ask all four questions together in `AskUserQuestion` or the host's equivalent
+when allowed. Skip answered choices and split batches to fit the host's limits.
+If the dialog is unavailable, disallowed for a choice, or rejects the request,
+ask the remaining questions in plain text with the same options and effects.
+Include Permissions whenever `permission_mode` is `ask`. In every case, wait
+for the user's answers before step 7. If no reply is possible, stop.
 
 - **Placement** (if `placement` is `ask`): the top 3 sessions from step 5a,
   each with its reason and its `dirs` (home shortened to `~`, at most three,

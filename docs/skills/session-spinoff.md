@@ -13,7 +13,9 @@ session is never modified.
 ## Launch choices
 
 The skill groups four questions in one dialog when the host supports it.
-You can answer individual questions in advance with flags.
+You can answer individual questions in advance with flags. If the host
+cannot show a dialog, the skill asks the remaining questions in plain text
+and waits for your answers before preparing the launch.
 
 1. **Rex session.** Pick an existing session or **New session**. The skill
    ranks the top three using tab directories, recent agent activity in the
