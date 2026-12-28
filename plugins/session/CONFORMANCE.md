@@ -98,6 +98,7 @@ Interface specification: [skills/session-chain/references/cli-interface.md](skil
 | 2026-12-22 | 1.4.14 | review | P84 phase 1: `target/` reclaim for finished links with live agents, `low_disk_space` launch refusal, `operator_recovery` commands, and rename-aware split review patches; covered by `tests/test_session_chain_sturdiness.py` |
 | 2026-12-22 | 1.4.14 | review | P84 phase 2: opt-in `review_rules: "pilot"` per link and `review-budget --review-rules`; covered by `tests/test_session_chain_judgment.py` |
 | 2026-12-27 | 1.4.14 | change review | Added `cleanup_finished` (on for new chains, `--keep-finished` opts out): `prune` and `closeout` end finished idle agents and close their tabs. Tests in `tests/test_session_chain_cleanup.py`, plus a throwaway chain on real Rex with an idle agent, one holding a draft, and a busy one |
+| 2026-12-27 | 1.4.14 | change review | Added `pre_command` (`init --pre-command`, off by default): runs a command in the worker's shell before its agent. Refuses inline keys, discards the command's output, writes no values, and removes those variables from reviewers, except basic ones such as `PATH` and `HOME`. Tests in `tests/test_session_chain_pre_command.py`, plus a throwaway chain on real Rex |
 
 ---
 

@@ -1,7 +1,7 @@
 ---
 name: session-chain
 allowed-tools: Bash, Read, Write, Edit, Skill, AskUserQuestion
-argument-hint: "[create|status|next|pause|resume|closeout] [<chain-dir|slug>] [--repo <name|path>] [--dir <path>] [--session <label|id>] [--claude | --codex | --muse | --agy | --borg1] [--yolo] [--trust | --no-trust] [--monitor-only] [--keep-finished] [--auto-close-prev] [--watchdog] [--dry-run]"
+argument-hint: "[create|status|next|pause|resume|closeout] [<chain-dir|slug>] [--repo <name|path>] [--dir <path>] [--session <label|id>] [--claude | --codex | --muse | --agy | --borg1] [--yolo] [--trust | --no-trust] [--monitor-only] [--pre-command <cmd>] [--keep-finished] [--auto-close-prev] [--watchdog] [--dry-run]"
 arguments: [action, target]
 description: Create, run, monitor, pause, resume, and close out a multi-link serial chain of coding-agent sessions in Rex, where each non-closeout link (implement, ci-audit, adversarial-review, validate, hardening, or custom) runs in its own git worktree, closeout runs in the chain directory, and links advance cleanly to the next. Use when the user says "create a chain", "run these projects as a chain", "chain these in Rex", "check chain status", "pause the chain", "resume the chain", or "close out the chain". Not for spinning off one standalone side idea (session-spinoff), packaging a single cold handoff (session-handoff), listing or resuming one past session (session-agent-list), mid-flight probe-free status of one conversation (session-status), moving a live tab between Rex sessions (session-move), or triaging PROJECTS.md without launching Rex sessions (project-next).
 ---
@@ -82,6 +82,10 @@ Bundled references:
   runs an observational watch with **zero blind keystrokes**. Kickoff is declared
   verified only when the worker executes `chain-ctl ack` with its immutable
   `attempt_id`.
+- **A command can run before each agent starts** (`--pre-command <cmd>`), in the
+  same shell, so the agent sees what it sets; for example, an alias that loads API
+  keys. If it fails, the agent does not start. Reviewers and the shell left behind
+  after the agent exits do not get its variables.
 - **Finished links are cleaned up once a later link has started** (new chains;
   `--keep-finished` turns it off). `prune` saves the tab's history to
   `<attempt-dir>/tab-history.txt`, quits the idle agent with its own `/exit`,
@@ -129,6 +133,10 @@ or inspect existing chains under `${XDG_DATA_HOME:-$HOME/.local/share}/session-c
      `auto_close_prev: false`, `watchdog: false`, `min_free_disk_gib: 10`. For
      repositories with large build output (Rust `target/` can exceed 50 GiB per
      link), recommend a minimum larger than one link's output.
+   - If the worker needs setup first (API keys for `borg1` or `muse`, a tool
+     version), offer `--pre-command <cmd>`. State that the worker can read every
+     variable the command sets, that `init` runs it once as a trial, and that the
+     command text is stored in plain text, so it must never contain a key.
    - Settle known design forks in `Owner Pre-Approvals` (`--owner-pre-approvals-file`)
      and confirm the **Threat Model & Non-Goals** (`--threat-model-file` if
      customizing beyond the default local/repo scope) *before* Link 1 launches so
@@ -138,7 +146,7 @@ or inspect existing chains under `${XDG_DATA_HOME:-$HOME/.local/share}/session-c
    - **Otherwise:**
      1. Run `python3 "$CHAIN_CTL" preflight --agent <agent> --reviewer <r1> --reviewer <r2> --probe-auth` (exits non-zero if required checks fail; surface any `warnings[]` if a primary reviewer's auth is degraded even when a fallback passes).
      2. Run `python3 "$CHAIN_CTL" init --spec - --dry-run` to preview the resolved `<chain-dir>`, `<worktree_root>`, effective policy, threat model, and branches.
-     3. Run `python3 "$CHAIN_CTL" init --spec -` (passing `--keep-finished` if the user wants finished tabs left open, and `--yolo`, `--auto-close-prev`, `--allow-disposable`, `--owner-pre-approvals-file`, or `--threat-model-file` ONLY when explicitly authorized by the user).
+     3. Run `python3 "$CHAIN_CTL" init --spec -` (passing `--keep-finished` if the user wants finished tabs left open, and `--yolo`, `--pre-command`, `--auto-close-prev`, `--allow-disposable`, `--owner-pre-approvals-file`, or `--threat-model-file` ONLY when explicitly authorized by the user).
 5. **Confirm & launch Link 1:**
    - Confirm launch, run `python3 "$CHAIN_CTL" next --dir <chain-dir>`, and report:
      - Rex session label/ID, window name, and copyable jump command

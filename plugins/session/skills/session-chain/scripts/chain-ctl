@@ -49,6 +49,7 @@ import signal
 import stat
 import string
 import subprocess
+import tempfile
 import time
 import urllib.parse
 from pathlib import Path
@@ -195,6 +196,55 @@ CHAIN_SHELL_WRAPPER = (
     'cd -- "$CHAIN_DIR" 2>/dev/null || cd "$HOME" 2>/dev/null || true; '
     'exec "$0" -il'
 )
+
+# Prints salted hashes of the environment, or compares with such a listing on stdin and prints the changed names. Never a value.
+ENV_NAMES_SCRIPT = """
+import hashlib, json, os, sys
+before = json.load(sys.stdin) if len(sys.argv) > 1 else None
+salt = before["salt"] if before else os.urandom(16).hex()
+now = {k: hashlib.sha256((salt + v).encode("utf-8", "surrogateescape")).hexdigest() for k, v in os.environ.items()}
+if before is None:
+    print(json.dumps({"salt": salt, "env": now}))
+else:
+    failed_path, *ignored = sys.argv[1:]
+    print(" ".join(sorted(k for k, h in now.items() if before["env"].get(k) != h and k not in ignored)))
+    os.unlink(failed_path)
+"""
+
+# The worker carries the names of the variables its pre_command set, so whatever inherits the variables can also remove them.
+PRE_COMMAND_VARS = "SESSION_CHAIN_PRE_COMMAND_VARS"
+# Reviewers need these to run at all, and none of them holds a key.
+PRE_COMMAND_KEPT_ENV = ("PATH", "HOME", "SHELL", "USER", "LOGNAME", "TMPDIR", "LANG", "TERM", "PWD", "OLDPWD", "SHLVL", "_")
+
+# The subshell keeps the command's variables out of the shell that stays open after the agent exits. All of it is silent, so
+# exit handlers are too; only the agent gets the terminal back. `eval` lets the command be an alias, at the top level because
+# `typeset -x` inside a function would be local. The agent arrives as one quoted string, so files the command sources cannot
+# see its arguments. `exec` makes the agent the tab's foreground program, which health checks and cleanup rely on; without it Rex
+# reports the shell. The failure marker exists until the command succeeds, so `exit 0` inside the command is caught too.
+PRE_COMMAND_STEP = (
+    '( exec 7<&0 8>&1 9>&2 </dev/null >/dev/null 2>&1; _sc_dir=$(pwd); '
+    ': > "$_sc_failed" || exit 98; '
+    '_sc_before=$("$_sc_py" -I -c "$_sc_script") || exit 98; '
+    'eval "$_sc_cmd"; _sc_rc=$?; '
+    '[ "$_sc_rc" -eq 0 ] || exit "$_sc_rc"; '
+    'cd -- "$_sc_dir" || exit 98; '
+    f'{PRE_COMMAND_VARS}=$(printf "%s" "$_sc_before" | "$_sc_py" -I -c "$_sc_script" "$_sc_failed" {" ".join(PRE_COMMAND_KEPT_ENV)}) || exit 98; '
+    f'export {PRE_COMMAND_VARS}; '
+    'eval "exec $_sc_agent" <&7 >&8 2>&9 7<&- 8>&- 9>&- )'
+)
+# `set +e` covers a login profile that stops on errors. The subshell must not sit beside `&&` or `||`, where shells ignore a
+# `set -e` inside it: a setup script that relies on one would carry on after an error.
+PRE_COMMAND_ARGS = "set +e; _sc_cmd=$1; _sc_failed=$2; _sc_py=$3; _sc_script=$4; _sc_agent=$5; set --; "
+CHAIN_PRE_COMMAND_WRAPPER = CHAIN_SHELL_WRAPPER.replace("shift 4; ", "shift 4; " + PRE_COMMAND_ARGS).replace(
+    '"$@"; RC=$?; ',
+    PRE_COMMAND_STEP + '; RC=$?; '
+    '[ -f "$_sc_failed" ] && printf "session-chain: pre_command failed (exit %s); the agent was not started.\\n" "$RC"; ',
+)
+PRE_COMMAND_TRIAL = PRE_COMMAND_ARGS + PRE_COMMAND_STEP
+PRE_COMMAND_FAILED_FILE = "pre-command-failed"
+PRE_COMMAND_FAILURE = "pre_command failed"
+PRE_COMMAND_TIMEOUT_SEC = 60.0
+KEY_NAME_RE = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL", re.IGNORECASE)
 
 # Recognizable provider-level error banners (avoid false matches against findings prose, M6).
 REVIEW_FAILURE_PATTERNS = (
@@ -1179,6 +1229,7 @@ def validate_dag(links: list[dict[str, Any]]) -> None:
 
 ALLOWED_EXECUTION_KEYS = {
     "agent",
+    "pre_command",
     "yolo",
     "trust",
     "monitor_only",
@@ -1351,6 +1402,8 @@ def validate_chain_state(data: Any, *, chain_dir: Path | None = None) -> dict[st
     require_int(exec_cfg, "max_attempts", minimum=1)
     require_int(exec_cfg, "watchdog_stale_minutes", minimum=1)
     require_int(exec_cfg, "ready_alert_minutes", minimum=1)
+    if exec_cfg.get("pre_command") is not None:
+        validate_pre_command(exec_cfg["pre_command"])
     normalize_execution_policy(exec_cfg)
 
     paused = data.get("paused")
@@ -1539,6 +1592,79 @@ def resolve_login_shell(env_shell: str | None = None) -> str:
         if os.access(fallback, os.X_OK):
             return fallback
     raise ChainError("no executable POSIX login shell found (/bin/zsh, /bin/bash, /bin/sh)", code="missing_shell", exit_code=1)
+
+
+def validate_pre_command(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip() or len(value) > 1000 or any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        raise ChainError("pre_command must be one non-empty line of at most 1000 characters", code="schema_error", exit_code=2)
+    # `TOKEN=$(...)` and `TOKEN=$OTHER` name a source for the value; they do not contain it.
+    unquoted = re.sub(r"=[\"'](?=[^\"'])", "=", value)
+    without_references = re.sub(r"=\$(?=[({A-Za-z_])", "= ", unquoted)
+    if redact_text(without_references) != without_references:
+        raise ChainError(
+            "pre_command appears to contain a key or password. It is stored and shown as plain text: load the value from a file or a password manager instead",
+            code="pre_command_has_secret",
+            exit_code=2,
+        )
+    return value.strip()
+
+
+def _pre_command_args(command: str, folder: Path, agent_argv: list[str]) -> list[str]:
+    # Every word is quoted, unlike `shlex.join`, so an alias named after the agent is not expanded.
+    agent = " ".join("'" + word.replace("'", "'\\''") + "'" for word in agent_argv)
+    return [command, str(folder / PRE_COMMAND_FAILED_FILE), sys.executable, ENV_NAMES_SCRIPT, agent]
+
+
+def worker_shell_cmd(
+    shell: str, chain_dir: Path, release: Path | str, abort: Path | str, exited: Path | str, agent_argv: list[str], *, pre_command: str | None
+) -> list[str]:
+    head = [shell, "-ilc", CHAIN_PRE_COMMAND_WRAPPER if pre_command else CHAIN_SHELL_WRAPPER, shell, str(chain_dir), str(release), str(abort), str(exited)]
+    return [*head, *(_pre_command_args(pre_command, Path(exited).parent, agent_argv) if pre_command else agent_argv)]
+
+
+def try_pre_command(command: str, *, cwd: str) -> list[str]:
+    """Run the command once the way a new tab would, without the caller's own variables, and return the names it sets."""
+    shell = resolve_login_shell()
+    inherited = ("HOME", "PATH", "SHELL", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "TERM", "ZDOTDIR", "SSH_AUTH_SOCK")
+    env = {k: os.environ[k] for k in inherited if k in os.environ}
+    with tempfile.TemporaryDirectory(prefix="session-chain-") as tmp:
+        folder = Path(tmp)
+        show_names = [sys.executable, "-I", "-c", f"import os; print('vars:', os.environ['{PRE_COMMAND_VARS}'])"]
+        res = run_bounded([shell, "-ilc", PRE_COMMAND_TRIAL, shell, *_pre_command_args(command, folder, show_names)], cwd=cwd, env=env, timeout=PRE_COMMAND_TIMEOUT_SEC)
+        # A login shell may print its own text first.
+        shown = [ln for ln in res.stdout.splitlines() if ln.startswith("vars:")]
+        if not res.timed_out and res.returncode == 0 and shown and not (folder / PRE_COMMAND_FAILED_FILE).exists():
+            return shown[-1].split()[1:]
+    outcome = f"did not finish in {PRE_COMMAND_TIMEOUT_SEC:.0f} seconds" if res.timed_out else f"failed (exit {res.returncode})"
+    raise ChainError(
+        f"pre_command {outcome}, so no chain was created. Its output is hidden because it may contain keys: run it in a new terminal to see the error",
+        code="pre_command_failed",
+        exit_code=1,
+    )
+
+
+def pre_command_warnings(command: str | None, agent: str, names: list[str] | None) -> list[dict[str, str]]:
+    """`names` is None before the command has run, when what it sets is unknown."""
+    keys = [n for n in names or [] if KEY_NAME_RE.search(n)]
+    if not command or agent in ("borg1", "muse") or (names is not None and not keys):
+        return []
+    what = f"sets {', '.join(keys)}" if names is not None else "may set API keys"
+    return [{"code": "PRE_COMMAND_KEYS", "detail": f"pre_command {what}; the {agent} worker can read them, and may be billed to an API key instead of its login"}]
+
+
+def pre_command_failure(att: dict[str, Any]) -> str | None:
+    """Why the agent never started, when the worker's tab stopped at its pre_command."""
+    folder = Path(att["evidence_dir"])
+    if not (folder / PRE_COMMAND_FAILED_FILE).is_file() or not _attempt_exited_marker_exists(att):
+        return None
+    code = (folder / "exited").read_text(encoding="utf-8", errors="replace").strip()[:10]
+    return f"{PRE_COMMAND_FAILURE} (exit {code}); the agent was not started"
+
+
+def reviewer_env(rev: dict[str, Any]) -> dict[str, str]:
+    """The caller is often a worker, so remove what its pre_command set along with the reviewer's own `scrub_env`."""
+    drop = {*rev["scrub_env"], *os.environ.get(PRE_COMMAND_VARS, "").split()}
+    return {k: v for k, v in os.environ.items() if k not in drop}
 
 
 def _toml_basic_string(value: str) -> str:
@@ -3395,7 +3521,7 @@ def observe_link_health(
                 "pane_count": len(panes_in_win),
             }
         if has_exit_marker and cwd_fallback_ok:
-            return {**base_res, "health": "CRASHED", "detail": "agent exited with marker to fallback shell before completing", "pane_count": len(panes_in_win)}
+            return {**base_res, "health": "CRASHED", "detail": pre_command_failure(att) or "agent exited with marker to fallback shell before completing", "pane_count": len(panes_in_win)}
         return {
             **base_res,
             "health": "UNKNOWN",
@@ -4101,7 +4227,7 @@ def _probe_reviewer_auth(cli: str, *, spec: dict[str, Any] | None = None, cwd: s
     if cli not in REVIEWER_CLIS:
         return {"probed": False, "note": f"no auth probe for {cli}"}
     rev = validate_reviewer_spec(spec or {"cli": cli}, idx=0, enforce_v2_bounds=False)
-    env = {k: v for k, v in os.environ.items() if k not in rev["scrub_env"]}
+    env = reviewer_env(rev)
     model = str(rev["model"]) if rev.get("model") else None
     if cli == "claude":
         cmd = ["claude", "-p", "--permission-mode", "plan", "--tools", ""]
@@ -4169,6 +4295,12 @@ def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
     spec_auto_close = require_bool(spec, "auto_close_prev", default=False)
     if spec_auto_close and not args.auto_close_prev:
         raise ChainError("spec.auto_close_prev=true requires explicit CLI --auto-close-prev authorization", code="auto_close_unauthorized", exit_code=2)
+
+    # The command runs in the owner's shell on every launch, so a spec alone cannot introduce one.
+    pre_command = validate_pre_command(args.pre_command) if args.pre_command is not None else None
+    spec_pre_command = exec_in.get("pre_command")
+    if spec_pre_command is not None and validate_pre_command(spec_pre_command) != pre_command:
+        raise ChainError("spec.execution.pre_command requires the same command in CLI --pre-command", code="pre_command_unauthorized", exit_code=2)
 
     yolo = bool(args.yolo)
     auto_close_prev = bool(args.auto_close_prev)
@@ -4439,6 +4571,7 @@ def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
             "watchdog_stale_minutes": watchdog_stale,
             "ready_alert_minutes": ready_alert,
             "require_independent_reviewer": req_indep,
+            **({"pre_command": pre_command} if pre_command else {}),
             **conv_policy,
         },
         "watchdog": None,
@@ -4488,7 +4621,7 @@ def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
             target_session_id=session_id_init,
             window_name=first_lk["window_name"],
             cwd=preview_cwd,
-            shell_cmd=[shell_preview, "-ilc", CHAIN_SHELL_WRAPPER, shell_preview, str(chain_dir), "<release>", "<abort>", "<exited>", *preview_argv],
+            shell_cmd=worker_shell_cmd(shell_preview, chain_dir, "<release>", "<abort>", "<exited>", preview_argv, pre_command=pre_command),
         )
         return {
             "ok": True,
@@ -4504,12 +4637,15 @@ def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
                 "disposable_ignored": disposable_ignored,
                 "threat_model": threat_model_text,
             },
-            "warnings": init_warnings,
+            "warnings": init_warnings + pre_command_warnings(pre_command, agent, None),
             "preview_first_link": first_lk["id"],
             "preview_first_launch": preview_launch,
             "link_count": len(links_out),
             "links": [{"id": l["id"], "kind": l["kind"], "branch": l["branch"], "worktree": l["worktree"]} for l in links_out],
         }
+
+    if pre_command:
+        init_warnings += pre_command_warnings(pre_command, agent, try_pre_command(pre_command, cwd=repo_info["root"]))
 
     # I2: bounded 10s nonblocking init lock + stage everything before publishing chain.json LAST!
     ensure_private_dir(chain_dir, create=True)
@@ -4565,6 +4701,7 @@ def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
                 "CHAIN_DIR": str(chain_dir),
                 "WORKTREE_ROOT": str(worktree_root),
                 "AGENT": agent,
+                "PRE_COMMAND": f"`{pre_command}`" if pre_command else "none",
                 "TRUST_MODE": "enabled" if trust else "disabled",
                 "YOLO_MODE": "enabled" if yolo else "disabled",
                 "SINGLE_FLIGHT": single_flight,
@@ -4806,17 +4943,9 @@ def _launch_reserved_attempt(
             trust=exec_cfg["trust"],
             trust_dirs=trust_dirs,
         )
-        shell_cmd = [
-            shell_path,
-            "-ilc",
-            CHAIN_SHELL_WRAPPER,
-            shell_path,
-            str(store.chain_dir),
-            str(release_path),
-            str(abort_path),
-            str(exited_path),
-            *agent_argv,
-        ]
+        shell_cmd = worker_shell_cmd(
+            shell_path, store.chain_dir, release_path, abort_path, exited_path, agent_argv, pre_command=exec_cfg.get("pre_command")
+        )
     except ChainError as exc:
         try:
             armed_path.unlink(missing_ok=True)
@@ -7219,11 +7348,7 @@ def cmd_review(args: argparse.Namespace) -> dict[str, Any]:
                 provider_failures.append({"cli": rcli, "classification": "binary_missing"})
                 continue
 
-            env = dict(os.environ)
-            for var in rev["scrub_env"]:
-                env.pop(var, None)
-            if rcli == "claude":
-                env.pop("ANTHROPIC_API_KEY", None)
+            env = reviewer_env(rev)
 
             out_path = inv_dir / f"{idx:02d}-{rcli}.md"
             err_path = inv_dir / f"{idx:02d}-{rcli}.err"
@@ -9286,6 +9411,8 @@ def format_status_text(payload: dict[str, Any]) -> str:
     for lk in payload["links"]:
         rev_col = "-" if lk["kind"] == "closeout" else f"{lk.get('review_rounds', 0)}/{lk.get('max_review_rounds', '-')}"
         lines.append(f"{lk['id']:<12} {lk['kind']:<18} {lk['status']:<10} {lk['health']:<16} {lk['attempt']:<4} {rev_col:<6} {lk['outcome'] or '-'}")
+        if PRE_COMMAND_FAILURE in str(lk.get("health_detail")):
+            lines.append(f"  {lk['health_detail']}")
     for lk in payload["links"]:
         if lk.get("operator_recovery"):
             rec = lk["operator_recovery"]
@@ -9506,6 +9633,7 @@ def build_parser() -> StrictArgumentParser:
     p_init.add_argument("--no-trust", action="store_true", help="Disable per-run CLI folder trust flags")
     p_init.add_argument("--monitor-only", action="store_true", help="Surface all prompts without sending input")
     p_init.add_argument("--auto-close-prev", action="store_true", help="Authorize prune to close verified-idle single-pane tabs")
+    p_init.add_argument("--pre-command", metavar="CMD", help="Command to run in each worker's shell before its agent starts, for example an alias that loads API keys")
     p_init.add_argument("--keep-finished", action="store_true", help="Leave finished links' agents and tabs open instead of cleaning them up once a later link has started")
     p_init.add_argument("--allow-disposable", action="append", help="Authorize an additional disposable ignored directory path (repeatable)")
     p_init.add_argument("--owner-pre-approvals-file", help="Path to owner-authored pre-approvals markdown snippet")
