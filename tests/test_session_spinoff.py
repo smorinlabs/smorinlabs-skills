@@ -793,6 +793,93 @@ def test_parse_args_yolo_and_trust_flags():
     assert escaped["idea"] == "document --yolo and --trust"
 
 
+# ── P86: interactive permissions and explicit Standard ──────────────────
+
+
+def test_skill_dialog_and_plan_agree_on_permission_modes():
+    skill = (SCRIPT.parents[1] / "SKILL.md").read_text()
+    dialog, commands = skill.split("### 6. ", 1)[1].split("### 7. ", 1)
+    questions = [line.split("**")[1] for line in dialog.splitlines() if line.startswith("- **")]
+    assert questions == ["Placement", "Agent", "Launch directory", "Permissions"]
+    assert "`permission_mode` is `ask`" in dialog
+    # A host without a usable dialog must still collect the same answers before planning.
+    fallback = " ".join(dialog.split())
+    assert "ask the remaining questions in plain text" in fallback
+    assert "wait for the user's answers before step 7" in fallback
+    choices = [line.split("|") for line in dialog.splitlines() if line.startswith("| **")]
+    assert [(row[1].strip(" *"), row[3].strip(" `")) for row in choices] == [
+        ("Standard (Recommended)", "standard"), ("Trust workspace", "trust"), ("YOLO", "yolo"),
+    ]
+    # Copying the example must not forward the false booleans from an unanswered prompt.
+    template = json.loads(commands.split("<<'JSON'\n", 1)[1].split("\nJSON", 1)[0])
+    assert "permission_mode" in template and "yolo" not in template and "trust" not in template
+
+
+@pytest.mark.parametrize(
+    "flags, mode, yolo, trust",
+    [
+        ([], "ask", False, False),
+        (["--monitor-only", "--dry-run"], "ask", False, False),
+        (["--no-yolo"], "standard", False, False),
+        (["--trust"], "trust", False, True),
+        (["--no-yolo", "--trust"], "trust", False, True),
+        (["--trust", "--no-yolo"], "trust", False, True),
+        (["--yolo"], "yolo", True, True),
+        (["--trust", "--yolo"], "yolo", True, True),
+        (["--yolo", "--trust"], "yolo", True, True),
+    ],
+)
+def test_permission_question_is_independent_of_other_choices(flags, mode, yolo, trust):
+    got = sp.parse_args(["--session", "existing", "--muse", "fix", *flags, "tests"])
+    assert got["idea"] == "fix tests"
+    assert got["permission_mode"] == mode
+    assert got["yolo"] is yolo and got["trust"] is trust
+    assert got["monitor_only"] is ("--monitor-only" in flags)
+
+
+def test_quoted_permission_flags_after_separator_leave_question_open():
+    got = sp.parse_args(["--", "compare", "--no-yolo", "--trust", "--yolo"])
+    assert got["idea"] == "compare --no-yolo --trust --yolo"
+    assert got["permission_mode"] == "ask"
+
+
+@pytest.mark.parametrize("flags", [["--yolo", "--no-yolo"], ["--no-yolo", "--trust", "--yolo"]])
+def test_conflicting_permission_flags_stop_before_planning(flags):
+    proc = subprocess.run([sys.executable, str(SCRIPT), "args", "--", *flags],
+                          capture_output=True, text=True)
+    assert proc.returncode == 2 and not proc.stdout
+    assert "--yolo and --no-yolo conflict" in proc.stderr
+
+
+@pytest.mark.parametrize("agent", sp.AGENTS)
+@pytest.mark.parametrize("flag, mode, yolo, trust", [
+    ("--no-yolo", "standard", False, False),
+    ("--trust", "trust", False, True),
+    ("--yolo", "yolo", True, True),
+])
+def test_question_and_explicit_flag_use_same_launch(agent, flag, mode, yolo, trust):
+    plan = {**BASE_PLAN, "agent": agent, "placement": "new", "name": "n"}
+    parsed = sp.parse_args([f"--{agent}", flag])
+    assert parsed["permission_mode"] == mode
+    answer = sp.build_commands({**plan, "permission_mode": mode})
+    legacy = sp.build_commands({**plan, "yolo": yolo, "trust": trust})
+    assert answer == legacy
+    assert answer["permission_mode"] == mode
+
+
+@pytest.mark.parametrize("fields", [
+    {"permission_mode": "ask"}, {"permission_mode": None}, {"permission_mode": "yes"},
+    {"permission_mode": "standard", "yolo": True},
+    {"permission_mode": "standard", "trust": True},
+    {"permission_mode": "trust", "yolo": True},
+    {"permission_mode": "yolo", "yolo": False},
+])
+def test_commands_refuses_unanswered_or_inconsistent_permissions(fields):
+    plan = {**BASE_PLAN, "placement": "new", "name": "n", **fields}
+    with pytest.raises(sp.SpinoffArgError, match="permission_mode"):
+        sp.build_commands(plan)
+
+
 @pytest.mark.parametrize(
     "agent, expected_argv, cli_trust_applied",
     [
