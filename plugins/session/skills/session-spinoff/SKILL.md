@@ -104,6 +104,11 @@ prints `origin/main`, and the helper strips the `origin/` prefix.
 
 ### 4. Write the brief
 
+For shared Git artifacts, reuse the availability check or run
+`command -v brot >/dev/null 2>&1` once. Only on success read the discovery
+and brief sections in `references/_shared/brot-handoff.md`. Otherwise skip
+silently. This step never writes tracking data or delays launch.
+
 Invoke the `session-handoff` skill in `--inline` mode with the goal **fixed to
 the spun-off idea** — not session A's work. Its content contract applies, with
 these adjustments:
@@ -391,6 +396,10 @@ several, ask which device. If the app refuses (Remote Control is off), say so
 and leave the printed command for the user.
 
 Return to session A's work.
+
+```harness-kit-shared-references
+brot-handoff.md
+```
 
 ## Red Flags
 

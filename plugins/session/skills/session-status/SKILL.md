@@ -41,6 +41,18 @@ Everything in the output obeys these; they are the skill.
 
 ## Gathering (quiet — do not narrate)
 
+Use a worker's completion receipt already in the conversation, even
+without a prior handoff and regardless of local installation. Attribute the
+reported work to that worker, keep pending cleanup separate and never infer
+removal or permission from a receipt. If an artifact name or ID has been
+reused, keep current completion unknown unless the conversation ties the
+receipt to the current lifetime and registration.
+
+Only if local Brot availability is already known and a handoff or receipt
+is relevant, read “Status from existing context” in
+`references/_shared/brot-handoff.md`. Otherwise skip silently. Never probe
+for installation or run a command.
+
 1. **The active stream** — from the conversation: what's being worked on right
    now, down to the current task.
 2. **The plan of record** — the checklist that says what the whole effort is:
@@ -369,6 +381,7 @@ probes git, PRs, or CI to firm it up.
 
 ```harness-kit-shared-references
 close-verdict.md
+brot-handoff.md
 ```
 
 ## Red Flags

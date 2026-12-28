@@ -52,6 +52,11 @@ neutral dump. Infer, show, then confirm or ask:
 
 ### 2. Gather (standalone forward pass)
 
+For inherited Git artifacts, reuse the availability check or run
+`command -v brot >/dev/null 2>&1` once. Only on success read the discovery
+and brief sections in `references/_shared/brot-handoff.md`. Otherwise skip
+silently. Keep local identifiers separate from portable Git evidence.
+
 - **Transcript digest** — reuse the sibling script from `session-recap`.
   Placement is per-skill symlinks, so resolve this skill's *real* dir first
   (`pwd -P`) before reaching across to the sibling; a lexically-normalized path
@@ -263,6 +268,10 @@ Never create the directory: its presence *is* the opt-in, and its absence means
 skip this step silently. Never write inside the skill's own directory — an
 installed skill is read-only. Appending is non-fatal; a failure here never
 blocks the handoff.
+
+```harness-kit-shared-references
+brot-handoff.md
+```
 
 ## Red Flags
 

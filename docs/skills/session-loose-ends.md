@@ -13,13 +13,16 @@ safe), 🟡 Not yet — gated on <what> (with what gates it), or 🔒 Keep (with
 via the `question-walkthrough` engine, executed, and verified ("no change" is
 a failure to investigate, never success).
 
-When `brot` is installed, worktrees, branches, and PRs that brot tracks are
-cleared through `brot object clean <obj>` inside the same per-item consent,
-never through a raw Git delete. An orphaned object is adopted only when the
-user approves that row, and an object another live session owns is kept.
-Untracked artifacts, and machines without brot, keep the Git commands. A
-brot refusal is overridden only when the user asks for that item, and
-gitignored files a clean would delete are listed under a warning.
+A quiet availability check loads Brot guidance only on machines with Brot.
+A worker can report completion to the owner, including when a hook or
+handoff was missed. On clients with `handoff-v1` the worker can also request
+responsibility for specific Git objects. Strict ownership leaves cleanup to
+the owner. Balanced ownership accepts a sole owner's assignment or a recorded
+user instruction. Permissive ownership also accepts an evidence-backed claim.
+Consent, fresh Git evidence, and independent safety checks still apply.
+Tracked artifacts stay under Brot. An unavailable registry, a stale plan,
+or a refusal leaves the item in place. The user must approve orphan adoption
+separately. A cleanup warning identifies ignored files that would be lost.
 
 Findings are *gathered* by evidence source but *reported* by what's owed, in
 four ID'd sections split by whether the skill can act: 🧹 cleanup pending and
