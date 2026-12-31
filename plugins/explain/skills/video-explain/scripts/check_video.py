@@ -137,11 +137,14 @@ def extract_stills(movie, video, cues, frames, base, local):
     # Decode the selected frames once. Two cues can share a picture.
     selected = {n: i for i, n in enumerate(sorted(set(indices)), 1)}
     expr = "+".join(f"eq(n\\,{n})" for n in selected)
+    # FFmpeg 4.4 only supports -vsync. FFmpeg 9 removed it.
+    options = run("ffmpeg", "-hide_banner", "-h", "full").stdout
+    sync = ("-fps_mode", "passthrough") if "-fps_mode" in options else ("-vsync", "0")
     frames.mkdir(parents=True, exist_ok=False)
     with tempfile.TemporaryDirectory(dir=frames) as stage:
         pattern = str(Path(stage).resolve()).replace("%", "%%") + "/%d.png"
         run(*base, "-v", "error", "-i", movie, "-map", f"0:{stream}",
-            "-vf", f"select={expr}", "-fps_mode", "passthrough", "-n", pattern)
+            "-vf", f"select={expr}", *sync, "-n", pattern)
         for i, index in enumerate(indices, 1):
             src = Path(stage) / f"{selected[index]}.png"
             require(src.is_file() and src.stat().st_size, f"No frame at cue {i}")

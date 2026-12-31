@@ -67,7 +67,8 @@ def ensure_file(path, source=None):
             shutil.copyfile(source / path.name, candidate)
         else:
             subprocess.run(["curl", "-fSL", "--retry", "2", "--connect-timeout", "20",
-                            "--max-time", "600", "--proto", "=https", "--proto-redir",
+                            "--speed-limit", "1024", "--speed-time", "60",
+                            "--proto", "=https", "--proto-redir",
                             "=https", "--output", str(candidate), f"{RELEASE}/{path.name}"],
                            check=True)
         if not verified(candidate):
@@ -110,6 +111,11 @@ def setup(source=None):
             runtime = python().parents[1]
             runtime.parent.mkdir(parents=True, exist_ok=True)
             if not python().is_file():
+                if runtime.exists() or runtime.is_symlink():
+                    backup = Path(tempfile.mkdtemp(prefix=f"{runtime.name}-previous-",
+                                                   dir=runtime.parent)) / "runtime"
+                    runtime.rename(backup)
+                    print(f"Saved incomplete runtime at {backup}", file=sys.stderr)
                 subprocess.run(["uv", "venv", "--python", "3.12", runtime], check=True)
             subprocess.run(["uv", "pip", "install", "--python", python(),
                             f"kokoro-onnx=={VERSION}", "pillow>=11,<14"], check=True)

@@ -107,8 +107,10 @@ def test_real_export_and_damaged_variants(project):
 
 @pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")),
                     reason="Frame selection requires ffmpeg and ffprobe")
-@pytest.mark.parametrize("times", [(4.49, 4.50), (4.51, 4.59)])
-def test_stills_show_frame_on_screen_at_cue(project, times):
+@pytest.mark.parametrize(("times", "early_audio"), [
+    ((4.49, 4.50), False), ((4.51, 4.59), False), ((4.49, 4.50), True),
+])
+def test_stills_show_frame_on_screen_at_cue(project, times, early_audio):
     # At 10 fps only the final frame is white. Both cues may land on it.
     subprocess.run([
         "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
@@ -120,7 +122,15 @@ def test_stills_show_frame_on_screen_at_cue(project, times):
     for cue, t in zip(plan["cues"], times):
         cue.update(start=t, frame=t, end=t + 0.005)
     path.write_text(json.dumps(plan))
-    check(project, "--video", "reveal.mp4", "--silent-preview", "--frames", "stills")
+    if early_audio:
+        subprocess.run([
+            "ffmpeg", "-nostdin", "-v", "error", "-itsoffset", "0.2", "-i", "reveal.mp4",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=4.8",
+            "-c:v", "copy", "-c:a", "aac", "offset.mp4",
+        ], cwd=project, check=True)
+        check(project, "--video", "offset.mp4", "--frames", "stills")
+    else:
+        check(project, "--video", "reveal.mp4", "--silent-preview", "--frames", "stills")
     for i, t in enumerate(times, 1):
         pixels = subprocess.check_output([
             "ffmpeg", "-nostdin", "-v", "error", "-i", f"stills/{i:03}.png",

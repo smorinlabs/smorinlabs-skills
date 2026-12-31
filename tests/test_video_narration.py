@@ -54,6 +54,10 @@ def test_replace_only_damaged_voice_file(voice, tmp_path, monkeypatch):
 
     def download(cmd, check):
         assert cmd[0] == "curl" and check
+        assert "--max-time" not in cmd
+        assert cmd[cmd.index("--connect-timeout") + 1] == "20"
+        assert cmd[cmd.index("--speed-limit") + 1] == "1024"
+        assert cmd[cmd.index("--speed-time") + 1] == "60"
         calls.append(cmd[-1])
         Path(cmd[-2]).write_bytes(good)
     monkeypatch.setattr(voice, "runtime_ready", lambda: True)
@@ -61,6 +65,31 @@ def test_replace_only_damaged_voice_file(voice, tmp_path, monkeypatch):
     voice.setup()
     assert calls == [voice.RELEASE + "/" + voice.VOICES]
     assert original.stat().st_ino == before
+    assert voice.ready()
+
+
+def test_setup_recovers_missing_interpreter(voice, monkeypatch):
+    seed(voice, voice.assets())
+    runtime = voice.python().parents[1]
+    runtime.mkdir(parents=True)
+    (runtime / "sentinel").write_text("preserve")
+    calls = []
+
+    def install(cmd, check):
+        assert check
+        calls.append(cmd[:2])
+        if cmd[:2] == ["uv", "venv"]:
+            assert cmd[2:] == ["--python", "3.12", runtime]
+            assert not runtime.exists()
+            voice.python().parent.mkdir(parents=True)
+            voice.python().touch()
+
+    monkeypatch.setattr(voice, "runtime_ready", lambda: voice.python().is_file())
+    monkeypatch.setattr(subprocess, "run", install)
+    voice.setup()
+    voice.setup()
+    assert calls == [["uv", "venv"], ["uv", "pip"]]
+    assert [p.read_text() for p in runtime.parent.rglob("sentinel")] == ["preserve"]
     assert voice.ready()
 
 

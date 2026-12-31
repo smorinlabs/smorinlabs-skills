@@ -68,8 +68,8 @@ and review the demonstration.
 
 ## Install
 
-The skill belongs to the **explain** plugin, version 0.4.0 or later. Once that
-version is available in the marketplace, run these commands in Claude Code.
+The skill belongs to the **explain** plugin, version 0.4.0 or later.
+Run these commands in Claude Code.
 
 ```text
 /plugin marketplace add smorinlabs/smorinlabs-skills
@@ -84,13 +84,16 @@ codex plugin add explain@smorinlabs-skills
 ```
 
 For local development, run these commands from a checkout containing this
-skill. Use the link for your tool. The commands preserve existing installations.
+skill. The commands link both tools and preserve existing installations.
 
 ```sh
 source_dir="$PWD/plugins/explain/skills/video-explain"
-mkdir -p ~/.claude/skills ~/.agents/skills
-ln -s "$source_dir" ~/.claude/skills/video-explain
-ln -s "$source_dir" ~/.agents/skills/video-explain
+for directory in ~/.claude/skills ~/.agents/skills; do
+  destination="$directory/video-explain"
+  if [ ! -e "$destination" ] && [ ! -L "$destination" ]; then
+    mkdir -p "$directory" && ln -s "$source_dir" "$destination"
+  fi
+done
 ```
 
 For a standalone copy, copy the entire skill directory, including its guides
@@ -98,6 +101,8 @@ and script. This example uses the shared Codex skills directory. Claude Code
 uses the same directory name under `~/.claude/skills`.
 
 ```sh
-mkdir -p ~/.agents/skills
-cp -R plugins/explain/skills/video-explain ~/.agents/skills/
+destination=~/.agents/skills/video-explain
+if [ ! -e "$destination" ] && [ ! -L "$destination" ]; then
+  mkdir -p ~/.agents/skills && cp -R plugins/explain/skills/video-explain "$destination"
+fi
 ```

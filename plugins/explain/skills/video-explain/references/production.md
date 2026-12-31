@@ -83,8 +83,9 @@ python3 "$SKILL_DIR/scripts/check_video.py" cues.json --write-srt movie.srt
 ```
 
 For the export check, install or locate FFmpeg and ffprobe. Use a fresh output
-directory for stills. The checker targets a local file with stream start times
-and durations, such as an MP4. Use trusted self-contained media inputs.
+directory for stills. A failed run can leave a partial set, so give each
+retry a new directory too. The checker targets a local file with stream
+start times and durations, such as an MP4. Use trusted self-contained media inputs.
 
 ```sh
 python3 "$SKILL_DIR/scripts/check_video.py" cues.json \

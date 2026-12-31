@@ -42,6 +42,10 @@ Use the same location across projects on one computer.
 
 Setup serializes installers. It skips the network when the installation
 checks out. It checks the SHA-256 digest of each file before replacement.
+Downloads can continue on slow links. A transfer below 1 KiB per second
+for 60 seconds times out. If the runtime has lost its Python interpreter,
+setup saves the incomplete directory, reports its location and rebuilds it.
+
 Keep voice models and environments outside source control and deliverable
 archives. Store recordings, scripts, pronunciation maps and review notes in
 the project. Never share private narration through the common store.
