@@ -3058,7 +3058,7 @@ optional index repo named in an `[index]` config section, and a separate skill,
 - [x] [P89-T01] Read and refresh the index; document the entry format.
 - [x] [P89-T02] `repo-finder index`, `--unindexed`, and index hits in `find`.
 - [x] [P89-T03] Teach the skill the search order and the download question; plugin 0.3.0.
-- [ ] [P89-TS02] Tests first for the writer: retries, rule rejections, simultaneous adds, and locked entries.
-- [ ] [P89-T04] `repo-index-update` script.
+- [x] [P89-TS02] Tests first for the writer: retries, rule rejections, simultaneous adds, and locked entries.
+- [x] [P89-T04] `repo-index-update` script.
 - [ ] [P89-T05] `repo-index-update` skill; plugin 0.4.0.
 - [ ] [P89-TS03] Ask descriptive questions with known answers against a full index.

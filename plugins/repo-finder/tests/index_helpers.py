@@ -1,6 +1,7 @@
 """Shared helpers for the repo index tests: loading the extensionless scripts,
 building a fake index remote, and writing entries. Example names only."""
 
+import base64
 import importlib.machinery
 import importlib.util
 import json
@@ -146,3 +147,21 @@ def api_repo(full_name: str, repo_id: int, **over) -> dict:
 def run_script(script: Path, config: Path, *args) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, str(script), "--config", str(config), *args],
                           capture_output=True, text=True)
+
+
+UPDATER = SKILLS / "repo-index-update" / "scripts" / "repo-index-update"
+
+
+def add_github_repo(gh: FakeGitHub, full_name: str, repo_id: int,
+                    readme: str | None = "# Readme\n", sha: str = "sha-1",
+                    languages=None, **over):
+    """Answer every call the scripts make about one repo."""
+    raw = api_repo(full_name, repo_id, **over)
+    gh.add(f"repos/{full_name}", raw)
+    gh.add(f"repositories/{repo_id}", raw)
+    gh.add(f"repos/{full_name}/languages", languages or {"Python": 10})
+    if readme is None:
+        gh.add(f"repos/{full_name}/readme", code=1, err="gh: Not Found (HTTP 404)")
+    else:
+        gh.add(f"repos/{full_name}/readme", {
+            "sha": sha, "content": base64.encodebytes(readme.encode()).decode()})
