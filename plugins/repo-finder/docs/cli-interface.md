@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Binary** | `repo-finder` (lowercase, kebab-case — R1.4) |
-| **Profile** | Small-CLI, verb-first (Appendix A — criteria hold: 5 fixed commands, single implicit resource "repo", unlikely to grow; migration trigger: a second resource type ⇒ noun-verb in the next major) |
+| **Profile** | Small-CLI, verb-first (Appendix A — criteria hold: 6 fixed commands, single implicit resource "repo", unlikely to grow; migration trigger: a second resource type ⇒ noun-verb in the next major) |
 | **Tier** | minimal |
 | **Standard** | CLI Design Standard v1.4.14 |
 | **Shape** | Single-file uv-shebang Python script (argparse) |
@@ -21,6 +21,7 @@ LLM agent; output is token-optimized compact text by default, JSON on request.
 | `list` | Enumerate all repos across configured roots, one line each | `0` — empty set is success (R6.2) |
 | `orgs` | Show configured GitHub orgs (owned/member) from config; no network | `0` |
 | `org <name>` | List repos in one remote org (REST-first), bounded page | `3` if org unknown/empty answer from API distinguishes: unknown org `3`, empty list `0` |
+| `index` | List the optional repo index, one line per entry; `--unindexed` lists GitHub repos that have no entry yet | `0`; no `[index]` section `3`; index unusable `1` |
 | `init` | Write a starter config to the user config path and print it; refuses to overwrite without `--force` | `0`; existing config without `--force` → `5` conflict |
 
 Depth 1 ≤ 3 (decision 11). Verbs are domain verbs (`find`, `init`) plus core
@@ -44,6 +45,9 @@ Per command:
 |---|---|---|---|---|
 | `find` | `--no-remote` | flag | remote on | skip the remote org tier (negation form, R3.6; config key `remote.enabled`, R3.8) |
 | `find` | `--root` | path, repeatable | — | extra scan root(s) for this run (R3.7) |
+| `find`, `index` | `--refresh` / `--no-refresh` | flags, mutually exclusive | refresh if the last one is over 10 minutes old | update the index clone now, or read it as it is (R5.9) |
+| `index` | `--owner` | name | all owners | only this owner's repos |
+| `index` | `--unindexed` | flag | — | repos of `auto_add_owners` (or of `--owner`) without an entry; read-only |
 | `org` | `--limit` | int | `100` | bounded remote page (R10.3); hint on stderr when more exist |
 | `init` | `--force` | flag | — | overwrite existing config (R3.4 reserved `-f` not given a short here to keep the destructive-ish path deliberate) |
 
@@ -56,9 +60,9 @@ credential flags at all; GitHub auth is delegated to `gh` (R5.5).
 | Code | Meaning here |
 |---|---|
 | `0` | Success (including empty `list`) |
-| `1` | Runtime error — including a **degraded `find`** (R6.3 partial failure): local scan missed AND the GitHub lookup failed for one or more orgs, so the result is local-only and may be incomplete (JSON error code `remote_lookup_failed`, failed orgs named) |
+| `1` | Runtime error — including a **degraded `find`** (R6.3 partial failure): local scan missed AND the GitHub lookup failed for one or more orgs, so the result is local-only and may be incomplete (JSON error code `remote_lookup_failed`, failed orgs named). Also a total `find` miss, or `index`, while the configured index is unusable or could not be refreshed (`index_unavailable`) |
 | `2` | Usage error (unknown command/flag) — argparse native |
-| `3` | **Definitively** not found: every source that should have been searched actually was (`find`); unknown org (`org`) |
+| `3` | **Definitively** not found: every source that should have been searched actually was (`find`); unknown org (`org`); `index` without an `[index]` section |
 | `4` | Auth required (remote tier needed but `gh` unauthenticated) |
 | `5` | Conflict (`init` onto an existing config without `--force`) |
 | `130` | SIGINT |
@@ -94,7 +98,15 @@ member = ["another-org"]
 [remote]
 enabled = true
 transport = "rest"      # "rest" (default; gh api repos/...) | "graphql" (gh repo list/view)
+
+[index]                 # optional; without it, no command mentions an index
+path = "~/c/repo-index"
+repo = "https://github.com/example-org/repo-index.git"
+auto_add_owners = ["example-org"]   # default []
 ```
+
+`[index]` needs both `path` and `repo`; a missing or wrong value is a
+`config_error`. The index is a git clone in the format of `index-format.md`.
 
 ## Output contract
 
@@ -115,10 +127,32 @@ py-launch-blueprint  ~/wt/py-launch-blueprint-fix
 last_commit, tooling[], source: "local"|"remote"}`. Errors under `--json` are a
 single object `{"error": {"code": "...", "message": "..."}}` on stderr (R7.8);
 codes are `not_found`, `auth_required`, `remote_lookup_failed`,
-`config_error`, and `conflict`. A rate limit is reported as a stderr
+`config_error`, `index_unavailable`, and `conflict`. A rate limit is reported as a stderr
 diagnostic and, if it ultimately defeats the lookup, surfaces as
 `remote_lookup_failed` — there is no distinct `rate_limited` code (R10.7
 deviation, waived in `CONFORMANCE.md`).
+
+With an index configured, `find` matches also carry `indexed` (`true`, `false`,
+or `null` when the index is unusable), `auto_add` (not indexed, and its owner is
+in `auto_add_owners`), `labels[]`, `summary`, and `topics[]`. Index hits have
+`source: "index"`, `full_name`, `url`, `clone_url`, and `path`, which is the best
+local copy or `null`. `index --json` prints whole entries; `index --unindexed
+--json` prints `{full_name, description, url}`. In text output a local match gains
+one `index` line, and `index` prints
+`full_name [labels] | summary | topics | languages | url`.
+
+## Repo index (optional)
+
+- **Refresh:** `git fetch`, limited to 5 seconds and unable to prompt, then a
+  fast-forward. It never stashes, resets, rebases, or switches branches. If it
+  fails, the local copy is used and its age goes to stderr.
+- **No refresh for a local name match:** that path never uses the network.
+- **Matching:** every query word must appear in the name, description, summary, or
+  topics, ignoring case and treating `-`, `_`, and spaces alike.
+- **Ordering:** exact names first. Archived, placeholder, and test repos last.
+- **Never writes and never clones.** An index that is not downloaded is reported.
+- **`--unindexed` for a personal account** may miss private repos, because
+  GitHub's `users/<name>/repos` endpoint returns only public ones.
 
 ## Networked tier (§10, applicable subset)
 
@@ -156,9 +190,13 @@ deviation, waived in `CONFORMANCE.md`).
 2. No second widening pass — the configured depth (3 by default) already
    reaches group subdirectories and nested copies in the first scan, and the
    search never leaves the configured roots.
-3. Remote (unless `--no-remote`): one name-filtered Search API call across
+3. Repo index, when configured. An exact name match ends the search. Otherwise
+   the remote search still runs, so a partial hit cannot hide another repo, and
+   results are labelled by source. If GitHub cannot be searched, the index hits
+   are printed with a warning and exit `0`.
+4. Remote (unless `--no-remote`): one name-filtered Search API call across
    all configured owners; per-org enumeration only if search is unavailable.
-4. Miss: exit `3` with a message naming what was searched; stderr prints the
+5. Miss: exit `3` with a message naming what was searched; stderr prints the
    exact `git clone` command when the name resolved remotely-only, else 2–3
    bounded suggestions (other roots to add to config, `repo-finder init`
    hint). A partially-failed remote search exits `1` instead — "couldn't

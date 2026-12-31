@@ -89,3 +89,60 @@ def push_entry(index: dict, item: dict):
     git("add", ".", cwd=index["other"])
     git("commit", "-q", "-m", "add", cwd=index["other"])
     git("push", "-q", "origin", "main", cwd=index["other"])
+
+
+GH_STUB = """#!{python}
+import json, os, sys
+here = os.path.dirname(os.path.abspath(__file__))
+call = " ".join(sys.argv[1:])
+with open(os.path.join(here, "gh.log"), "a") as f:
+    f.write(call + "\\n")
+for part, code, out, err in json.load(open(os.path.join(here, "routes.json"))):
+    if part in call:
+        sys.stdout.write(out if isinstance(out, str) else json.dumps(out))
+        sys.stderr.write(err)
+        sys.exit(code)
+sys.stderr.write("gh: Not Found (HTTP 404)")
+sys.exit(1)
+"""
+
+
+class FakeGitHub:
+    """A `gh` on PATH that answers the first route whose text is in the call,
+    and records every call. Unrouted calls get HTTP 404."""
+
+    def __init__(self, tmp: Path, monkeypatch):
+        self.dir = tmp / "gh-bin"
+        self.dir.mkdir()
+        gh = self.dir / "gh"
+        gh.write_text(GH_STUB.replace("{python}", sys.executable))
+        gh.chmod(0o755)
+        monkeypatch.setenv("PATH", str(self.dir), prepend=":")
+        self.routes = []
+        self.add("auth status")
+        self.add("rate_limit", out="9999")
+
+    def add(self, part: str, out="", code: int = 0, err: str = ""):
+        """Later routes win, so a test can override a default."""
+        self.routes.insert(0, [part, code, out, err])
+        (self.dir / "routes.json").write_text(json.dumps(self.routes))
+
+    def fail_all(self, err="gh: Server Error (HTTP 500)"):
+        self.add("", code=1, err=err)
+
+    def calls(self) -> list[str]:
+        log = self.dir / "gh.log"
+        return log.read_text().splitlines() if log.exists() else []
+
+
+def api_repo(full_name: str, repo_id: int, **over) -> dict:
+    """The fields of GitHub's REST repository object that the scripts read."""
+    return {"id": repo_id, "name": full_name.split("/")[1], "full_name": full_name,
+            "html_url": f"https://github.com/{full_name}", "visibility": "public",
+            "private": False, "archived": False, "fork": False,
+            "default_branch": "main", "description": None, "topics": [], **over}
+
+
+def run_script(script: Path, config: Path, *args) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, str(script), "--config", str(config), *args],
+                          capture_output=True, text=True)

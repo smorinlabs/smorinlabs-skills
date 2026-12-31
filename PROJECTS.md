@@ -3054,9 +3054,9 @@ optional index repo named in an `[index]` config section, and a separate skill,
 
 ### Tests & Tasks
 
-- [ ] [P89-TS01] Tests first for reading, refreshing and searching the index, with local git remotes and a stubbed `gh`.
+- [x] [P89-TS01] Tests first for reading, refreshing and searching the index, with local git remotes and a stubbed `gh`.
 - [x] [P89-T01] Read and refresh the index; document the entry format.
-- [ ] [P89-T02] `repo-finder index`, `--unindexed`, and index hits in `find`.
+- [x] [P89-T02] `repo-finder index`, `--unindexed`, and index hits in `find`.
 - [ ] [P89-T03] Teach the skill the search order and the download question; plugin 0.3.0.
 - [ ] [P89-TS02] Tests first for the writer: retries, rule rejections, simultaneous adds, and locked entries.
 - [ ] [P89-T04] `repo-index-update` script.

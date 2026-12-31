@@ -24,6 +24,7 @@ import sys
 import time
 import tomllib
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 PROG = "repo-finder"
@@ -257,6 +258,51 @@ def refresh_index(settings: dict, mode: str) -> str | None:
     refresh_marker(path).touch()
     return None
 
+def index_problem(settings: dict, state: str) -> str:
+    path, repo = settings["path"], settings["repo"]
+    return {"absent": f"the repo index is not downloaded (repo {repo}, path {path})",
+            "mismatch": f"{path} is not a clone of the repo index {repo}",
+            "unsupported": f"the repo index at {path} has a schema_version this "
+                           f"version does not support (it needs {SCHEMA_VERSION})",
+            }[state]
+
+
+# --- GitHub listing for the index ---
+
+def list_owner_repos(owner: str) -> list[dict] | None:
+    """Every repo of one owner as raw REST objects; None on any failure. Only a
+    404 falls back to users/, which lists just the public repos of an org."""
+    for endpoint in (f"orgs/{owner}/repos", f"users/{owner}/repos"):
+        repos, page = [], 1
+        while True:
+            r = run_cmd(["gh", "api", f"{endpoint}?per_page=100&page={page}"], 60)
+            if r.returncode != 0:
+                break
+            try:
+                batch = json.loads(r.stdout)
+            except ValueError:
+                return None
+            repos.extend(batch)
+            if len(batch) < 100:
+                return repos
+            page += 1
+        if page > 1 or "HTTP 404" not in r.stderr:
+            return None
+    return None
+
+
+def unindexed_repos(settings: dict, entries: list[dict]) -> list[dict] | None:
+    """Repos of `auto_add_owners` without an entry; None if any listing failed."""
+    known = {e["github"]["id"] for e in entries}
+    missing = []
+    for owner in settings["auto_add_owners"]:
+        repos = list_owner_repos(owner)
+        if repos is None:
+            return None
+        missing += [r for r in repos if r["id"] not in known]
+    return sorted(missing, key=lambda r: r["full_name"].lower())
+
+
 # --- shared index block: end ---
 
 
@@ -383,9 +429,16 @@ def emit_matches(matches: list[dict], as_json: bool):
         print(json.dumps(clean, indent=None))
         return
     for m in matches:
+        if m["source"] == "index":
+            print(f"{m['name']}  {m['full_name']}  (index)")
+            print(f"  path    {m['path']}" if m["path"]
+                  else f"  clone   git clone {m['clone_url']}")
+            emit_index_line(m)
+            continue
         if m["source"] == "remote":
             print(f"{m['name']}  {m['full_name']}  (remote only)")
             print(f"  clone   git clone {m['clone_url']}")
+            emit_index_line(m)
             continue
         print(f"{m['name']}  {m['path']}")
         kind = m["kind"]
@@ -396,6 +449,20 @@ def emit_matches(matches: list[dict], as_json: bool):
         print(f"  origin  {m['origin'] or 'none'}  default {m['default_branch'] or '?'}")
         if m["tooling"]:
             print(f"  tooling {', '.join(m['tooling'])}")
+        emit_index_line(m)
+
+
+def emit_index_line(m: dict):
+    """Print nothing without a usable index, so that output stays as it was."""
+    if m.get("indexed"):
+        labels = "".join(f"[{x}] " for x in m["labels"])
+        print(f"  index   {labels}{one_line(m['summary'])}  ({', '.join(m['topics'])})")
+    elif m.get("indexed") is False:
+        print(f"  index   not indexed{' (auto-add)' if m['auto_add'] else ''}")
+
+
+def one_line(text: str | None) -> str:
+    return " ".join((text or "").split())
 
 
 # --- remote tier (gh, REST-first) -------------------------------------------
@@ -522,6 +589,112 @@ def gh_list_repos(org: str, limit: int, transport: str
     return out
 
 
+# --- optional repo index ----------------------------------------------------
+
+def _words(text: str) -> str:
+    return re.sub(r"[\W_]+", " ", text.lower()).strip()
+
+
+def entry_topics(entry: dict) -> list[str]:
+    topics = entry["curated"].get("topics", []) + entry["github"].get("topics", [])
+    return list(dict.fromkeys(topics))
+
+
+def entry_labels(entry: dict) -> list[str]:
+    kind = entry["curated"].get("kind")
+    return (["archived"] if entry["github"].get("archived") else []) + (
+        [kind] if kind in ("placeholder", "test") else [])
+
+
+def entry_matches(entry: dict, query: str) -> bool:
+    """Every query word appears in the entry. The owner counts only when the
+    query names one; otherwise `example` would match all of example-org."""
+    full_name = entry["github"]["full_name"]
+    name = full_name if "/" in query else full_name.split("/")[-1]
+    text = _words(" ".join([name, entry["github"].get("description") or "",
+                            entry["curated"]["summary"], *entry_topics(entry)]))
+    words = _words(query).split()
+    return bool(words) and all(w in text for w in words)
+
+
+def is_exact_name(entry: dict, query: str) -> bool:
+    full_name = entry["github"]["full_name"].lower()
+    return query.lower() in (full_name, full_name.split("/")[-1])
+
+
+def entry_order(entry: dict):
+    return (bool(entry_labels(entry)), entry["github"]["full_name"].lower())
+
+
+def open_index(settings: dict, mode: str) -> tuple[list[dict] | None, str | None]:
+    """(entries, problem). Entries are None when the index is unusable. A problem
+    beside entries means that they may be out of date."""
+    state, stale = index_state(settings), None
+    if state in ("ok", "unsupported"):
+        stale = refresh_index(settings, mode)
+        state = index_state(settings)
+    if state != "ok":
+        return None, index_problem(settings, state)
+    if stale:
+        seconds = refresh_age(settings["path"])
+        when = ("never refreshed" if seconds is None
+                else f"last refreshed {age(int(time.time() - seconds))}")
+        stale = f"the repo index may be out of date ({when}): {stale}"
+    return load_entries(settings["path"]), stale
+
+
+def index_fields(entry: dict | None, slug: str | None, settings: dict) -> dict:
+    """What an index adds to one match."""
+    if entry:
+        return {"indexed": True, "auto_add": False, "labels": entry_labels(entry),
+                "summary": entry["curated"]["summary"], "topics": entry_topics(entry)}
+    owners = {o.lower() for o in settings["auto_add_owners"]}
+    return {"indexed": False, "labels": [], "summary": None, "topics": [],
+            "auto_add": bool(slug) and slug.split("/")[0] in owners}
+
+
+def by_slug(entries: list[dict]) -> dict[str, dict]:
+    return {e["github"]["full_name"].lower(): e for e in entries}
+
+
+def annotate_local(matches: list[dict], settings: dict):
+    """Add index facts to local matches from the clone as it is: a repo found by
+    name must not wait for the network."""
+    entries, problem = open_index(settings, "skip")
+    if entries is None:
+        warn(problem)
+        for m in matches:
+            m.update(indexed=None, auto_add=False, labels=[], summary=None, topics=[])
+        return
+    known = by_slug(entries)
+    for m in matches:
+        slug = github_slug(m["origin"])
+        m.update(index_fields(known.get(slug), slug, settings))
+        if m["kind"] == "nested":
+            m["auto_add"] = False
+
+
+def index_hits(entries: list[dict], repos: list[dict], settings: dict) -> list[dict]:
+    if not entries:
+        return []
+    with ThreadPoolExecutor(8) as pool:
+        origins = pool.map(
+            lambda m: _git(m["path"], "config", "--get", "remote.origin.url"), repos)
+        paths: dict[str | None, str] = {}
+        for origin, m in sorted(zip(origins, repos), key=lambda x: rank_key(x[1])):
+            paths.setdefault(github_slug(origin), m["path"])
+    hits = []
+    for e in entries:
+        full_name, url = e["github"]["full_name"], e["github"]["url"]
+        hits.append({"name": full_name.split("/")[-1], "full_name": full_name,
+                     "path": paths.get(full_name.lower()), "url": url,
+                     "clone_url": url + ".git",
+                     "default_branch": e["github"].get("default_branch"),
+                     "kind": "index", "source": "index",
+                     **index_fields(e, None, settings)})
+    return hits
+
+
 # --- commands ---------------------------------------------------------------
 
 def _matches(m: dict, q: str) -> bool:
@@ -535,6 +708,31 @@ def _matches(m: dict, q: str) -> bool:
     return bool(main) and q in Path(main).name.lower()
 
 
+def remote_lookup(ns, cfg) -> tuple[str, list[dict], list[str], list[str]]:
+    """(state, matches, failed owners, owners). State: skipped, signed-out,
+    searched, or degraded when some owner could not be checked."""
+    orgs = cfg["orgs"].get("owned", []) + cfg["orgs"].get("member", [])
+    if (not orgs or not cfg["remote"]["enabled"] or ns.no_remote
+            or os.environ.get("REPO_FINDER_NO_REMOTE")):
+        return "skipped", [], [], []
+    if not gh_authed():
+        return "signed-out", [], [], orgs
+    failed_orgs: list[str] = []
+    items = gh_search_repos(ns.query, orgs)
+    if items is None:  # search unavailable -> per-org enumeration, tracked per org
+        items = []
+        for org in orgs:
+            lst, _ = gh_list_repos(org, 1000, cfg["remote"]["transport"])
+            if lst is None:
+                failed_orgs.append(org)
+            else:
+                items.extend(lst)
+    q = ns.query.lower()
+    remote = [{**i, "kind": "remote", "source": "remote"}
+              for i in items if i["name"] and q in i["name"].lower()]
+    return "degraded" if failed_orgs else "searched", remote, failed_orgs, orgs
+
+
 def cmd_find(ns, cfg) -> int:
     as_json = ns.output == "json"
     roots = list(cfg["roots"])
@@ -543,42 +741,58 @@ def cmd_find(ns, cfg) -> int:
     repos = scan(roots)
     q = ns.query.lower()
     matches = sorted((m for m in repos if _matches(m, q)), key=rank_key)
+    settings = index_settings(cfg)
     if matches:
-        emit_matches([enrich(m) for m in matches], as_json)
+        matches = [enrich(m) for m in matches]
+        if settings:
+            annotate_local(matches, settings)
+        emit_matches(matches, as_json)
         return 0
 
-    remote_state, failed_orgs, orgs = "skipped", [], []
-    remote_on = (cfg["remote"]["enabled"] and not ns.no_remote
-                 and not os.environ.get("REPO_FINDER_NO_REMOTE"))
-    if remote_on:
-        orgs = (cfg["orgs"].get("owned", []) + cfg["orgs"].get("member", []))
-        if orgs:
-            if not gh_authed():
-                die(4, "auth_required",
-                    "remote lookup needs gh authentication (gh auth login)", as_json)
-            items = gh_search_repos(ns.query, orgs)
-            if items is not None:
-                remote_state = "searched"
-            else:  # search unavailable -> per-org enumeration, tracked per org
-                items = []
-                for org in orgs:
-                    lst, _ = gh_list_repos(org, 1000, cfg["remote"]["transport"])
-                    if lst is None:
-                        failed_orgs.append(org)
-                    else:
-                        items.extend(lst)
-                remote_state = "degraded" if failed_orgs else "searched"
-            remote = [{**i, "kind": "remote", "source": "remote"}
-                      for i in items if i["name"] and q in i["name"].lower()]
-            if remote:
-                emit_matches(remote, as_json)
-                return 0
+    hits, problem, entries = [], None, None
+    if settings:
+        entries, problem = open_index(settings, ns.refresh)
+        found = sorted((e for e in entries or [] if entry_matches(e, ns.query)
+                        or is_exact_name(e, ns.query)),
+                       key=lambda e: (not is_exact_name(e, ns.query), *entry_order(e)))
+        hits = index_hits(found, repos, settings)
+        if found and is_exact_name(found[0], ns.query):
+            emit_matches(hits, as_json)
+            if problem:
+                warn(problem)
+            return 0
+
+    remote_state, remote, failed_orgs, orgs = remote_lookup(ns, cfg)
+    if remote_state == "signed-out" and not hits:
+        die(4, "auth_required",
+            "remote lookup needs gh authentication (gh auth login)", as_json)
+    if settings:
+        shown = {h["full_name"].lower() for h in hits}
+        remote = [m for m in remote if m["full_name"].lower() not in shown]
+        if entries is not None:
+            known = by_slug(entries)
+            for m in remote:
+                slug = m["full_name"].lower()
+                m.update(index_fields(known.get(slug), slug, settings))
+    if hits or remote:
+        emit_matches(hits + remote, as_json)
+        if problem:
+            warn(problem)
+        if hits and remote_state == "signed-out":
+            warn("GitHub was not checked, because gh is not signed in")
+        elif hits and remote_state == "degraded":
+            warn(f"GitHub was not fully checked; lookup failed for {', '.join(failed_orgs)}")
+        return 0
 
     if remote_state == "degraded":
         die(1, "remote_lookup_failed",
             f"no local match for '{ns.query}'; GitHub lookup FAILED for "
             f"{', '.join(failed_orgs)} — this result is LOCAL-ONLY and may be "
-            "incomplete", as_json)
+            "incomplete" + (f"; also, {problem}" if problem else ""), as_json)
+    if problem:
+        die(1, "index_unavailable",
+            f"no match for '{ns.query}', but the search was incomplete: {problem}",
+            as_json)
     near = difflib.get_close_matches(ns.query, [m["name"] for m in repos], n=3)
     if remote_state == "searched":
         hints = [f"no repo matching '{ns.query}' locally or in GitHub orgs "
@@ -588,9 +802,57 @@ def cmd_find(ns, cfg) -> int:
                  "(remote lookup skipped)"]
     if near:
         hints.append(f"close names: {', '.join(near)}")
+    if settings:
+        hints.append("no index entry contains those words; run `repo-finder index` "
+                     "and judge by meaning")
     hints.append("if it lives elsewhere, add that root to repo-finder_config.toml "
                  "(repo-finder init) or pass --root <path>")
     die(3, "not_found", "; ".join(hints), as_json)
+
+
+def cmd_index(ns, cfg) -> int:
+    as_json = ns.output == "json"
+    settings = index_settings(cfg)
+    if settings is None:
+        die(3, "not_found", "no repo index is configured; add an [index] section "
+            "with `path` and `repo` to repo-finder_config.toml", as_json)
+    entries, problem = open_index(settings, ns.refresh)
+    if entries is None:
+        die(1, "index_unavailable", problem, as_json)
+    if ns.unindexed:
+        if ns.owner:
+            settings = {**settings, "auto_add_owners": [ns.owner]}
+        if not gh_authed():
+            die(4, "auth_required",
+                "--unindexed needs gh authentication (gh auth login)", as_json)
+        missing = unindexed_repos(settings, entries)
+        if missing is None:
+            die(1, "remote_lookup_failed", "could not list every repo of "
+                f"{', '.join(settings['auto_add_owners'])} on GitHub", as_json)
+        rows = [{"full_name": r["full_name"], "description": r.get("description"),
+                 "url": r["html_url"]} for r in missing]
+        lines = [f"{r['full_name']} | {one_line(r['description'])} | {r['url']}"
+                 for r in rows]
+    else:
+        rows = sorted((e for e in entries if not ns.owner or
+                       e["github"]["full_name"].lower().startswith(ns.owner.lower() + "/")),
+                      key=entry_order)
+        lines = [index_line(e) for e in rows]
+    if as_json:
+        print(json.dumps(rows))
+    else:
+        for line in lines:
+            print(line)
+    if problem:
+        warn(problem)
+    return 0
+
+
+def index_line(e: dict) -> str:
+    labels = "".join(f" [{x}]" for x in entry_labels(e))
+    languages = ", ".join(f"{k} {v}%" for k, v in e["github"].get("languages", {}).items())
+    return " | ".join([e["github"]["full_name"] + labels, one_line(e["curated"]["summary"]),
+                       ", ".join(entry_topics(e)), languages, e["github"]["url"]])
 
 
 def cmd_list(ns, cfg) -> int:
@@ -680,6 +942,13 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument("--json", action="store_const", const="json",
                         dest="output", default=argparse.SUPPRESS)
 
+    freshness = argparse.ArgumentParser(add_help=False)
+    group = freshness.add_mutually_exclusive_group()
+    group.add_argument("--refresh", action="store_const", const="force", default="auto",
+                       help="update the repo index now")
+    group.add_argument("--no-refresh", action="store_const", const="skip",
+                       dest="refresh", help="read the repo index as it is")
+
     p = argparse.ArgumentParser(
         prog="repo-finder", parents=[common],
         description="Find local git repos and their identity facts; "
@@ -688,12 +957,19 @@ def build_parser() -> argparse.ArgumentParser:
                    version=f"repo-finder {VERSION}")
     sub = p.add_subparsers(dest="command", metavar="command")
 
-    f = sub.add_parser("find", parents=[common],
+    f = sub.add_parser("find", parents=[common, freshness],
                        help="resolve a repo name to matches with facts")
     f.add_argument("query")
     f.add_argument("--no-remote", action="store_true")
     f.add_argument("--root", action="append")
     f.set_defaults(fn=cmd_find)
+
+    x = sub.add_parser("index", parents=[common, freshness],
+                       help="list the optional repo index")
+    x.add_argument("--owner", help="only this owner's repos")
+    x.add_argument("--unindexed", action="store_true",
+                   help="list GitHub repos that have no entry yet")
+    x.set_defaults(fn=cmd_index)
 
     l = sub.add_parser("list", parents=[common],
                        help="enumerate all repos in configured roots")
