@@ -105,6 +105,31 @@ def test_real_export_and_damaged_variants(project):
     assert "Cue 1 at" in check(project, "--video", "late.mp4", success=False)
 
 
+@pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")),
+                    reason="Frame selection requires ffmpeg and ffprobe")
+@pytest.mark.parametrize("times", [(4.49, 4.50), (4.51, 4.59)])
+def test_stills_show_frame_on_screen_at_cue(project, times):
+    # At 10 fps only the final frame is white. Both cues may land on it.
+    subprocess.run([
+        "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+        "color=black:s=160x90:r=10:d=4.6,drawbox=color=white:t=fill:enable='eq(n,45)'",
+        "-c:v", "mpeg4", "reveal.mp4",
+    ], cwd=project, check=True)
+    path = project / "cues.json"
+    plan = json.loads(path.read_text())
+    for cue, t in zip(plan["cues"], times):
+        cue.update(start=t, frame=t, end=t + 0.005)
+    path.write_text(json.dumps(plan))
+    check(project, "--video", "reveal.mp4", "--silent-preview", "--frames", "stills")
+    for i, t in enumerate(times, 1):
+        pixels = subprocess.check_output([
+            "ffmpeg", "-nostdin", "-v", "error", "-i", f"stills/{i:03}.png",
+            "-pix_fmt", "gray", "-f", "rawvideo", "-",
+        ], cwd=project)
+        assert len(pixels) == 160 * 90
+        assert (pixels[0] > 128) == (t >= 4.5)
+
+
 @pytest.mark.skipif(not all(shutil.which(tool) for tool in ("espeak-ng", "ffmpeg", "ffprobe")),
                     reason="Local narration test requires eSpeak NG, ffmpeg and ffprobe")
 def test_narrated_export(project):

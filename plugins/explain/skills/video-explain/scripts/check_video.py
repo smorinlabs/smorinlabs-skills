@@ -1,6 +1,8 @@
 """Check cue coverage, make captions and inspect a local export. Python 3.10+."""
 
 import argparse
+from bisect import bisect_right
+from fractions import Fraction
 import json
 import math
 from pathlib import Path
@@ -8,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 
 def require(condition, message):
@@ -111,6 +114,40 @@ def check_signal(logs, cues, offset, length):
         require(active >= minimum, f"Cue {i} at {timestamp(cue['start'])} has too little audible signal")
 
 
+def extract_stills(movie, video, cues, frames, base, local):
+    # A seek can advance to the next picture. Use presentation timestamps
+    # to find the frame still on screen, even at a variable frame rate.
+    stream = str(video["index"])
+    data = json.loads(run("ffprobe", "-v", "error", *local, "-select_streams", stream,
+                          "-show_entries", "frame=best_effort_timestamp", "-of", "json",
+                          movie).stdout)
+    pts = [int(f["best_effort_timestamp"]) for f in data["frames"]]
+    require(pts and all(a <= b for a, b in zip(pts, pts[1:])),
+            "Cannot verify video presentation order")
+    tick = Fraction(video["time_base"])
+    require(tick > 0, "Invalid video time base")
+    start = int(video.get("start_pts", pts[0]))
+    indices = []
+    for i, cue in enumerate(cues, 1):
+        at = start + Fraction(str(cue["frame"])) / tick
+        index = bisect_right(pts, at) - 1
+        require(index >= 0 and cue["frame"] < float(video["duration"]), f"No frame at cue {i}")
+        indices.append(index)
+
+    # Decode the selected frames once. Two cues can share a picture.
+    selected = {n: i for i, n in enumerate(sorted(set(indices)), 1)}
+    expr = "+".join(f"eq(n\\,{n})" for n in selected)
+    frames.mkdir(parents=True, exist_ok=False)
+    with tempfile.TemporaryDirectory(dir=frames) as stage:
+        pattern = str(Path(stage).resolve()).replace("%", "%%") + "/%d.png"
+        run(*base, "-v", "error", "-i", movie, "-map", f"0:{stream}",
+            "-vf", f"select={expr}", "-fps_mode", "passthrough", "-n", pattern)
+        for i, index in enumerate(indices, 1):
+            src = Path(stage) / f"{selected[index]}.png"
+            require(src.is_file() and src.stat().st_size, f"No frame at cue {i}")
+            shutil.copyfile(src, frames / f"{i:03}.png")
+
+
 def inspect_movie(path, cues, silent, tolerance, frames):
     require(path.is_file(), "Video must be a local file")
     movie = str(path.resolve())
@@ -153,12 +190,7 @@ def inspect_movie(path, cues, silent, tolerance, frames):
     else:
         print("SILENT PREVIEW. Speech and sync unverified.")
     if frames is not None:
-        frames.mkdir(parents=True, exist_ok=False)
-        for i, c in enumerate(cues, 1):
-            dest = frames / f"{i:03}.png"
-            run(*base, "-v", "error", "-ss", str(c["frame"]), "-i", movie,
-                "-map", f"0:{video['index']}", "-frames:v", "1", "-n", str(dest))
-            require(dest.is_file() and dest.stat().st_size, f"No frame at cue {i}")
+        extract_stills(movie, video, cues, frames, base, local)
         print(f"Inspect {len(cues)} stills in {frames}")
 
 
