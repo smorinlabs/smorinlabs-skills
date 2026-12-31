@@ -246,6 +246,13 @@ def test_refresh_stops_waiting_for_a_stuck_one(rf, index_tree, monkeypatch):
     assert rf.refresh_index(index_tree["settings"], "force") is None
 
 
+def test_refresh_reports_an_unusable_lock_file(rf, index_tree):
+    """The caller falls back to the saved entries, so this must not raise."""
+    (index_tree["clone"] / ".git" / "repo-finder-refresh.lock").mkdir()
+    assert "cannot lock" in rf.refresh_index(index_tree["settings"], "force")
+    assert not marker(index_tree).exists()
+
+
 def test_timeout_lets_the_command_clean_up(rf, tmp_path):
     """git removes its lock files on SIGTERM; after SIGKILL they would stay."""
     lock = tmp_path / "lock"

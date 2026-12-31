@@ -306,12 +306,15 @@ def refresh_index(settings: dict, mode: str) -> str | None:
         return f"git fetch failed: {git_reason(fetched.stderr)}"
     # git reads its index before locking it, so a merge that overlaps another one
     # can take the other's new files for local edits and refuse.
-    with open(refresh_marker(path).with_name("repo-finder-refresh.lock"), "w") as lock:
-        if not lock_within(lock, NETWORK_LIMIT):
-            return "another refresh of the index clone is still running"
-        # The user's git config may turn on autostash, which can leave conflicts.
-        merged = run_git_unlocked(path, "-c", "merge.autoStash=false", "merge",
-                                  "--ff-only", "--quiet", f"origin/{branch}")
+    try:
+        with open(refresh_marker(path).with_name("repo-finder-refresh.lock"), "w") as lock:
+            if not lock_within(lock, NETWORK_LIMIT):
+                return "another refresh of the index clone is still running"
+            # The user's git config may turn on autostash, which can leave conflicts.
+            merged = run_git_unlocked(path, "-c", "merge.autoStash=false", "merge",
+                                      "--ff-only", "--quiet", f"origin/{branch}")
+    except OSError as e:
+        return f"cannot lock the index clone: {e}"
     if merged.returncode != 0:
         return f"the index clone cannot fast-forward: {git_reason(merged.stderr)}"
     refresh_marker(path).touch()
