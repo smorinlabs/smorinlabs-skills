@@ -580,6 +580,18 @@ def test_renamed_default_branch(world):
     assert r.returncode == 0, r.stderr
     assert git("branch", "--format=%(refname:short)", cwd=w.bare) == "trunk"
     git("cat-file", "-e", f"trunk:repos/{ALPHA}.json", cwd=w.bare)
+    assert "local index was not updated" in r.stderr
+
+
+def test_changed_default_branch_is_reported(world):
+    """The old branch still exists, so merging it would succeed and hide the change."""
+    w = world()
+    add_github_repo(w.gh, ALPHA, 101)
+    git("branch", "trunk", "main", cwd=w.bare)
+    git("symbolic-ref", "HEAD", "refs/heads/trunk", cwd=w.bare)
+    r = w.run("add", ALPHA, *DRAFT)
+    assert r.returncode == 0, r.stderr
+    assert "local index was not updated" in r.stderr and "trunk" in r.stderr
 
 
 def test_every_push_url_is_checked(world):

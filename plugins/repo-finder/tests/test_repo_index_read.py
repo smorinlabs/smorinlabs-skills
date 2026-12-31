@@ -168,6 +168,12 @@ def test_branch_is_checked_within_the_interval(rf, index_tree):
     assert "other" in rf.refresh_index(s, "auto")
 
 
+def test_refresh_reports_a_renamed_default_branch(rf, index_tree):
+    git("branch", "-m", "main", "trunk", cwd=index_tree["bare"])
+    assert "main" in (rf.refresh_index(index_tree["settings"], "force") or "")
+    assert not marker(index_tree).exists()
+
+
 def test_refresh_never_stashes(rf, index_tree):
     clone = index_tree["clone"]
     git("config", "merge.autoStash", "true", cwd=clone)

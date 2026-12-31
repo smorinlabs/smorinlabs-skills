@@ -67,12 +67,13 @@ never to get past the error.
 ## Check the index
 
 Run `"$RU" check` only when the user asks. It changes nothing. Show the user what it
-found. If they only asked what is missing, stop there. If they asked for an update:
+found. If they only asked what is missing, stop there. If they asked for an update,
+work in this order, because a new repo may have taken the old name of a renamed one:
 
 | Group | Do |
 |---|---|
+| `renamed` | Run `"$RU" refresh`, which updates the facts of all entries. From here on, use the new names |
 | `unindexed` | Add them, as above, in one `--from` batch |
-| `renamed` | Run `"$RU" refresh`, which updates the facts of all entries |
 | `outdated` with status `draft` | Read the README again, then `edit` with `--summary` |
 | `outdated` with status `reviewed` | Report only |
 | `inaccessible` | Report only. The repo may be deleted, or this login may lack access |

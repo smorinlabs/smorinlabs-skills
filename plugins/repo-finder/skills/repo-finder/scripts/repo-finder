@@ -285,7 +285,8 @@ def refresh_index(settings: dict, mode: str) -> str | None:
     age = refresh_age(path)
     if mode == "auto" and age is not None and 0 <= age < REFRESH_INTERVAL:
         return None
-    fetched = run_git_unlocked(path, "fetch", "--quiet", "origin")
+    # Without --prune, a branch renamed on the remote would look up to date forever.
+    fetched = run_git_unlocked(path, "fetch", "--quiet", "--prune", "origin")
     if fetched.returncode != 0:
         return f"git fetch failed: {git_reason(fetched.stderr)}"
     # The user's git config may turn on autostash, which can leave conflicts.
