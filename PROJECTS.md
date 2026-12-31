@@ -3081,3 +3081,19 @@ optional index repo named in an `[index]` config section, and a separate skill,
 - [x] [P90-T05] `repo-index-update` skill; plugin 0.4.0.
 - [x] [P90-TS03] Ask descriptive questions with known answers against a full index.
       10 of 10 found by fresh agents; version 0.2.2 found 6 of 10 from names alone.
+
+---
+
+## [x] Project P91: Take over an earlier session, and choose how long spinoff watches (session 0.32.0 → 0.33.0)
+
+**Goal** — Continue a session's work from a new session without help from the
+old one, and let `session-spinoff` skip or extend its startup watch.
+
+### Tests & Tasks
+
+- [x] [P91-TS01] Test arguments, Rex detection and overrides, candidate choice, transcript reading, the takeover notice and closing in `tests/test_session_takeover.py`.
+- [x] [P91-T01] Add `session-takeover` with a helper that reuses the session-move, session-agent-list, session-spinoff and session-recap scripts.
+- [x] [P91-TS02] Test the monitoring flags, their conflicts and quiet re-watching in `tests/test_session_spinoff.py`.
+- [x] [P91-T02] Add `--no-monitor`, `--monitor-for` and `--monitor-until-done` to `session-spinoff`.
+- [x] [P91-T03] Put every flag of both skills in `argument-hint`, and test that none is missing.
+- [x] [P91-TS03] In a real Rex tab, message a disposable Claude Code agent, confirm it acknowledged, confirm closing is refused after new input, then close it.

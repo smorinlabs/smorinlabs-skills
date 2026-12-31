@@ -24,6 +24,7 @@ Verbs (all print JSON to stdout; refusals print to stderr and exit 2):
       Exit 0 when both hold, 3 when either does not (JSON says which).
   watch --session S --block B --expect-dir DIR --agent NAME [--timeout SEC]
         [--interval SEC] [--idle-threshold SEC] [--ignore-kind KIND]
+        [--since-hash HASH]
       Poll the launched Rex pane's process state and terminal screen for up to
       --timeout seconds. Returns immediately on trust/permission/auth blockers,
       wrong directory, exit to shell, or closed pane (exit 3), or when the
@@ -59,8 +60,9 @@ SCREEN_TAIL_LINES = 50       # lines returned to the caller for prompt inspectio
 PROMPT_WINDOW_LINES = 25     # bottom non-empty lines scanned for active blockers
 YN_TAIL_LINES = 6            # trailing non-empty lines scanned for [y/N] prompts
 BLOCKER_KINDS = ("trust", "permission", "auth_or_error")
-VALUE_FLAGS = ("--session", "--name", "--repo")
-BOOL_FLAGS = ("--new", "--dry-run", "--monitor-only", "--yolo", "--no-yolo", "--trust") + tuple(
+VALUE_FLAGS = ("--session", "--name", "--repo", "--monitor-for")
+BOOL_FLAGS = ("--new", "--dry-run", "--monitor-only", "--no-monitor", "--monitor-until-done",
+              "--yolo", "--no-yolo", "--trust") + tuple(
     f"--{a}" for a in AGENTS
 )
 
@@ -78,13 +80,23 @@ def _permission_mode(*, yolo: bool, trust: bool) -> str:
     return "trust" if trust else "standard"
 
 
+def parse_duration(text: str) -> int:
+    """Seconds in a duration such as 45s, 90m, or 2h. The unit is required."""
+    match = re.fullmatch(r"([1-9]\d*)([smh])", text)
+    if not match:
+        raise SpinoffArgError(f"--monitor-for needs a duration such as 30m or 1h, not {text!r}")
+    return int(match[1]) * {"s": 1, "m": 60, "h": 3600}[match[2]]
+
+
 def parse_args(argv: list[str]) -> dict:
     out = {"idea": "", "placement": "ask", "session": None, "name": None,
            "repo": None, "agent": None, "dry_run": False, "monitor_only": False,
+           "monitor": "kickoff", "monitor_seconds": None,
            "yolo": False, "trust": False}
     words: list[str] = []
     new = False
     no_yolo = False
+    lengths: list[str] = []
     agents: list[str] = []
     i = 0
     while i < len(argv):
@@ -95,7 +107,11 @@ def parse_args(argv: list[str]) -> dict:
         if tok in VALUE_FLAGS:
             if i + 1 >= len(argv) or argv[i + 1].startswith("--"):
                 raise SpinoffArgError(f"{tok} needs a value")
-            out[tok[2:]] = argv[i + 1]
+            if tok == "--monitor-for":
+                out["monitor_seconds"] = parse_duration(argv[i + 1])
+                lengths.append("duration")
+            else:
+                out[tok[2:]] = argv[i + 1]
             i += 2
             continue
         if tok == "--new":
@@ -104,6 +120,10 @@ def parse_args(argv: list[str]) -> dict:
             out["dry_run"] = True
         elif tok == "--monitor-only":
             out["monitor_only"] = True
+        elif tok == "--no-monitor":
+            lengths.append("none")
+        elif tok == "--monitor-until-done":
+            lengths.append("until_done")
         elif tok == "--yolo":
             out["yolo"] = True
             out["trust"] = True
@@ -130,6 +150,12 @@ def parse_args(argv: list[str]) -> dict:
         raise SpinoffArgError("--new and --session conflict: choose a new session or an existing one")
     if out["name"] and out["session"]:
         raise SpinoffArgError("--name names a new session and cannot be used with --session")
+    if len(set(lengths)) > 1:
+        raise SpinoffArgError("--no-monitor, --monitor-for, and --monitor-until-done conflict: "
+                              "choose one")
+    if "none" in lengths and out["monitor_only"]:
+        raise SpinoffArgError("--no-monitor and --monitor-only conflict: --monitor-only still watches")
+    out["monitor"] = lengths[0] if lengths else "kickoff"
     if no_yolo and out["yolo"]:
         raise SpinoffArgError("--yolo and --no-yolo conflict: choose one permission mode")
 
@@ -557,6 +583,7 @@ def watch_pane(
     interval: float = 3.0,
     idle_threshold: float = 20.0,
     ignore_kinds: set[str] | frozenset[str] = frozenset(),
+    since_hash: str | None = None,
     get_process=None,
     capture_screen=None,
     now=time.monotonic,
@@ -565,8 +592,9 @@ def watch_pane(
     """Poll a Rex pane's process and terminal screen during kickoff.
 
     Returns immediately when a blocker, wrong directory, agent exit, or closed
-    pane is observed, or once idle_threshold / timeout elapses. Never sends
-    input to the pane.
+    pane is observed, or once idle_threshold / timeout elapses. A screen whose
+    hash is since_hash was already reported, so its blocker or idleness is not
+    reported again until the screen changes. Never sends input to the pane.
     """
     if timeout < 0:
         raise SpinoffArgError("--timeout must be >= 0")
@@ -648,8 +676,9 @@ def watch_pane(
                 return _result("exited", False, launch=launch, last_exit=last_exit,
                                screen_tail=tail, screen_hash=screen_hash)
 
+        reported = screen_hash == since_hash
         cls = classify_screen(tail, ignore_kinds=ignore_kinds)
-        if cls["blocker_kind"] is not None:
+        if cls["blocker_kind"] is not None and not reported:
             return _result("blocker_detected", False, launch=launch,
                            blocker_kind=cls["blocker_kind"],
                            matched_lines=cls["matched_lines"],
@@ -657,7 +686,7 @@ def watch_pane(
 
         elapsed = tick_now - started_at
         idle_for = tick_now - last_change_at
-        if saw_agent and idle_threshold > 0 and idle_for >= idle_threshold:
+        if saw_agent and not reported and idle_threshold > 0 and idle_for >= idle_threshold:
             return _result("idle", True, launch=launch,
                            screen_tail=tail, screen_hash=screen_hash)
         if elapsed >= timeout:
@@ -665,7 +694,7 @@ def watch_pane(
                            screen_tail=tail, screen_hash=screen_hash)
 
         remaining = timeout - elapsed
-        if saw_agent and idle_threshold > 0:
+        if saw_agent and not reported and idle_threshold > 0:
             remaining = min(remaining, max(0.0, idle_threshold - idle_for))
         sleep(min(interval, max(0.0, remaining)))
 
@@ -808,6 +837,7 @@ def main(argv: list[str] | None = None) -> int:
     w.add_argument("--interval", type=float, default=3.0)
     w.add_argument("--idle-threshold", type=float, default=20.0)
     w.add_argument("--ignore-kind", action="append", choices=BLOCKER_KINDS, default=[])
+    w.add_argument("--since-hash", help="screen_hash already reported; stay quiet until it changes")
     c = sub.add_parser("commands")
     c.add_argument("--brief-file", help="read the brief from this file instead of the plan's 'brief'")
     ns = p.parse_args(argv)
@@ -828,7 +858,7 @@ def main(argv: list[str] | None = None) -> int:
                 ns.session, ns.block, ns.expect_dir, ns.agent,
                 timeout=ns.timeout, interval=ns.interval,
                 idle_threshold=ns.idle_threshold,
-                ignore_kinds=frozenset(ns.ignore_kind),
+                ignore_kinds=frozenset(ns.ignore_kind), since_hash=ns.since_hash,
             )
             json.dump(result, sys.stdout, indent=2)
             print()

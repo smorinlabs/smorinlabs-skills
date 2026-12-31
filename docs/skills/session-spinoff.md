@@ -38,7 +38,10 @@ and waits for your answers before preparing the launch.
 verifies the launch, reports the selected mode, and watches the new Rex pane
 for 5–10 minutes. By default it can approve early trust and tool prompts,
 even with **Standard**. Use `--no-yolo --monitor-only` to keep normal agent
-permissions and leave startup prompts to you. Claude Code has no per-run
+permissions and leave startup prompts to you. Use `--no-monitor` to skip the
+watch, or `--monitor-for 1h` or `--monitor-until-done` to extend it. The longer
+watches run in the background where the host supports it, and work with
+`--monitor-only`. Claude Code has no per-run
 workspace trust flag, so you may still see its trust dialog.
 
 The agent runs inside your login shell, so quitting it leaves the tab open
@@ -60,7 +63,7 @@ a multi-link chain of projects or stages (`session-chain`).
 
 **Arguments:** `[idea] [--new | --session <label|id>] [--name <session-name>]
 [--repo <name|path>] [--claude | --codex | --muse | --agy | --borg1] [--no-yolo | --yolo] [--trust]
-[--monitor-only] [--dry-run]`
+[--no-monitor | --monitor-for <30m|1h> | --monitor-until-done] [--monitor-only] [--dry-run]`
 
 | Argument | Skips |
 |---|---|
@@ -74,6 +77,9 @@ a multi-link chain of projects or stages (`session-chain`).
 | `--trust` | The permissions question. Selects Trust workspace, including when paired with `--no-yolo`. |
 | `--yolo` | The permissions question. Selects YOLO and implies `--trust`. |
 | `--monitor-only` | Auto-clearing kickoff trust and permission prompts; monitors and surfaces blockers instead |
+| `--no-monitor` | The startup watch. Still confirms that the agent started in the right folder. Cannot be combined with the other monitoring flags. |
+| `--monitor-for <duration>` | The 5–10 minute limit. Watches for the time given, such as `30m` or `1h`, counted from launch. |
+| `--monitor-until-done` | The time limit. Watches until the work is verified complete, the agent exits, or its tab closes. |
 | `--dry-run` | Worktree creation and launch. Prints the brief, permission mode and commands. |
 
 Per-agent mapping for `--yolo` and `--trust` (never mutates global agent config files):

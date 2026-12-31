@@ -1058,3 +1058,70 @@ def test_cli_args_and_commands_roundtrip_yolo():
     assert "--dangerously-bypass-approvals-and-sandbox" in out["shell"]["launch"]
     assert "trust_level=" in out["shell"]["launch"]
     assert out["cli_trust_applied"] is True
+
+
+# ── P91: monitoring length ───────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("argv, mode, seconds", [
+    ([], "kickoff", None),
+    (["--monitor-only"], "kickoff", None),
+    (["--no-monitor"], "none", None),
+    (["--monitor-for", "1h"], "duration", 3600),
+    (["--monitor-for", "90m", "--monitor-only"], "duration", 5400),
+    (["--monitor-for", "45s"], "duration", 45),
+    (["--monitor-until-done"], "until_done", None),
+    (["--", "document", "--no-monitor"], "kickoff", None),
+])
+def test_monitor_modes(argv, mode, seconds):
+    got = sp.parse_args(argv)
+    assert (got["monitor"], got["monitor_seconds"]) == (mode, seconds)
+
+
+@pytest.mark.parametrize("argv", [
+    ["--no-monitor", "--monitor-only"],
+    ["--no-monitor", "--monitor-for", "1h"],
+    ["--no-monitor", "--monitor-until-done"],
+    ["--monitor-for", "1h", "--monitor-until-done"],
+    ["--monitor-for"],
+    ["--monitor-for", "0m"],
+    ["--monitor-for", "60"],
+    ["--monitor-for", "soon"],
+])
+def test_monitor_conflicts_and_bad_durations(argv):
+    with pytest.raises(sp.SpinoffArgError):
+        sp.parse_args(argv)
+
+
+def test_every_flag_is_in_the_argument_hint():
+    text = (SCRIPT.parent.parent / "SKILL.md").read_text()
+    hint = next(line for line in text.splitlines() if line.startswith("argument-hint:"))
+    for flag in sp.VALUE_FLAGS + sp.BOOL_FLAGS:
+        assert flag in hint, flag
+
+
+def _watch(screens, since_hash, **kw):
+    clock = {"t": 0.0}
+    frames = iter(screens)
+    last = {"s": ""}
+
+    def capture():
+        last["s"] = next(frames, last["s"])
+        return last["s"]
+
+    def sleep(s):
+        clock["t"] += s
+    return sp.watch_pane(
+        "s", "b", "/w", "claude", timeout=60, interval=1, idle_threshold=5, since_hash=since_hash,
+        get_process=lambda: {"foreground": {"argv0": "claude", "cwd": "/w"}},
+        capture_screen=capture, now=lambda: clock["t"], sleep=sleep, **kw)
+
+
+def test_watch_does_not_report_an_already_reported_screen_again():
+    blocked = "Do you want to proceed?"
+    first = _watch([blocked], None)
+    assert first["status"] == "blocker_detected"
+    again = _watch([blocked], first["screen_hash"])
+    assert again["status"] == "active" and again["elapsed_seconds"] >= 60
+    moved = _watch([blocked, blocked, "Do you want to delete it?"], first["screen_hash"])
+    assert moved["status"] == "blocker_detected" and moved["elapsed_seconds"] < 60
