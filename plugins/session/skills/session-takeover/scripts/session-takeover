@@ -430,8 +430,8 @@ def input_box(screen: str) -> tuple[list[str], bool] | None:
 def holds_only(screen: str, text: str, before: str = "") -> bool:
     """Does the input box hold exactly this text? It may be wrapped.
 
-    Codex can leave out the lower border. Then every line under the text must
-    come from the footer that was on the screen before typing.
+    Codex can leave out the lower border. Then every line under the text must be
+    a footer line from before typing, or the end of one: typing hides its hints.
     """
     found = input_box(screen)
     if not found:
@@ -439,9 +439,11 @@ def holds_only(screen: str, text: str, before: str = "") -> bool:
     box, closed = found
     if closed:
         return _squash("".join(box)) == _squash(text)
+    footer = [_squash(ln) for ln in (input_box(before) or ([], False))[0][1:]]
     for n in range(1, len(box) + 1):
         if _squash("".join(box[:n])) == _squash(text):
-            return all(_squash(ln) in _squash(before) for ln in box[n:])
+            return all(ln in footer or (len(ln) >= 10 and any(f.endswith(ln) for f in footer))
+                       for ln in map(_squash, box[n:]) if ln)
     return False
 
 

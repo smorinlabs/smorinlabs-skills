@@ -327,8 +327,8 @@ nobody is watching, and go to step 10.
 Otherwise watch the pane from session A across a **5 to 10 minute**
 kickoff window (every agent, even with `--yolo` or `--trust`: Claude still prompts
 for workspace trust in a fresh worktree, and launches can fail)
-using bounded `watch` cycles. With `--monitor-for`, cap every `--timeout` at
-the time left:
+using bounded `watch` cycles. With `--monitor-for`, cap each `--timeout` at
+the time left, then stop:
 
 ```bash
 uv run --script "$PLAN" watch --session <session_id> \

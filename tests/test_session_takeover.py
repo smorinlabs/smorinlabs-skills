@@ -423,6 +423,8 @@ CODEX = "────\n› {}\n{}  GPT-6 · /w\n  {}? for shortcuts   1 warning"
     (CODEX.format(NOTE, "\n", ""), True),                     # no lower border: known footer
     (CODEX.format(NOTE, "", ""), True),                       # footer directly below
     (CODEX.format(NOTE, "\n  and the footer\n", ""), False),  # no lower border: unknown text
+    (CODEX.format(NOTE, "\n  a\n", ""), False),               # nor a short piece of the footer
+    (CODEX.format(NOTE, "\n  Codex\n", ""), False),           # nor text from elsewhere on screen
     (f"┌ Input (Enter: send) ──\n│{NOTE[:20]} │\n│{NOTE[20:]}   │\n└────", True),  # borg1
     (f"┌ Input (Enter: send) ──\n│{NOTE} │\n│wait │\n└────", False),
     ("no box here", False),
