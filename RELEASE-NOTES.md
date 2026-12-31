@@ -1,5 +1,16 @@
 # Release Notes
 
+## v0.42.0 — 2026-12-31
+
+### Added
+
+- `repo-finder` 0.4.0 can find a repo by what it does, not only by name. Point the optional `[index]` setting at a GitHub repo that holds your index, and the agent searches its summaries and topics. It asks before downloading the index, then keeps the copy current. Without that setting, repos are still found by name as before (#162).
+- `repo-finder` also adds `repo-index-update`, an optional skill that adds, corrects, checks and reviews index entries. Reviewed wording is locked, and updates are pushed without force (#165).
+
+### Fixed
+
+- `repo-finder` recognizes local checkouts whose origin uses `www.github.com`, and warns that a personal account's private repos are not listed (#165).
+
 ## v0.41.0 — 2026-12-30
 
 ### Added
