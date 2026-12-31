@@ -654,7 +654,8 @@ def watch_pane(
             return _result("gone", False)
 
         launch = check_launch(proc, expect_dir, agent)
-        raw = capture_screen() or ""
+        captured = capture_screen()
+        raw = captured or ""
         tail = tail_lines(raw, SCREEN_TAIL_LINES)
         screen_hash = hashlib.sha256(tail.encode("utf-8", "replace")).hexdigest()[:16]
         tick_now = now()
@@ -677,7 +678,7 @@ def watch_pane(
                                screen_tail=tail, screen_hash=screen_hash)
 
         reported = screen_hash == since_hash
-        if not reported:
+        if not reported and captured is not None:
             since_hash = None  # the same screen appearing again later is a new event
         cls = classify_screen(tail, ignore_kinds=ignore_kinds)
         if cls["blocker_kind"] is not None and not reported:

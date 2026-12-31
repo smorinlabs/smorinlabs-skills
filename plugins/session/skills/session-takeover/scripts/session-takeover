@@ -396,7 +396,7 @@ def screen_check(text: str) -> dict:
     menu = any(MENU.match(ln) for ln in lines[-sp.PROMPT_WINDOW_LINES:])
     kind = sp.classify_screen(text, ignore_kinds={"auth_or_error"})["blocker_kind"]
     found = input_box(text)
-    draft = inputs[-1][1:].strip() if inputs else " ".join("".join(found[0]).split()) if found else ""
+    draft = " ".join(" ".join(found[0]).split()) if found else inputs[-1][1:].strip() if inputs else ""
     return {"menu": menu, "prompt": kind is not None, "box": found is not None,
             "draft": "" if menu else draft,
             "screen_tail": "\n".join(lines[-12:])}

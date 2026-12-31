@@ -1132,3 +1132,9 @@ def test_watch_reports_a_blocker_that_returns_after_the_screen_changed():
     first = _watch([blocked], None)
     again = _watch([blocked, "working", blocked], first["screen_hash"])
     assert again["status"] == "blocker_detected"
+
+
+def test_a_failed_capture_is_not_a_screen_change():
+    blocked = "Do you want to proceed?"
+    first = _watch([blocked], None)
+    assert _watch([blocked, None, blocked], first["screen_hash"])["status"] == "active"

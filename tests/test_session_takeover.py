@@ -201,7 +201,7 @@ def test_notice_is_one_line_and_says_where():
 
 
 @pytest.mark.parametrize("screen, menu, prompt, draft", [
-    ("done\n❯ \n  auto mode on", False, False, ""),
+    ("done\n❯ \n────\n  auto mode on", False, False, ""),
     ("Do you want to proceed?\n❯ 1. Yes\n  2. No", True, True, ""),
     ("What do you want to do?\n› 1. Stop and wait\n  2. Upgrade", True, False, ""),
     ("done\n❯ half typed", False, False, "half typed"),
@@ -447,3 +447,9 @@ def test_close_refuses_when_no_input_box_is_visible(tmp_path):
     f.screen_ = "just some output"
     with pytest.raises(st.TakeoverRefusal, match="input box"):
         st.close(receipt, HERE, f)
+
+
+@pytest.mark.parametrize("draft", ["\n  unsent draft", "my draft text\n  >", "\n\n  > quoted"])
+def test_every_line_of_the_input_box_counts_as_a_draft(draft):
+    assert st.screen_check(BOX.format(draft))["draft"]
+    assert st.screen_check(BOX.format(""))["draft"] == ""

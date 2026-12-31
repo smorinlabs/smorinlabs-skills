@@ -45,6 +45,8 @@ session", "my other session hit its limit, pick it up here". NOT listing session
 - An OpenCode tab in Rex cannot be messaged or closed. Its saved session can
   still be taken over.
 - A Rex pane on another computer cannot be taken over.
+- When you run it from Muse, the current session can appear in the saved list,
+  because Muse does not tell the skill its own session ID.
 
 **Requires:** `uv` or Python 3.11+, and the other skills of the session plugin.
 The Rex steps need the `rex` CLI.

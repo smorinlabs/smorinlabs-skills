@@ -307,7 +307,7 @@ first-prompt argument. Remove the file after launch.
 
 ### 9. Monitor kickoff through Rex
 
-Print the launch receipt right away:
+Print the receipt right away:
 
 ```
 Spun off: <idea, one line>
@@ -321,14 +321,14 @@ Spun off: <idea, one line>
   Jump:     rex -C <client> do session.select session_id=<id> window_id=<id>
 ```
 
-**`monitor: "none"`:** do not watch. Say the new agent may be waiting at a prompt
-nobody is watching, and go to step 10.
+**`monitor: "none"`:** do not watch. Say that nobody is watching the new
+agent for prompts, and go to step 10.
 
-Otherwise watch the pane from session A across a **5 to 10 minute**
+Otherwise watch the pane across a **5 to 10 minute**
 kickoff window (every agent, even with `--yolo` or `--trust`: Claude still prompts
 for workspace trust in a fresh worktree, and launches can fail)
-using bounded `watch` cycles. With `--monitor-for`, cap each `--timeout` at
-the time left, then stop:
+using bounded `watch` cycles. With `--monitor-for`, which counts from
+launch, cap each `--timeout` at the time left, then stop:
 
 ```bash
 uv run --script "$PLAN" watch --session <session_id> \
