@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import fcntl
 import json
 import os
 import random
@@ -31,7 +32,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 PROG = "repo-index-update"
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 PUSH_ATTEMPTS = 3
 PUSH_LIMIT = 60         # seconds allowed for one push or fetch
 GH_PARALLEL = 8         # GitHub requests at the same time
@@ -272,6 +273,19 @@ def default_branch(path: Path) -> str:
     return head.stdout.strip().removeprefix("origin/") or "main"
 
 
+def lock_within(file, timeout: float) -> bool:
+    """Lock an open file, waiting up to `timeout`; closing the file unlocks it."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.05)
+
+
 def refresh_index(settings: dict, mode: str) -> str | None:
     """Fast-forward the clone; return None on success, else the reason. Never
     stashes, resets, rebases or switches branches. `mode`: auto, force or skip."""
@@ -290,9 +304,14 @@ def refresh_index(settings: dict, mode: str) -> str | None:
     fetched = run_git_unlocked(path, "fetch", "--quiet", "--prune", "origin")
     if fetched.returncode != 0:
         return f"git fetch failed: {git_reason(fetched.stderr)}"
-    # The user's git config may turn on autostash, which can leave conflicts.
-    merged = run_git_unlocked(path, "-c", "merge.autoStash=false", "merge",
-                              "--ff-only", "--quiet", f"origin/{branch}")
+    # git reads its index before locking it, so a merge that overlaps another one
+    # can take the other's new files for local edits and refuse.
+    with open(refresh_marker(path).with_name("repo-finder-refresh.lock"), "w") as lock:
+        if not lock_within(lock, NETWORK_LIMIT):
+            return "another refresh of the index clone is still running"
+        # The user's git config may turn on autostash, which can leave conflicts.
+        merged = run_git_unlocked(path, "-c", "merge.autoStash=false", "merge",
+                                  "--ff-only", "--quiet", f"origin/{branch}")
     if merged.returncode != 0:
         return f"the index clone cannot fast-forward: {git_reason(merged.stderr)}"
     refresh_marker(path).touch()

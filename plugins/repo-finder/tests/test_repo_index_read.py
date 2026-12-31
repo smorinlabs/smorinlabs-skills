@@ -1,5 +1,6 @@
 """Tests for repo-finder's optional repo index: reading, refresh and search."""
 
+import fcntl
 import json
 import os
 import shutil
@@ -205,6 +206,44 @@ def test_parallel_refreshes_all_succeed(rf, index_tree):
             results = list(pool.map(
                 lambda _: rf.refresh_index(index_tree["settings"], "force"), range(8)))
         assert results == [None] * 8
+
+
+def test_parallel_refreshes_never_overlap_merges(rf, index_tree, monkeypatch):
+    """git reads its index before locking it, so an overlapping merge can take the
+    other one's new files for local edits and refuse."""
+    bin_dir = index_tree["tmp"] / "git-bin"
+    bin_dir.mkdir()
+    shim = bin_dir / "git"
+    shim.write_text(f"""#!/bin/sh
+case " $* " in *" merge "*) ;; *) exec {shutil.which("git")} "$@" ;; esac
+echo merge >> {bin_dir}/merges
+mkdir {bin_dir}/busy || echo overlap >> {bin_dir}/overlaps
+sleep 0.05
+{shutil.which("git")} "$@"
+code=$?
+rmdir {bin_dir}/busy
+exit $code
+""")
+    shim.chmod(0o755)
+    push_entry(index_tree, entry("example-org/gamma", 3))
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    with ThreadPoolExecutor(8) as pool:
+        results = list(pool.map(
+            lambda _: rf.refresh_index(index_tree["settings"], "force"), range(8)))
+    assert (bin_dir / "merges").read_text().count("merge") == 8
+    assert not (bin_dir / "overlaps").exists()
+    assert results == [None] * 8
+
+
+def test_refresh_stops_waiting_for_a_stuck_one(rf, index_tree, monkeypatch):
+    monkeypatch.setattr(rf, "NETWORK_LIMIT", 0.3)
+    push_entry(index_tree, entry("example-org/gamma", 3))
+    with open(index_tree["clone"] / ".git" / "repo-finder-refresh.lock", "w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        reason = rf.refresh_index(index_tree["settings"], "force")
+        assert "another refresh" in (reason or "")
+        assert not marker(index_tree).exists()
+    assert rf.refresh_index(index_tree["settings"], "force") is None
 
 
 def test_timeout_lets_the_command_clean_up(rf, tmp_path):
