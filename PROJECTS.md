@@ -401,7 +401,9 @@ started): cache tier, primarily for remote facts.
 
 ---
 
-## [ ] Project P23: repo-finder phase 2 — remote-only TTL cache (plugin v0.3.0; shrinks after P24 — search-filtered find no longer needs org-list caching)
+## [>] Project P23: repo-finder phase 2 — remote-only TTL cache (plugin v0.3.0; shrinks after P24 — search-filtered find no longer needs org-list caching)
+**Replaced by P89**: an optional repo index answers the same lookups and also finds repos by meaning.
+
 **Goal**: Cache the one thing v1 still fetches live from the network: gh org repo listings.
 Store per-org as `$XDG_CACHE_HOME/repo-finder/orgs/<org>.json` with a `fetched_at` stamp;
 config gains `[cache] enabled = true` / `ttl_hours = 24`; R5.9 controls `--refresh` (force
@@ -3037,3 +3039,26 @@ keep evidence tied to the story, and inspect a rendered explanation.
 - [x] [P88-T04] Add a shared Kokoro store, offline checks, voice samples and project pronunciation overrides.
 - [x] [P88-TS05] Test cross-project reuse, runtime changes and failed replacements with local fixtures.
 - [x] [P88-TS06] Render and listen to both examples using the real Kokoro models and verify the resulting captions and timing.
+
+---
+
+## [~] Project P89: Optional repo index for repo-finder (0.2.2 → 0.4.0)
+
+**Goal**: Find a repo by what it does, not only by name. `repo-finder` reads an
+optional index repo named in an `[index]` config section, and a separate skill,
+`repo-index-update`, maintains it. Without the section nothing changes.
+
+**Out of Scope**
+- Calling a language model from a script. The agent does the semantic search.
+- Writing descriptions or topics back to GitHub.
+
+### Tests & Tasks
+
+- [ ] [P89-TS01] Tests first for reading, refreshing and searching the index, with local git remotes and a stubbed `gh`.
+- [x] [P89-T01] Read and refresh the index; document the entry format.
+- [ ] [P89-T02] `repo-finder index`, `--unindexed`, and index hits in `find`.
+- [ ] [P89-T03] Teach the skill the search order and the download question; plugin 0.3.0.
+- [ ] [P89-TS02] Tests first for the writer: retries, rule rejections, simultaneous adds, and locked entries.
+- [ ] [P89-T04] `repo-index-update` script.
+- [ ] [P89-T05] `repo-index-update` skill; plugin 0.4.0.
+- [ ] [P89-TS03] Ask descriptive questions with known answers against a full index.

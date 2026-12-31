@@ -17,6 +17,8 @@ import difflib
 import fnmatch
 import json
 import os
+import re
+import signal
 import subprocess
 import sys
 import time
@@ -24,6 +26,7 @@ import tomllib
 import urllib.parse
 from pathlib import Path
 
+PROG = "repo-finder"
 VERSION = "0.2.2"
 DEFAULT_DEPTH = 3
 SEARCH_RESULT_CAP = 1000  # GitHub's hard ceiling on search results
@@ -34,7 +37,64 @@ TOOLING_FILES = ["pyproject.toml", "justfile", "Justfile", "package.json",
 KIND_ORDER = {"checkout": 0, "worktree": 1, "nested": 2}
 
 
-# --- config -----------------------------------------------------------------
+# --- shared index block: begin ---
+# Copied unchanged into repo-index-update, because each skill installs on its own
+# and cannot import the other. A test keeps the copies identical.
+
+SCHEMA_VERSION = 1      # of the optional repo index
+REFRESH_INTERVAL = 600  # seconds between automatic index refreshes
+NETWORK_LIMIT = 5       # seconds allowed for an index refresh
+
+
+def warn(message: str):
+    print(f"{PROG}: {message}", file=sys.stderr)
+
+
+def die(code: int, err_code: str, message: str, as_json: bool = False):
+    if as_json:
+        print(json.dumps({"error": {"code": err_code, "message": message}}),
+              file=sys.stderr)
+    else:
+        warn(message)
+    sys.exit(code)
+
+
+def run_cmd(args: list[str], timeout: float, env: dict | None = None
+            ) -> subprocess.CompletedProcess:
+    """Run a command that cannot prompt, and stop its whole process group at the
+    time limit: git's helpers hold the output pipe open after git itself dies."""
+    try:
+        p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, errors="replace",
+                             env=env, start_new_session=True)
+    except OSError as e:
+        return subprocess.CompletedProcess(args, 127, "", str(e))
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except BaseException as e:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        p.communicate()
+        if not isinstance(e, subprocess.TimeoutExpired):
+            raise
+        return subprocess.CompletedProcess(
+            args, 124, "", f"timed out after {timeout:g} seconds")
+    return subprocess.CompletedProcess(args, p.returncode, out, err)
+
+
+def run_git(path: Path, *args: str, timeout: float = 30) -> subprocess.CompletedProcess:
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
+    return run_cmd(["git", "-C", str(path), *args], timeout, env)
+
+
+def last_line(text: str) -> str:
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return lines[-1] if lines else "no details given"
+
+
+# --- config ---
 
 def config_path(cli_value: str | None) -> Path | None:
     if cli_value:
@@ -66,6 +126,138 @@ def load_config(cli_value: str | None) -> dict:
     cfg["remote"].setdefault("enabled", True)
     cfg["remote"].setdefault("transport", "rest")
     return cfg
+
+
+# --- index settings and state ---
+
+def index_settings(cfg: dict) -> dict | None:
+    """The optional `[index]` section, validated; None when there is none."""
+    raw = cfg.get("index")
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        die(1, "config_error", "[index] must be a config section")
+    for key in ("path", "repo"):
+        if not isinstance(raw.get(key), str) or not raw[key].strip():
+            die(1, "config_error", f"[index] needs `{key}` (a string)")
+    if github_slug(raw["repo"]) is None:
+        die(1, "config_error", "[index] `repo` must be a GitHub repository URL")
+    owners = raw.get("auto_add_owners", [])
+    if not isinstance(owners, list) or not all(isinstance(o, str) for o in owners):
+        die(1, "config_error", "[index] `auto_add_owners` must be a list of names")
+    return {"path": Path(raw["path"]).expanduser().absolute(), "repo": raw["repo"],
+            "auto_add_owners": owners}
+
+
+GITHUB_URL = re.compile(
+    r"(?:https?://(?:[^/@]+@)?github\.com/|git@github\.com:|ssh://(?:git@)?github\.com/)"
+    r"([^/\s]+)/([^/\s]+?)(?:\.git)?/?", re.IGNORECASE)
+
+
+def github_slug(url: str | None) -> str | None:
+    """Lower-case `owner/name`, so HTTPS and SSH forms of one repo compare equal."""
+    m = GITHUB_URL.fullmatch((url or "").strip())
+    return f"{m[1]}/{m[2]}".lower() if m else None
+
+
+def index_state(settings: dict) -> str:
+    path = settings["path"]
+    if not path.exists():
+        return "absent"
+    # Without the .git check, git would answer for a repo containing `path`.
+    origin = (run_git(path, "config", "--get", "remote.origin.url").stdout
+              if (path / ".git").exists() else None)
+    if github_slug(origin) != github_slug(settings["repo"]):
+        return "mismatch"
+    try:
+        version = json.loads((path / "index.json").read_text("utf-8"))["schema_version"]
+    except (OSError, ValueError, KeyError, TypeError):
+        version = None
+    return "ok" if version == SCHEMA_VERSION else "unsupported"
+
+
+def _entry_problem(item) -> str | None:
+    if not isinstance(item, dict):
+        return "not an object"
+    github, curated = item.get("github"), item.get("curated")
+    if not isinstance(github, dict) or not isinstance(curated, dict):
+        return "needs `github` and `curated` objects"
+    if not isinstance(github.get("id"), int):
+        return "github.id must be a number"
+    if not all(isinstance(github.get(k), str) for k in ("full_name", "url")):
+        return "github.full_name and github.url must be text"
+    if not isinstance(curated.get("summary"), str):
+        return "curated.summary must be text"
+    for section in (github, curated):
+        topics = section.get("topics", [])
+        if not isinstance(topics, list) or not all(isinstance(t, str) for t in topics):
+            return "topics must be a list of text"
+    if not isinstance(github.get("languages", {}), dict):
+        return "github.languages must be an object"
+    return None
+
+
+def load_entries(path: Path) -> list[dict]:
+    """Every readable entry. One bad file is reported and skipped, so it cannot
+    make the rest of the index unusable."""
+    entries = []
+    for file in sorted(path.glob("repos/*/*.json")):
+        try:
+            item = json.loads(file.read_text("utf-8"))
+            problem = _entry_problem(item)
+        except (OSError, ValueError) as e:
+            problem = str(e)
+        if problem:
+            warn(f"skipped index entry {file}: {problem}")
+        else:
+            entries.append(item)
+    return sorted(entries, key=lambda e: e["github"]["full_name"].lower())
+
+
+# --- index refresh ---
+
+def refresh_marker(path: Path) -> Path:
+    git_dir = run_git(path, "rev-parse", "--absolute-git-dir").stdout.strip()
+    return Path(git_dir or path / ".git") / "repo-finder-refreshed"
+
+
+def refresh_age(path: Path) -> float | None:
+    """Seconds since the last successful refresh; None if there was none."""
+    try:
+        return time.time() - refresh_marker(path).stat().st_mtime
+    except OSError:
+        return None
+
+
+def default_branch(path: Path) -> str:
+    head = run_git(path, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+    return head.stdout.strip().removeprefix("origin/") or "main"
+
+
+def refresh_index(settings: dict, mode: str) -> str | None:
+    """Fast-forward the clone; return None on success, else the reason. Never
+    stashes, resets, rebases or switches branches. `mode`: auto, force or skip."""
+    path = settings["path"]
+    if mode == "skip":
+        return None
+    age = refresh_age(path)
+    if mode == "auto" and age is not None and 0 <= age < REFRESH_INTERVAL:
+        return None
+    branch = default_branch(path)
+    current = run_git(path, "branch", "--show-current").stdout.strip()
+    if current != branch:
+        where = f"on branch {current}" if current else "not on a branch"
+        return f"the index clone is {where}, not {branch}"
+    fetched = run_git(path, "fetch", "--quiet", "origin", timeout=NETWORK_LIMIT)
+    if fetched.returncode != 0:
+        return f"git fetch failed: {last_line(fetched.stderr)}"
+    merged = run_git(path, "merge", "--ff-only", "--quiet", f"origin/{branch}")
+    if merged.returncode != 0:
+        return f"the index clone cannot fast-forward: {last_line(merged.stderr)}"
+    refresh_marker(path).touch()
+    return None
+
+# --- shared index block: end ---
 
 
 # --- scanning ---------------------------------------------------------------
@@ -204,15 +396,6 @@ def emit_matches(matches: list[dict], as_json: bool):
         print(f"  origin  {m['origin'] or 'none'}  default {m['default_branch'] or '?'}")
         if m["tooling"]:
             print(f"  tooling {', '.join(m['tooling'])}")
-
-
-def die(code: int, err_code: str, message: str, as_json: bool = False):
-    if as_json:
-        print(json.dumps({"error": {"code": err_code, "message": message}}),
-              file=sys.stderr)
-    else:
-        print(f"repo-finder: {message}", file=sys.stderr)
-    sys.exit(code)
 
 
 # --- remote tier (gh, REST-first) -------------------------------------------

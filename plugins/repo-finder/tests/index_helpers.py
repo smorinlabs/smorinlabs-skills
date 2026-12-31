@@ -1,0 +1,91 @@
+"""Shared helpers for the repo index tests: loading the extensionless scripts,
+building a fake index remote, and writing entries. Example names only."""
+
+import importlib.machinery
+import importlib.util
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+SKILLS = Path(__file__).parent.parent / "skills"
+FINDER = SKILLS / "repo-finder" / "scripts" / "repo-finder"
+INDEX_URL = "https://github.com/example-org/repo-index.git"
+
+
+def load_script(path: Path):
+    name = path.name.replace("-", "_")
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    module = importlib.util.module_from_spec(
+        importlib.util.spec_from_loader(name, loader))
+    before, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = before
+    return module
+
+
+def git(*args, cwd) -> str:
+    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+    assert r.returncode == 0, f"git {args}: {r.stderr}"
+    return r.stdout.strip()
+
+
+def entry(full_name: str, repo_id: int, **over) -> dict:
+    github = {"id": repo_id, "full_name": full_name,
+              "url": f"https://github.com/{full_name}", "visibility": "public",
+              "archived": False, "fork": False, "default_branch": "main",
+              "description": None, "topics": [], "languages": {"Python": 100}}
+    curated = {"summary": f"Summary of {full_name}.", "topics": ["example"],
+               "kind": "active", "status": "draft", "readme_sha": None}
+    for key, value in over.items():
+        if key.startswith("curated_"):
+            curated[key.removeprefix("curated_")] = value
+        elif key in curated and key != "topics":
+            curated[key] = value
+        else:
+            github[key] = value
+    return {"github": github, "curated": curated}
+
+
+def write_entry(root: Path, item: dict) -> Path:
+    path = root / "repos" / f"{item['github']['full_name']}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(item, indent=2) + "\n")
+    return path
+
+
+def build_index(tmp: Path, monkeypatch, entries=()) -> dict:
+    """A bare origin, a clone of it, and a second clone acting as another
+    machine. `insteadOf` sends the configured GitHub URL to the bare repo."""
+    bare = tmp / "remote" / "repo-index.git"
+    bare.parent.mkdir()
+    git("init", "-q", "--bare", "-b", "main", str(bare), cwd=tmp)
+    gitconfig = tmp / "gitconfig"
+    gitconfig.write_text(
+        "[user]\n\tname = t\n\temail = t@example.com\n"
+        f'[url "{bare}"]\n\tinsteadOf = {INDEX_URL}\n')
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    other = tmp / "other-machine"
+    git("clone", "-q", INDEX_URL, str(other), cwd=tmp)
+    git("checkout", "-q", "-B", "main", cwd=other)
+    (other / "index.json").write_text('{"schema_version": 1}\n')
+    for item in entries:
+        write_entry(other, item)
+    git("add", ".", cwd=other)
+    git("commit", "-q", "-m", "init", cwd=other)
+    git("push", "-q", "origin", "main", cwd=other)
+    clone = tmp / "repo-index"
+    git("clone", "-q", INDEX_URL, str(clone), cwd=tmp)
+    return {"tmp": tmp, "bare": bare, "other": other, "clone": clone,
+            "settings": {"path": clone, "repo": INDEX_URL,
+                         "auto_add_owners": ["example-org"]}}
+
+
+def push_entry(index: dict, item: dict):
+    write_entry(index["other"], item)
+    git("add", ".", cwd=index["other"])
+    git("commit", "-q", "-m", "add", cwd=index["other"])
+    git("push", "-q", "origin", "main", cwd=index["other"])
