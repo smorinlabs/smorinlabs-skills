@@ -5,12 +5,15 @@ Every remote is a local bare repository and `gh` is a stub."""
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import time
 
 import pytest
 from index_helpers import (FINDER, INDEX_URL, UPDATER, FakeGitHub, add_github_repo,
-                           api_repo, build_index, entry, git, load_script, run_script)
+                           api_repo, build_index, entry, git, load_script, push_entry,
+                           run_script)
 
 ALPHA = "example-org/alpha"
 DRAFT = ["--summary", "Sorts photos by date.", "--topics", "photos,cli",
@@ -41,9 +44,10 @@ class World:
     def fails(self, code, error, *args):
         r = self.run(*args, "--json")
         assert r.returncode == code, r.stderr
-        assert json.loads(r.stderr)["error"]["code"] == error
+        reported = json.loads(r.stderr.splitlines()[-1])["error"]  # after any warnings
+        assert reported["code"] == error
         assert self.head() == self.start, "nothing may be pushed"
-        return json.loads(r.stderr)["error"]["message"]
+        return reported["message"]
 
     def head(self):
         return git("rev-parse", "main", cwd=self.bare)
@@ -179,7 +183,7 @@ def test_add_batch_single_commit(world):
 
 def test_add_never_replaces_another_repos_entry(world):
     """A repo deleted and created again has the same name but a new id."""
-    w = world(entry(ALPHA, 101, summary="Steve's text."))
+    w = world(entry(ALPHA, 101, summary="Owner's text."))
     add_github_repo(w.gh, ALPHA, 202)
     w.fails(1, "entry_conflict", "add", ALPHA, *DRAFT)
 
@@ -250,7 +254,7 @@ def test_push_that_landed_but_reported_failure(world):
     wrapper.chmod(0o755)
     r = w.run("add", ALPHA, *DRAFT)
     wrapper.unlink()
-    assert r.returncode == 0, r.stderr
+    assert r.returncode == 0 and r.stdout == f"{ALPHA}: added\n", r.stderr
     assert w.commits() == 1
 
 
@@ -342,7 +346,6 @@ def test_lock_is_checked_against_the_latest_index(world):
     """The entry was reviewed on another machine after this clone's last fetch."""
     w = world(entry(ALPHA, 101))
     add_github_repo(w.gh, ALPHA, 101)
-    from index_helpers import push_entry
     push_entry(w.index, entry(ALPHA, 101, status="reviewed"))
     w.start = w.head()
     w.fails(5, "entry_reviewed", "edit", ALPHA, "--summary", "Mine.")
@@ -426,8 +429,9 @@ def test_check_reports_without_writing(world):
 
 def test_check_failure_is_not_reported_as_inaccessible(world):
     w = world(entry(ALPHA, 101))
+    w.gh.add("orgs/example-org/repos", [])
     w.gh.add("repositories/101", code=1, err="gh: Server Error (HTTP 502)")
-    w.fails(1, "remote_lookup_failed", "check")
+    assert "repositories/101" in w.fails(1, "remote_lookup_failed", "check")
 
 
 # --- index state ---
@@ -450,3 +454,163 @@ def test_unusable_index(world, state):
         assert json.loads(r.stderr)["error"]["code"] == "index_unavailable"
         return
     w.fails(1, "index_unavailable", "add", ALPHA, *DRAFT)
+
+
+# --- files that are not where their entry says ---
+
+def push_files(w, change):
+    """Another machine commits whatever `change` does to its clone."""
+    other = w.index["other"]
+    change(other)
+    git("add", "-A", cwd=other)
+    git("commit", "-q", "-m", "by hand", cwd=other)
+    git("push", "-q", "origin", "main", cwd=other)
+    w.start = w.head()
+
+
+def test_mislabelled_file_never_replaces_another_entry(world):
+    """alpha.json is a hand-made copy of beta that kept beta's name."""
+    beta = entry("example-org/beta", 102, status="reviewed", summary="Approved.")
+    w = world(beta)
+    push_files(w, lambda other: (other / "repos/example-org/alpha.json").write_text(
+        json.dumps(entry("example-org/beta", 101))))
+    add_github_repo(w.gh, "example-org/gamma", 101)
+    add_github_repo(w.gh, "example-org/beta", 102)
+    r = w.run("refresh")
+    assert r.returncode == 0 and "alpha.json" in r.stderr
+    assert w.entry("example-org/beta") == beta and w.commits() == 0
+
+
+def test_symlinked_folder_is_not_followed(world):
+    w = world()
+    outside = w.tmp / "outside"
+    outside.mkdir()
+    settings = outside / "settings.json"
+    settings.write_text(json.dumps(entry("evil/settings", 7)))
+    push_files(w, lambda other: ((other / "repos").mkdir(exist_ok=True),
+                                 (other / "repos/evil").symlink_to(outside)))
+    add_github_repo(w.gh, "evil/new-file", 8)
+    add_github_repo(w.gh, "evil/renamed", 7)
+    w.fails(1, "entry_conflict", "add", "evil/new-file", *DRAFT)
+    w.run("refresh")
+    assert [f.name for f in outside.iterdir()] == ["settings.json"]
+    assert w.commits() == 0
+
+
+def test_folder_in_other_letter_case(world):
+    w = world()
+    path = "repos/Example-Org/alpha.json"
+
+    def add_folder(other):
+        (other / path).parent.mkdir(parents=True)
+        (other / path).write_text(json.dumps(entry(ALPHA, 101)))
+    push_files(w, add_folder)
+    add_github_repo(w.gh, ALPHA, 101)
+    assert w.run("edit", ALPHA, "--summary", "Better.").returncode == 0
+    assert "reviewed" in w.run("review", ALPHA).stdout
+    curated = json.loads(git("show", f"main:{path}", cwd=w.bare))["curated"]
+    assert curated["summary"] == "Better." and curated["status"] == "reviewed"
+    assert w.files() == [path]
+
+
+def test_refresh_after_owner_changes_letter_case(world):
+    w = world(entry("Example-Org/one", 101), entry("Example-Org/two", 102))
+    add_github_repo(w.gh, "example-org/one", 101)
+    add_github_repo(w.gh, "example-org/two", 102)
+    assert w.run("refresh").returncode == 0
+    assert w.files() == ["repos/example-org/one.json", "repos/example-org/two.json"]
+
+
+# --- pushing ---
+
+def test_push_is_never_forced(world):
+    """main moves before the push starts, so only a forced push could succeed."""
+    w = world()
+    add_github_repo(w.gh, ALPHA, 101)
+    other, done = w.index["other"], w.tmp / "done"
+    w.hook(w.clone / ".git", "post-checkout", f"""
+[ -e {done} ] && exit 0
+touch {done}
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
+cd {other} && date > moved && git add moved && git commit -q -m other &&
+git push -q origin main
+""")
+    r = w.run("add", ALPHA, *DRAFT)
+    assert r.returncode == 0, r.stderr
+    theirs = git("rev-parse", "HEAD", cwd=other)
+    git("merge-base", "--is-ancestor", theirs, "main", cwd=w.bare)
+    assert w.commits() == 2
+
+
+def test_only_the_entry_is_committed(world):
+    w = world()
+    add_github_repo(w.gh, ALPHA, 101)
+    w.hook(w.clone / ".git", "post-checkout", "echo x > stray\n")
+    assert w.run("add", ALPHA, *DRAFT).returncode == 0
+    assert w.changed() == [f"repos/{ALPHA}.json"]
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP, signal.SIGINT])
+def test_signal_cleans_up(world, sig, monkeypatch):
+    w = world()
+    add_github_repo(w.gh, ALPHA, 101)
+    temp, started = w.tmp / "temp", w.tmp / "started"
+    temp.mkdir()
+    monkeypatch.setenv("TMPDIR", str(temp))
+    w.hook(w.clone / ".git", "pre-push", f"touch {started}\nsleep 20\n")
+    p = subprocess.Popen([sys.executable, str(UPDATER), "--config", str(w.config),
+                          "add", ALPHA, *DRAFT], stderr=subprocess.PIPE, text=True,
+                         # a background shell job would inherit an ignored Ctrl-C
+                         preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+    deadline = time.monotonic() + 15
+    while not started.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    p.send_signal(sig)
+    p.communicate(timeout=15)
+    assert started.exists() and p.returncode == 128 + sig
+    assert w.no_leftovers() and list(temp.iterdir()) == [] and w.commits() == 0
+
+
+def test_renamed_default_branch(world):
+    """The clone still believes that the default branch is main."""
+    w = world()
+    add_github_repo(w.gh, ALPHA, 101)
+    git("branch", "-m", "main", "trunk", cwd=w.bare)
+    r = w.run("add", ALPHA, *DRAFT)
+    assert r.returncode == 0, r.stderr
+    assert git("branch", "--format=%(refname:short)", cwd=w.bare) == "trunk"
+    git("cat-file", "-e", f"trunk:repos/{ALPHA}.json", cwd=w.bare)
+
+
+def test_every_push_url_is_checked(world):
+    w = world()
+    add_github_repo(w.gh, ALPHA, 101)
+    for url in ("https://github.com/other/x.git", INDEX_URL):
+        git("config", "--add", "remote.origin.pushurl", url, cwd=w.clone)
+    w.fails(1, "index_unavailable", "add", ALPHA, *DRAFT)
+
+
+@pytest.mark.parametrize("hook,code", [
+    ("pre-commit", "git_failed"), ("pre-push", "push_failed")])
+def test_local_hook_failure_is_not_a_rule_rejection(world, hook, code):
+    w = world()
+    add_github_repo(w.gh, ALPHA, 101)
+    w.hook(w.clone / ".git", hook, "echo 'hook says no' >&2\nexit 1\n")
+    assert "hook says no" in w.fails(1, code, "add", ALPHA, *DRAFT)
+    assert w.no_leftovers()
+
+
+def test_git_variables_of_another_repo_are_ignored(world, monkeypatch):
+    w = world()
+    add_github_repo(w.gh, ALPHA, 101)
+    monkeypatch.setenv("GIT_DIR", str(w.index["other"] / ".git"))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(w.tmp / "another-index"))
+    r = w.run("add", ALPHA, *DRAFT)
+    monkeypatch.undo()
+    assert r.returncode == 0, r.stderr
+    assert not (w.tmp / "another-index").exists()
+
+
+def test_review_shows_the_text_it_locks(world):
+    w = world(entry(ALPHA, 101, summary="Latest text."))
+    assert "Latest text." in w.run("review", ALPHA).stdout

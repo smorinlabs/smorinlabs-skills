@@ -227,17 +227,20 @@ global flags as above. It needs an `[index]` section, except for `facts`.
 | Exit | Meaning | Error codes |
 |---|---|---|
 | `0` | Done, already indexed, or nothing to change | |
-| `1` | Runtime failure; nothing was recorded | `push_rejected`, `push_conflict`, `private_into_public`, `index_unavailable`, `entry_conflict`, `remote_lookup_failed`, `config_error` |
+| `1` | Runtime failure; nothing was recorded unless the message says that the result is unknown | `push_rejected`, `push_conflict`, `push_failed`, `git_failed`, `private_into_public`, `index_unavailable`, `entry_conflict`, `remote_lookup_failed`, `config_error` |
 | `2` | Usage error, including an invalid summary, topic, kind, or draft file | |
 | `3` | Repo not on GitHub, or not in the index | `not_found` |
 | `4` | `gh` is not signed in | `auth_required` |
 | `5` | The entry is reviewed and locked | `entry_reviewed` |
 
-**Publishing.** Fetch, create a temporary detached worktree at the remote default
-branch, apply the change, commit only the affected files, and push without force.
+**Publishing.** Ask the server for its default branch, fetch, create a temporary
+detached worktree there, apply the change, commit only the affected files, and push without force.
 If the remote branch moved, start again, at most three times. If it did not move,
-a rule rejected the push: stop and show git's message. The temporary worktree is
+stop and show git's message: `push_rejected` when the server refused the push, and
+`push_failed` otherwise. The temporary worktree is
 always removed, and the clone is fast-forwarded when it can be.
 
 **Identity.** Entries match on `github.id`, so `add` is a no-op for an indexed
-repo under any name, and `refresh` moves the file of a renamed one.
+repo under any name, and `refresh` moves the file of a renamed one. A file whose
+location does not match its `github.full_name`, or that is behind a symbolic link,
+is reported and never used or changed.

@@ -93,7 +93,10 @@ def run_cmd(args: list[str], timeout: float, env: dict | None = None
 
 
 def run_git(path: Path, *args: str, timeout: float = 30) -> subprocess.CompletedProcess:
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
+    # Inside a git hook these variables point at another repo.
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX")}
+    env |= {"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
     return run_cmd(["git", "-C", str(path), *args], timeout, env)
 
 
@@ -234,6 +237,11 @@ def load_entries(path: Path) -> tuple[list[dict], list[str]]:
         try:
             item = json.loads(file.read_text("utf-8"))
             problem = _entry_problem(item)
+            if file.is_symlink() or file.parent.is_symlink():
+                problem = "is a symbolic link"
+            elif not problem and item["github"]["full_name"].lower() != (
+                    f"{file.parent.name}/{file.stem}".lower()):
+                problem = f"is the entry of {item['github']['full_name']}"
         except (OSError, ValueError, RecursionError) as e:
             problem = str(e)
         if problem:

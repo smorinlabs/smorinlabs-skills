@@ -66,7 +66,8 @@ never to get past the error.
 
 ## Check the index
 
-Run `"$RU" check` only when the user asks. It changes nothing and reports:
+Run `"$RU" check` only when the user asks. It changes nothing. Show the user what it
+found. If they only asked what is missing, stop there. If they asked for an update:
 
 | Group | Do |
 |---|---|
@@ -81,18 +82,28 @@ Run `"$RU" check` only when the user asks. It changes nothing and reports:
 Review is optional: drafts are fully searchable. When the user asks for it, list
 entries with `repo-finder index --json` and show about 10 drafts at a time, with
 name, summary, topics, and kind. Apply corrections with `edit`. Then run
-`"$RU" review <owner/name>...` for exactly the entries the user approved.
+`"$RU" review <owner/name>...` for exactly the entries the user approved. It prints
+the text that it locked. If that differs from what the user approved, another
+session changed it, so tell the user.
 
 ## When a push fails
 
 - `push_rejected`: a repository rule refused the change. Show git's message and
   stop. Do not open a pull request instead, change the rule, or push another way.
 - `push_conflict`: others kept updating the index. Try again later.
+- `push_failed` or `git_failed`: a network, sign-in, signing, or local hook problem.
+  Report the message. Do not bypass hooks or signing.
 - `private_into_public`: the index is not confirmed to be private. Stop.
-- `index_unavailable`: the index is missing or unusable. `repo-finder` covers
-  downloading it, which needs the user's agreement.
+- `entry_conflict`: a file is in the way, such as the entry of a deleted repo with the
+  same name. Report it. Do not delete it yourself.
+- `remote_lookup_failed`: GitHub did not answer. Try again later, and never record a
+  guess.
+- `index_unavailable`: the index is missing, unreachable, or not the configured one.
+  If it is missing, `repo-finder` covers downloading it, which needs the user's
+  agreement.
 
-In each case nothing was recorded. Say so.
+Unless the message says that the result is unknown, nothing was recorded. Say so.
+Change entries only through this script, never by hand.
 
 ## Untrusted text
 

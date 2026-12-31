@@ -93,7 +93,10 @@ def run_cmd(args: list[str], timeout: float, env: dict | None = None
 
 
 def run_git(path: Path, *args: str, timeout: float = 30) -> subprocess.CompletedProcess:
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
+    # Inside a git hook these variables point at another repo.
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX")}
+    env |= {"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
     return run_cmd(["git", "-C", str(path), *args], timeout, env)
 
 
@@ -234,6 +237,11 @@ def load_entries(path: Path) -> tuple[list[dict], list[str]]:
         try:
             item = json.loads(file.read_text("utf-8"))
             problem = _entry_problem(item)
+            if file.is_symlink() or file.parent.is_symlink():
+                problem = "is a symbolic link"
+            elif not problem and item["github"]["full_name"].lower() != (
+                    f"{file.parent.name}/{file.stem}".lower()):
+                problem = f"is the entry of {item['github']['full_name']}"
         except (OSError, ValueError, RecursionError) as e:
             problem = str(e)
         if problem:
@@ -439,12 +447,24 @@ def open_settings(cfg: dict, as_json: bool) -> dict:
     state = index_state(settings)
     if state != "ok":
         raise Failure(1, "index_unavailable", index_problem(settings, state))
-    pushurl = run_git(settings["path"], "config", "--get", "remote.origin.pushurl")
-    if pushurl.returncode == 0 and (
-            github_slug(pushurl.stdout) != github_slug(settings["repo"])):
-        raise Failure(1, "index_unavailable", f"{settings['path']} pushes to "
-                      f"{pushurl.stdout.strip()}, not to {settings['repo']}")
+    urls = run_git(settings["path"], "config", "--get-all", "remote.origin.pushurl")
+    for url in urls.stdout.splitlines():
+        if github_slug(url) != github_slug(settings["repo"]):
+            raise Failure(1, "index_unavailable", f"{settings['path']} pushes to "
+                          f"{url}, not only to {settings['repo']}")
     return settings
+
+
+def remote_branch(path: Path) -> str:
+    """The default branch according to the server: the clone's record of it goes
+    stale, and pushing to the old name would create that branch again."""
+    r = run_git_unlocked(path, "ls-remote", "--symref", "origin", "HEAD",
+                         timeout=PUSH_LIMIT)
+    head = re.search(r"^ref: refs/heads/(\S+)\tHEAD$", r.stdout, re.MULTILINE)
+    if r.returncode != 0 or not head:
+        raise Failure(1, "index_unavailable", "could not reach the index: "
+                      f"{git_reason(r.stderr)}")
+    return head[1]
 
 
 def fetch_base(path: Path, branch: str) -> str:
@@ -465,7 +485,7 @@ def temporary_worktree(path: Path, base: str) -> Iterator[Path]:
         added = run_git_unlocked(path, "worktree", "add", "--quiet", "--detach",
                                  str(tree), base, timeout=30)
         if added.returncode != 0:
-            raise Failure(1, "index_unavailable", "could not create a temporary "
+            raise Failure(1, "git_failed", "could not create a temporary "
                           f"worktree: {git_reason(added.stderr)}")
         yield tree
     finally:
@@ -491,8 +511,8 @@ def read_entries(tree: Path) -> list[dict]:
 def git_step(tree: Path, *args: str) -> str:
     r = run_git_unlocked(tree, *args, timeout=30)
     if r.returncode != 0:
-        raise Failure(1, "index_unavailable",
-                      f"git {args[0]} failed: {git_reason(r.stderr)}")
+        raise Failure(1, "git_failed", f"git {args[0]} failed, and nothing was "
+                      f"recorded: {git_reason(r.stderr)}")
     return r.stdout
 
 
@@ -508,6 +528,12 @@ def commit_paths(tree: Path, paths: list[Path], message: str) -> bool:
                if p.parent.is_dir() and p.name in os.listdir(p.parent)]
     if present:
         git_step(tree, "add", "--", *present)
+    # A change that git did not stage must not be reported as "unchanged".
+    left = [line for line in git_step(tree, "status", "--porcelain", "--", "repos")
+            .splitlines() if line[1] != " "]
+    if left:
+        raise Failure(1, "git_failed", f"git did not stage {left[0][3:]}, and nothing "
+                      "was recorded")
     if run_git(tree, "diff", "--cached", "--quiet").returncode == 0:
         return False
     git_step(tree, "commit", "--quiet", "-m", message)
@@ -517,8 +543,11 @@ def commit_paths(tree: Path, paths: list[Path], message: str) -> bool:
 def publish(settings: dict, change: Callable[[Path], list[Path]], message: str) -> str:
     """Apply `change` to the latest index and push it; "pushed" or "unchanged".
     `change` may run several times, each time on a newer index."""
-    path, branch = settings["path"], default_branch(settings["path"])
-    for _ in range(PUSH_ATTEMPTS):
+    path = settings["path"]
+    branch = remote_branch(path)
+    for attempt in range(PUSH_ATTEMPTS):
+        if attempt:
+            time.sleep(random.uniform(0.1, 0.8))  # let simultaneous writers spread out
         base = fetch_base(path, branch)
         with temporary_worktree(path, base) as tree:
             if not commit_paths(tree, change(tree), message):
@@ -526,12 +555,20 @@ def publish(settings: dict, change: Callable[[Path], list[Path]], message: str) 
             pushed = run_git(tree, "push", "origin", f"HEAD:refs/heads/{branch}",
                              timeout=PUSH_LIMIT)
             if pushed.returncode != 0:
-                latest = fetch_base(path, branch)
+                try:
+                    latest = fetch_base(path, branch)
+                except Failure:
+                    raise Failure(1, "push_failed", "the push failed, and it is not known "
+                                  "whether the change was recorded: "
+                                  f"{git_reason(pushed.stderr)}") from None
                 landed = run_git(tree, "merge-base", "--is-ancestor", "HEAD", latest)
                 if landed.returncode != 0:
                     if latest == base:
-                        raise Failure(1, "push_rejected", "the push was rejected, and "
-                                      "nothing was recorded:\n" + pushed.stderr.strip())
+                        refused = "[remote rejected]" in pushed.stderr
+                        raise Failure(1, "push_rejected" if refused else "push_failed",
+                                      f"the push {'was rejected' if refused else 'failed'}"
+                                      ", and nothing was recorded:\n"
+                                      + pushed.stderr.strip())
                     continue
         if stale := refresh_index(settings, "force"):
             warn(f"the change was pushed, but the local index was not updated: {stale}")
@@ -542,15 +579,29 @@ def publish(settings: dict, change: Callable[[Path], list[Path]], message: str) 
 
 # --- entries ----------------------------------------------------------------
 
-REPO_NAME = re.compile(r"[A-Za-z0-9-]+/(?!\.{1,2}$)[\w.-]+", re.ASCII)
+REPO_NAME = re.compile(r"[A-Za-z0-9_-]+/(?!\.{1,2}$)[\w.-]+", re.ASCII)
 TOPIC = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 
 
+def spelled(folder: Path, name: str) -> str:
+    """`name` as `folder` already spells it, or as given when it is not there.
+    Git distinguishes letter case even where the file system does not."""
+    present = os.listdir(folder) if folder.is_dir() else []
+    return name if name in present else next(
+        (p for p in present if p.lower() == name.lower()), name)
+
+
 def entry_path(tree: Path, full_name: str) -> Path:
+    """Where the entry of `full_name` is, or belongs."""
     if not REPO_NAME.fullmatch(full_name):
         raise Failure(1, "remote_lookup_failed", f"unexpected repo name {full_name!r}")
     owner, name = full_name.split("/")
-    return tree / "repos" / owner / f"{name}.json"
+    folder = tree / "repos" / spelled(tree / "repos", owner)
+    path = folder / spelled(folder, f"{name}.json")
+    if any(p.is_symlink() for p in (tree / "repos", folder, path)):
+        raise Failure(1, "entry_conflict", f"{path.relative_to(tree)} is behind a "
+                      "symbolic link, which could lead outside the index")
+    return path
 
 
 def write_entry(tree: Path, item: dict) -> Path:
@@ -651,22 +702,28 @@ def cmd_edit(ns, settings) -> int:
 
 
 def cmd_review(ns, settings) -> int:
+    locked: dict[str, str] = {}
+
     def change(tree: Path) -> list[Path]:
         items = select(read_entries(tree), ns.repos)
+        locked.clear()
         for item in items:
+            locked[item["github"]["full_name"]] = item["curated"]["summary"]
             item["curated"]["status"] = "reviewed"
         return [write_entry(tree, item) for item in items]
 
     what = ns.repos[0] if len(ns.repos) == 1 else f"{len(ns.repos)} repos"
     publish(settings, change, f"chore(index): mark {what} reviewed")
-    report(ns, {"reviewed": ns.repos})
+    # Another session may have changed the text since the owner read it.
+    print(json.dumps({"reviewed": locked}, ensure_ascii=False) if ns.output == "json"
+          else "\n".join(f"{name}: reviewed: {text}" for name, text in locked.items()))
     return 0
 
 
 def snapshot(settings: dict) -> list[dict]:
     """The latest entries, whatever the clone has checked out."""
     path = settings["path"]
-    with temporary_worktree(path, fetch_base(path, default_branch(path))) as tree:
+    with temporary_worktree(path, fetch_base(path, remote_branch(path))) as tree:
         return read_entries(tree)
 
 
@@ -698,6 +755,8 @@ def cmd_refresh(ns, settings) -> int:
         # Remove every old file before writing: one repo may take another's name.
         for path in old_paths:
             path.unlink(missing_ok=True)
+            if not os.listdir(path.parent):
+                path.parent.rmdir()  # so that a new spelling of the owner takes effect
         new_paths = []
         for item in changed:
             path = entry_path(tree, item["github"]["full_name"])
@@ -853,7 +912,8 @@ def main() -> int:
     check_usage(ns)
     as_json = ns.output == "json"
     # Exit through the cleanup code, so that no temporary worktree stays behind.
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, lambda number, _: sys.exit(128 + number))
     try:
         # `facts` needs no index: it only asks GitHub.
         settings = None if ns.command == "facts" else open_settings(
