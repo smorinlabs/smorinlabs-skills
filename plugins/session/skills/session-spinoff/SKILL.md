@@ -327,7 +327,8 @@ nobody is watching, and go to step 10.
 Otherwise watch the pane from session A across a **5 to 10 minute**
 kickoff window (every agent, even with `--yolo` or `--trust`: Claude still prompts
 for workspace trust in a fresh worktree, and launches can fail)
-using bounded `watch` cycles:
+using bounded `watch` cycles. With `--monitor-for`, cap every `--timeout` at
+the time left:
 
 ```bash
 uv run --script "$PLAN" watch --session <session_id> \
@@ -384,8 +385,7 @@ kickoff is smooth, up to **10 minutes** when startup was slow or prompts kept
 arriving. Stop early on completion, exit, closed pane, a
 non-permission blocker, or any blocker in `--monitor-only`.
 
-**`monitor: "duration"`:** never watch past `monitor_seconds`, even in kickoff.
-For it and `"until_done"`, report step 10, then follow [longer-monitoring.md](references/longer-monitoring.md).
+**`"duration"` or `"until_done"`:** report step 10, then follow [longer-monitoring.md](references/longer-monitoring.md).
 
 ### 10. Report kickoff outcome and offer the jump
 

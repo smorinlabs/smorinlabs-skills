@@ -57,6 +57,7 @@ MAX_CANDIDATES = 8
 CONTENT_SEARCH_FILES = 60    # newest transcripts searched when no name or title matches
 RECORD_TIMEOUT, EXIT_TIMEOUT = 20, 20
 INPUT_GLYPHS = "❯›>"
+BORDERS = "─━═╰└▀▁▔"
 MENU = re.compile(rf"^\s*[{INPUT_GLYPHS}●]\s*\d+[.)]\s")
 INJECTED = ("<task-notification", "<system-reminder", "<command-", "<local-command", "Caveat:",
             "# AGENTS.md instructions", "<environment_context", "<user_instructions", "<turn_aborted",
@@ -394,8 +395,10 @@ def screen_check(text: str) -> dict:
     inputs = [ln.strip() for ln in lines if ln.strip()[0] in INPUT_GLYPHS]
     menu = any(MENU.match(ln) for ln in lines[-sp.PROMPT_WINDOW_LINES:])
     kind = sp.classify_screen(text, ignore_kinds={"auth_or_error"})["blocker_kind"]
-    return {"menu": menu, "prompt": kind is not None,
-            "draft": "" if menu or not inputs else inputs[-1][1:].strip(),
+    found = input_box(text)
+    draft = inputs[-1][1:].strip() if inputs else " ".join("".join(found[0]).split()) if found else ""
+    return {"menu": menu, "prompt": kind is not None, "box": found is not None,
+            "draft": "" if menu else draft,
             "screen_tail": "\n".join(lines[-12:])}
 
 
@@ -403,18 +406,43 @@ def _squash(text: str) -> str:
     return "".join(text.split())
 
 
-def holds_only(screen: str, text: str) -> bool:
-    """Does the input box hold exactly this text? An agent may wrap it over several lines."""
+def input_box(screen: str) -> tuple[list[str], bool] | None:
+    """The last input box's lines and whether a border closes it. None when there is no box.
+
+    A draft's later lines are indented, so only the left edge starts or ends an unframed box.
+    """
     lines = screen.split("\n")
-    starts = [i for i, ln in enumerate(lines) if ln.strip()[:1] and ln.strip()[0] in INPUT_GLYPHS]
+    starts = [i for i, ln in enumerate(lines)
+              if (ln and ln[0] in INPUT_GLYPHS) or ln.lstrip().startswith("┌ Input")]
     if not starts:
-        return False
-    box = [lines[starts[-1]].strip()[1:]]
+        return None
+    first = lines[starts[-1]]
+    framed = first.lstrip().startswith("┌")
+    box = [] if framed else [first[1:]]
     for ln in lines[starts[-1] + 1:]:
-        if not ln.strip() or ln.strip()[0] in "─━═╰└▀▁▔":
-            break
-        box.append(ln)
-    return _squash("".join(box)) == _squash(text)
+        edge = ln.lstrip() if framed else ln
+        if edge and edge[0] in BORDERS:
+            return box, True
+        box.append(ln.strip().strip("│") if framed else ln)
+    return box, False
+
+
+def holds_only(screen: str, text: str, before: str = "") -> bool:
+    """Does the input box hold exactly this text? It may be wrapped.
+
+    Codex can leave out the lower border. Then every line under the text must
+    come from the footer that was on the screen before typing.
+    """
+    found = input_box(screen)
+    if not found:
+        return False
+    box, closed = found
+    if closed:
+        return _squash("".join(box)) == _squash(text)
+    for n in range(1, len(box) + 1):
+        if _squash("".join(box[:n])) == _squash(text):
+            return all(_squash(ln) in _squash(before) for ln in box[n:])
+    return False
 
 
 class Pane:
@@ -445,11 +473,11 @@ class Pane:
         return text
 
     def send(self, t: dict, text: str) -> bool:
-        at = ["-s", t["session_id"], "-b", t["block_id"]]
+        at, before = ["-s", t["session_id"], "-b", t["block_id"]], self.screen(t)
         if sp._run_text(["rex", "send", *at, text]) is None:
             return False
         time.sleep(0.5)
-        if not holds_only(self.screen(t), text):
+        if not holds_only(self.screen(t), text, before):
             raise TakeoverRefusal("the old pane's input box does not hold exactly the notice, so Enter was not "
                                   "pressed. The unsent notice may still be there; look at that pane")
         return sp._run_text(["rex", "send-key", *at, "enter"]) is not None
@@ -494,7 +522,7 @@ def notify(t: dict, here: dict, pane, screen_checked: bool = False) -> dict:
     if look["menu"]:
         raise TakeoverRefusal("the old pane shows a menu, and the notice could pick an option; nothing was "
                               f"sent. Screen:\n{look['screen_tail']}")
-    if (look["prompt"] or look["draft"]) and not screen_checked:
+    if (look["prompt"] or look["draft"] or not look["box"]) and not screen_checked:
         raise TakeoverRefusal("the old pane may show a prompt or unsent text; nothing was sent. Read the screen, "
                               "and pass --screen-checked only if its input box is empty or shows placeholder "
                               f"text. Screen:\n{look['screen_tail']}")
@@ -538,7 +566,7 @@ def close(receipt: dict, here: dict, pane, without_notice: bool = False,
         raise TakeoverRefusal(f"cannot check whether someone typed in a {t['tool']} session after the notice; "
                               "pass --input-unchecked only when the user agrees to close it anyway")
     look = screen_check(pane.screen(t))
-    if (look["menu"] or look["prompt"] or look["draft"]) and not screen_checked:
+    if (look["menu"] or look["prompt"] or look["draft"] or not look["box"]) and not screen_checked:
         raise TakeoverRefusal("the old pane may hold unsent text or an open prompt; nothing was closed. Read the "
                               "screen, and pass --screen-checked only if its input box is empty or shows "
                               f"placeholder text. Screen:\n{look['screen_tail']}")

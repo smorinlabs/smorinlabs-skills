@@ -410,3 +410,38 @@ def test_close_without_notice_accepts_the_candidate_itself(tmp_path):
     with pytest.raises(st.TakeoverRefusal, match="notice"):
         st.close(target(f), HERE, f)
     assert st.close(target(f), HERE, f, without_notice=True)["agent_exited"]
+
+
+NOTE = "Session moved. Reply only: Acknowledged."
+CODEX = "────\n› {}\n{}  GPT-6 · /w\n  {}? for shortcuts   1 warning"
+
+
+@pytest.mark.parametrize("after, ok", [
+    (BOX.format(f"{NOTE}\n\n  one more thing"), False),       # blank line inside the box
+    (BOX.format(f"my draft\n  > {NOTE}"), False),             # an indented line is not the box's start
+    (BOX.format(f"{NOTE}\n  ── more"), False),                # nor is an indented rule its end
+    (CODEX.format(NOTE, "\n", ""), True),                     # no lower border: known footer
+    (CODEX.format(NOTE, "", ""), True),                       # footer directly below
+    (CODEX.format(NOTE, "\n  and the footer\n", ""), False),  # no lower border: unknown text
+    (f"┌ Input (Enter: send) ──\n│{NOTE[:20]} │\n│{NOTE[20:]}   │\n└────", True),  # borg1
+    (f"┌ Input (Enter: send) ──\n│{NOTE} │\n│wait │\n└────", False),
+    ("no box here", False),
+])
+def test_input_box_layouts(after, ok):
+    before = CODEX.format("Ask Codex to do anything", "\n", "for agents · ")
+    assert st.holds_only(after, NOTE, before) is ok
+
+
+def test_draft_in_a_framed_box_is_seen_and_a_missing_box_is_not_called_empty():
+    assert st.screen_check("┌ Input ──\n│half typed │\n└──")["draft"] == "half typed"
+    assert st.screen_check("┌ Input ──\n│ │\n└──")["draft"] == ""
+    assert st.screen_check("just some output")["box"] is False
+    assert st.screen_check("done\n❯ ")["box"] is True
+
+
+def test_close_refuses_when_no_input_box_is_visible(tmp_path):
+    f = Fake(tmp_path)
+    receipt = st.notify(target(f), HERE, f)
+    f.screen_ = "just some output"
+    with pytest.raises(st.TakeoverRefusal, match="input box"):
+        st.close(receipt, HERE, f)

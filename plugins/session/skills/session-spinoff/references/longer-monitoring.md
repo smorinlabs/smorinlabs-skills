@@ -31,6 +31,8 @@ uv run --script "$PLAN" watch --session <session_id> \
     spinoff was meant to leave, never uncommitted files or a degraded check;
   - you confirmed the brief's own definition of done against live state, such as
     a pushed branch and an open PR with the requested change.
+
+  Then report the work as done and list separately what still needs cleanup.
 - Both stop when the agent exits or its pane closes. Recheck once before
   reporting `gone`, because one failed Rex read looks the same.
 - If the user asks to stop watching, end the background command.
