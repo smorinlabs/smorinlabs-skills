@@ -1,7 +1,7 @@
 ---
 name: session-spinoff
 allowed-tools: Bash, Read, Skill, AskUserQuestion
-argument-hint: "[idea] [--new | --session <label|id>] [--name <session-name>] [--repo <name|path>] [--claude | --codex | --muse | --agy | --borg1] [--no-yolo | --yolo] [--trust] [--monitor-only] [--dry-run]"
+argument-hint: "[idea] [--new | --session <label|id>] [--name <session-name>] [--repo <name|path>] [--claude | --codex | --muse | --agy | --borg1] [--no-yolo | --yolo] [--trust] [--no-monitor | --monitor-for <30m|1h> | --monitor-until-done] [--monitor-only] [--dry-run]"
 arguments: [idea]
 description: Spin an idea that came up mid-session (a bug, feature, or fix, often in another repo) off into a fresh Claude Code, Codex, Muse, Antigravity (agy), or borg1 agent in a Rex tab, on a new worktree, with a self-contained brief as its first prompt, monitoring kickoff in Rex to clear early trust and permission blockers so the current session keeps its focus and context. Use when the user says "spin this off", "launch this in Rex", "start a new session for this in <repo>", or wants a side idea worked on separately. Not for continuing the current work elsewhere (session-handoff), forking this conversation (agent-fork), moving a running conversation to another Rex session (session-move), sequencing a multi-link chain of projects or stages (session-chain), or general Rex tab and session control (rex).
 ---
@@ -31,6 +31,7 @@ unchanged.
 - **Session A monitors kickoff through Rex.** For every agent and permission
   mode, watch the new pane for 5–10 minutes. Clear trust and early permission
   prompts by default. With `--monitor-only`, report blockers without sending input.
+  `--no-monitor` skips this; the other two monitor flags extend it.
 - **Ask about permissions in step 6 unless the user already chose a mode.**
   Recommend **Standard**. **Trust workspace** and **YOLO** require an explicit
   selection, flag, or request for this launch. YOLO implies workspace trust.
@@ -69,7 +70,7 @@ Exit 2 means a refused combination (`--new` or `--name` with `--session`, two
 agent flags, `--yolo` with `--no-yolo`), an unknown flag, or a missing value.
 Show the message and stop. The JSON gives
 `idea`, `placement` (`ask` | `new` | `session`), `session`, `name`, `repo`,
-`agent`, `dry_run`, `monitor_only`, `permission_mode`, `yolo`, and `trust`.
+`agent`, `dry_run`, `monitor_only`, `monitor`, `monitor_seconds`, `permission_mode`, `yolo`, and `trust`.
 Use `permission_mode` to decide whether to ask. Both `ask` and `standard`
 have `yolo` and `trust` set to false.
 
@@ -306,8 +307,7 @@ first-prompt argument. Remove the file after launch.
 
 ### 9. Monitor kickoff through Rex
 
-Print the launch receipt right away so the user has the session, worktree, and
-jump command while you watch:
+Print the receipt right away:
 
 ```
 Spun off: <idea, one line>
@@ -317,15 +317,18 @@ Spun off: <idea, one line>
   CLI trust: <not requested | applied | unsupported for claude, show cli_trust_note>
   Worktree: <path>  on  <branch>  (from origin/<default-branch>)
   Runs in:  <launch_dir>   (verified)
-  Watch:    auto-clearing kickoff blockers (5–10 min)   # or: monitor-only (surfacing blockers)
+  Watch:    auto-clearing kickoff blockers (5–10 min)   # or: monitor-only · off · for 1h · until done
   Jump:     rex -C <client> do session.select session_id=<id> window_id=<id>
 ```
 
-Then monitor the launched pane from session A across a **5 to 10 minute**
-kickoff window (all five agents: `claude`, `codex`, `muse`, `agy`, `borg1`, even when
-`--yolo` or `--trust` is set — Claude still prompts for workspace trust in a
-fresh worktree, and auth/crash/unsubmitted-brief failures can still occur)
-using bounded `watch` cycles:
+**`monitor: "none"`:** do not watch. Say that nobody is watching the new
+agent for prompts, and go to step 10.
+
+Otherwise watch the pane across a **5 to 10 minute**
+kickoff window (every agent, even with `--yolo` or `--trust`: Claude still prompts
+for workspace trust in a fresh worktree, and launches can fail)
+using bounded `watch` cycles. With `--monitor-for`, which counts from
+launch, cap each `--timeout` at the time left, then stop:
 
 ```bash
 uv run --script "$PLAN" watch --session <session_id> \
@@ -377,13 +380,12 @@ Handle each result:
   grace):** stop monitoring and report the failure with `screen_tail` and
   `last_exit` or paths. Never relaunch on top of it.
 
-**Using judgment on the 5–10 minute window:** stay near **5 minutes** when
-kickoff is smooth (trust cleared or unnecessary, brief accepted, active tool
-calls and edits flowing cleanly without repeated prompts). Stay up to
-**10 minutes** when startup was slow, prompts kept arriving, or the agent is
-still moving into early edit/test/shell phases where permission prompts tend to
-fire. Always stop early on clean completion, crash/exit, closed pane, a
-non-permission blocker, or a surfaced blocker in `--monitor-only`.
+**The 5–10 minute window:** stay near **5 minutes** when
+kickoff is smooth, up to **10 minutes** when startup was slow or prompts kept
+arriving. Stop early on completion, exit, closed pane, a
+non-permission blocker, or any blocker in `--monitor-only`.
+
+**`"duration"` or `"until_done"`:** report step 10, then follow [longer-monitoring.md](references/longer-monitoring.md).
 
 ### 10. Report kickoff outcome and offer the jump
 

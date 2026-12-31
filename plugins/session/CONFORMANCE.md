@@ -8,7 +8,7 @@ This record covers the internal skill helper CLIs shipped inside
 3. **`session-observe`** (`skills/session-observe/scripts/session-observe`)
 4. **`session-sweep`** (`skills/session-sweep/scripts/session-sweep`)
 
-*(Other helper scripts in this plugin — `spinoff-plan`, `session-move`,
+*(Other helper scripts in this plugin — `spinoff-plan`, `session-move`, `session-takeover`,
 `transcript_digest.py`, `session-park`'s read-only `park_check.py`, and `session-map` scripts — are scoped per-skill.)*
 
 ---
