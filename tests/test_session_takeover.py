@@ -312,3 +312,101 @@ def test_close_without_a_recorded_notice_needs_the_flag(tmp_path):
     with pytest.raises(st.TakeoverRefusal, match="notice"):
         st.close(receipt, HERE, f)
     assert st.close(receipt, HERE, f, without_notice=True)["agent_exited"]
+
+
+# ── review findings on PR 168 ────────────────────────────────────────────
+
+
+def rex_world(monkeypatch, argv0, rows=()):
+    monkeypatch.setattr(st, "rex_sessions", lambda: [{"session_id": "session:A", "label": "web"}])
+    monkeypatch.setattr(st, "inventory", lambda *a: list(rows))
+    monkeypatch.setattr(st.sm, "_run_json", lambda argv: {"host_id": "h"})
+    monkeypatch.setattr(st.sm, "list_blocks", lambda s: [
+        {"block_id": "block:1", "window_id": "window:1", "host_id": "h"}])
+    monkeypatch.setattr(st.sm, "list_windows", lambda s: [{"window_id": "window:1", "label": "tab"}])
+    monkeypatch.setattr(st.sm, "block_process", lambda s, b: {
+        "foreground": {"argv0": argv0, "pid": 5, "cwd": "/w"}})
+    return st.rex_candidates(OWN, "siblings", st.parse_args([]))
+
+
+def test_opencode_pane_is_named_as_unsupported(monkeypatch):
+    found, skipped = rex_world(monkeypatch, "/opt/bin/opencode")
+    assert found == [] and "OpenCode" in skipped[0] and "no agent running" not in skipped[0]
+
+
+def test_rex_candidate_keeps_the_export_command(monkeypatch):
+    monkeypatch.setattr(st, "pane_identity", lambda *a: ("m1", ""))
+    monkeypatch.setattr(st, "agent_state", lambda *a: "idle")
+    found, _ = rex_world(monkeypatch, "muse", [
+        {"tool": "muse", "id": "m1", "export_command": "muse export --session m1"}])
+    assert found[0]["export_command"] == "muse export --session m1"
+
+
+def test_own_title_does_not_stop_the_transcript_search(monkeypatch, tmp_path):
+    old = tmp_path / "old.jsonl"
+    old.write_text("we fixed the login page\n")
+    monkeypatch.setattr(st, "inventory", lambda *a: [
+        {"tool": "claude", "id": "me", "title": "find the login session"},
+        {"tool": "claude", "id": "old", "title": "Untitled", "transcript": str(old)}])
+    opts = st.parse_args(["login"])
+    got = st.find(OUT, opts, lambda scope: st.saved_candidates(opts, OUT))
+    assert [c["conversation_id"] for c in got["candidates"]] == ["old"]
+
+
+def test_unknown_own_id_does_not_hide_an_unidentified_sibling():
+    own = {**OWN, "agent": "muse", "conversation_id": None}
+    got, _ = run_find(own, {"siblings": [cand(None, tool="muse")]})
+    assert got["decision"] == "confirm_one"
+
+
+def test_failed_digest_is_refused(tmp_path):
+    with pytest.raises(st.TakeoverRefusal):
+        st.read_transcript("borg1", str(tmp_path / "missing.jsonl"))
+
+
+BOX = "done\n────\n❯ {}\n────\n  auto mode on"
+
+
+@pytest.mark.parametrize("typed, ok", [
+    ("Session moved. Reply only: Acknowledged.", True),
+    ("Session moved. Reply\n  only: Acknowledged.", True),
+    ("Session moved. Reply only: Acknowledged. wait, one more", False),
+    ("Session moved. Reply only: Acknowledged.\n  wait", False),
+    ("hold on Session moved. Reply only: Acknowledged.", False),
+])
+def test_input_box_must_hold_only_the_notice(typed, ok):
+    assert st.holds_only(BOX.format(typed), "Session moved. Reply only: Acknowledged.") is ok
+
+
+def test_text_submitted_together_with_the_notice_counts_as_typed(tmp_path):
+    f = Fake(tmp_path)
+    receipt = st.notify(target(f), HERE, f)
+    write(f.path, [user(receipt["notice"] + " and fix the footer")])
+    with pytest.raises(st.TakeoverRefusal, match="typed"):
+        st.close(receipt, HERE, f)
+
+
+def test_close_needs_consent_when_later_input_cannot_be_checked(tmp_path):
+    f = Fake(tmp_path)
+    receipt = st.notify(target(f, tool="borg1"), HERE, f)
+    with pytest.raises(st.TakeoverRefusal, match="input-unchecked"):
+        st.close(receipt, HERE, f)
+    assert st.close(receipt, HERE, f, input_unchecked=True)["agent_exited"]
+
+
+@pytest.mark.parametrize("without_notice", [False, True])
+def test_close_refuses_over_an_unsent_draft(tmp_path, without_notice):
+    f = Fake(tmp_path)
+    receipt = st.notify(target(f), HERE, f)
+    f.screen_ = "❯ half typed"
+    with pytest.raises(st.TakeoverRefusal, match="unsent"):
+        st.close(receipt, HERE, f, without_notice=without_notice)
+    assert f.closed is None
+    assert st.close(receipt, HERE, f, without_notice, screen_checked=True)["agent_exited"]
+
+
+def test_close_without_notice_accepts_the_candidate_itself(tmp_path):
+    f = Fake(tmp_path)
+    with pytest.raises(st.TakeoverRefusal, match="notice"):
+        st.close(target(f), HERE, f)
+    assert st.close(target(f), HERE, f, without_notice=True)["agent_exited"]

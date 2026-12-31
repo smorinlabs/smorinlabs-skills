@@ -41,7 +41,9 @@ session", "my other session hit its limit, pick it up here". NOT listing session
 
 - Muse and OpenCode transcripts are read through each tool's export command.
 - In Muse, Antigravity, and borg1 it cannot tell whether someone typed after the
-  notice; before closing it checks only that the agent is idle.
+  notice, so it asks you again before closing the tab.
+- An OpenCode tab in Rex cannot be messaged or closed. Its saved session can
+  still be taken over.
 - A Rex pane on another computer cannot be taken over.
 
 **Requires:** `uv` or Python 3.11+, and the other skills of the session plugin.

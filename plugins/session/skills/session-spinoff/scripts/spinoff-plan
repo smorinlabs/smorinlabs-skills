@@ -677,6 +677,8 @@ def watch_pane(
                                screen_tail=tail, screen_hash=screen_hash)
 
         reported = screen_hash == since_hash
+        if not reported:
+            since_hash = None  # the same screen appearing again later is a new event
         cls = classify_screen(tail, ignore_kinds=ignore_kinds)
         if cls["blocker_kind"] is not None and not reported:
             return _result("blocker_detected", False, launch=launch,

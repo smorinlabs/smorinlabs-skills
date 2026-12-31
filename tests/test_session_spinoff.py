@@ -1125,3 +1125,10 @@ def test_watch_does_not_report_an_already_reported_screen_again():
     assert again["status"] == "active" and again["elapsed_seconds"] >= 60
     moved = _watch([blocked, blocked, "Do you want to delete it?"], first["screen_hash"])
     assert moved["status"] == "blocker_detected" and moved["elapsed_seconds"] < 60
+
+
+def test_watch_reports_a_blocker_that_returns_after_the_screen_changed():
+    blocked = "Do you want to proceed?"
+    first = _watch([blocked], None)
+    again = _watch([blocked, "working", blocked], first["screen_hash"])
+    assert again["status"] == "blocker_detected"

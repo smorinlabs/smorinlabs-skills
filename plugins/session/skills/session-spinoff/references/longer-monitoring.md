@@ -18,12 +18,19 @@ uv run --script "$PLAN" watch --session <session_id> \
   start the next cycle. Pass `--since-hash` so a screen you already handled or
   reported stays quiet until it changes. Report each question for the user once.
 - **`duration`:** `monitor_seconds` counts from launch, kickoff included. When it
-  ends, report the agent's state and stop.
-- **`until_done`:** no time limit; start another cycle after each `active`. On
-  `idle`, check completion with the sibling `session-observe` helper: `resolve
-  --state-file <private file> --session <session_id> --window <window_id>`, then
-  `check-done` on that file. Stop when it reports the work done, and give its
-  evidence. An idle prompt alone is not completion.
+  ends, report the agent's state and stop. Cap every cycle at the time left.
+- **`until_done`:** no time limit; start another cycle after each `active`.
+  Check completion on `idle`, and also on `active` when `idle_seconds` is 120 or
+  more, because `--since-hash` hides the idleness of a screen already handled.
+- **Checking completion:** an idle prompt alone is not completion. Run the sibling
+  `session-observe` helper: `resolve --state-file <private file> --session
+  <session_id> --window <window_id>`, then `check-done` on that file. Stop when it
+  reports the work done, and give its evidence. Its gate also demands cleanup,
+  which the brief does not, so stop too when both of these hold:
+  - its only blocking reasons are the worktree, branch, PR, or brot objects this
+    spinoff was meant to leave, never uncommitted files or a degraded check;
+  - you confirmed the brief's own definition of done against live state, such as
+    a pushed branch and an open PR with the requested change.
 - Both stop when the agent exits or its pane closes. Recheck once before
   reporting `gone`, because one failed Rex read looks the same.
 - If the user asks to stop watching, end the background command.

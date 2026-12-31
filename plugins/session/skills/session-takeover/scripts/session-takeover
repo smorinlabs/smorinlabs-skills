@@ -21,9 +21,12 @@ Verbs (JSON on stdout; a refusal prints to stderr and exits 2):
   notify [--screen-checked]     (one candidate from find, on stdin)
       Tell the old agent its work moved. Sends only when that agent waits at an
       empty input box, then checks that its transcript recorded the notice.
-  close [--without-notice]      (notify's receipt on stdin)
+  close [--without-notice] [--input-unchecked] [--screen-checked]
+                                (notify's receipt on stdin; with
+                                --without-notice, the candidate also works)
       Close the old pane, or its tab when it is the only pane. Refuses when the
-      old agent is working or the user typed there after the notice.
+      old agent is working, the user typed there after the notice, or its input
+      box may hold unsent text.
 
 It reuses the sibling skills session-move (panes, identity, turn state),
 session-agent-list (inventory), session-spinoff (screen prompts), and
@@ -211,7 +214,10 @@ def rex_candidates(own: dict, scope: str, opts: dict) -> tuple[list[dict], list[
             process = sm.block_process(s["session_id"], b["block_id"])
             agent = sm.detect_agent(process)
             if not agent:
-                skipped.append(f"{where}: no agent running")
+                argv0 = os.path.basename((process.get("foreground") or {}).get("argv0") or "")
+                skipped.append(f"{where}: " + (
+                    "runs OpenCode, whose panes are not supported; look for it with --scope saved"
+                    if argv0 == "opencode" else "no agent running"))
                 continue
             cid, note = pane_identity(agent, process, rows)
             row, fg = by_id.get((agent, cid)) or {}, process.get("foreground") or {}
@@ -220,6 +226,7 @@ def rex_candidates(own: dict, scope: str, opts: dict) -> tuple[list[dict], list[
                 "title": row.get("name") or row.get("title"), "cwd": fg.get("cwd"),
                 "state": agent_state(agent, fg.get("pid"), row.get("transcript")),
                 "updated": row.get("updated"), "transcript": row.get("transcript"),
+                "export_command": row.get("export_command"),
                 "pid": fg.get("pid"), "session_id": s["session_id"], "session": s.get("label"),
                 "window_id": window, "window": labels.get(window), "block_id": b["block_id"],
                 "panes": sum(x.get("window_id") == window for x in blocks)})
@@ -234,13 +241,19 @@ def contains(path: str, phrase: bytes) -> bool:
         return False
 
 
-def saved_candidates(opts: dict) -> tuple[list[dict], list[str]]:
+def is_self(c: dict, own: dict) -> bool:
+    return own["conversation_id"] is not None and \
+        (c["tool"], c["conversation_id"]) == (own["agent"], own["conversation_id"])
+
+
+def saved_candidates(opts: dict, own: dict) -> tuple[list[dict], list[str]]:
     rows = inventory(*(["--tool", opts["tool"]] if opts["tool"] else []))
     out = [{"where": "saved", "tool": r["tool"], "conversation_id": r["id"],
             "title": r.get("name") or r.get("title"), "cwd": r.get("spawn_dir"),
             "state": {"yes": "running", "no": "not running"}.get(r.get("live"), "unknown"),
             "updated": r.get("updated"), "transcript": r.get("transcript"), "pid": r.get("pid"),
             "export_command": r.get("export_command")} for r in rows]
+    out = [c for c in out if not is_self(c, own)]
     query = opts["query"]
     if query and not any(matches(c, query) for c in out):
         newest = sorted(out, key=lambda c: c["updated"] or "", reverse=True)[:CONTENT_SEARCH_FILES]
@@ -264,7 +277,7 @@ def find(own: dict, opts: dict, search, only: str | None = None) -> dict:
         pool, notes = search(scope)
         skipped += notes
         found = [c for c in pool
-                 if (c["tool"], c["conversation_id"]) != (own["agent"], own["conversation_id"])
+                 if not is_self(c, own)
                  and opts["tool"] in (None, c["tool"]) and matches(c, opts["query"])]
         if found:
             break
@@ -337,9 +350,12 @@ def read_transcript(tool: str, path: str, last: int = 12) -> dict:
     if tool in ("agy", "borg1"):
         digest = SKILLS / "session-recap" / "scripts" / "transcript_digest.py"
         run = [subprocess.run([sys.executable, "-B", str(digest), path, *extra],
-                              capture_output=True, text=True, timeout=60).stdout
+                              capture_output=True, text=True, timeout=60)
                for extra in (["--last", str(last)], ["--prompts-only"])]
-        return {"format": "digest", "digest": run[0], "prompts_digest": run[1]}
+        failed = next((r for r in run if r.returncode), None)
+        if failed:
+            raise TakeoverRefusal(f"could not read the transcript: {failed.stderr.strip()[-300:]}")
+        return {"format": "digest", "digest": run[0].stdout, "prompts_digest": run[1].stdout}
     if tool not in ("claude", "codex"):
         raise TakeoverRefusal(f"cannot read a {tool} transcript directly; use the candidate's export_command")
     prompts, replies, dirs, calls, error, after = [], [], [], {}, None, False
@@ -383,6 +399,24 @@ def screen_check(text: str) -> dict:
             "screen_tail": "\n".join(lines[-12:])}
 
 
+def _squash(text: str) -> str:
+    return "".join(text.split())
+
+
+def holds_only(screen: str, text: str) -> bool:
+    """Does the input box hold exactly this text? An agent may wrap it over several lines."""
+    lines = screen.split("\n")
+    starts = [i for i, ln in enumerate(lines) if ln.strip()[:1] and ln.strip()[0] in INPUT_GLYPHS]
+    if not starts:
+        return False
+    box = [lines[starts[-1]].strip()[1:]]
+    for ln in lines[starts[-1] + 1:]:
+        if not ln.strip() or ln.strip()[0] in "─━═╰└▀▁▔":
+            break
+        box.append(ln)
+    return _squash("".join(box)) == _squash(text)
+
+
 class Pane:
     """The old session's Rex pane."""
 
@@ -415,6 +449,9 @@ class Pane:
         if sp._run_text(["rex", "send", *at, text]) is None:
             return False
         time.sleep(0.5)
+        if not holds_only(self.screen(t), text):
+            raise TakeoverRefusal("the old pane's input box does not hold exactly the notice, so Enter was not "
+                                  "pressed. The unsent notice may still be there; look at that pane")
         return sp._run_text(["rex", "send-key", *at, "enter"]) is not None
 
     def close(self, t: dict) -> bool:
@@ -471,16 +508,19 @@ def notify(t: dict, here: dict, pane, screen_checked: bool = False) -> dict:
     return {"token": token, "recorded": recorded, "notice": text, "target": t}
 
 
-def typed_since(t: dict, token: str) -> bool | None:
+def typed_since(t: dict, token: str, text: str) -> bool | None:
     """Did the user type in the old session after the notice? None when its format is not read here."""
     if t["tool"] not in ("claude", "codex"):
         return None
     prompts = [text for kind, _, text, _ in events(t["tool"], t["transcript"]) if kind == "prompt"]
-    at = [i for i, text in enumerate(prompts) if token in text]
-    return bool(at) and at[-1] < len(prompts) - 1
+    at = [i for i, prompt in enumerate(prompts) if token in prompt]
+    return not at or at[-1] < len(prompts) - 1 or _squash(prompts[at[-1]]) != _squash(text)
 
 
-def close(receipt: dict, here: dict, pane, without_notice: bool = False) -> dict:
+def close(receipt: dict, here: dict, pane, without_notice: bool = False,
+          input_unchecked: bool = False, screen_checked: bool = False) -> dict:
+    if "target" not in receipt:  # a candidate from find: no notice was sent
+        receipt = {"target": receipt, "recorded": False}
     t = receipt["target"]
     if not receipt.get("recorded") and not without_notice:
         raise TakeoverRefusal("the old session has no recorded takeover notice; pass --without-notice "
@@ -491,9 +531,17 @@ def close(receipt: dict, here: dict, pane, without_notice: bool = False) -> dict
         why = {"background": "still has a background shell running", "busy": "is still working"}.get(
             state, "may still be working (state unknown)")
         raise TakeoverRefusal(f"the old agent {why}; nothing was closed")
-    typed = typed_since(t, receipt["token"]) if receipt.get("recorded") else None
+    typed = typed_since(t, receipt["token"], receipt["notice"]) if receipt.get("recorded") else None
     if typed:
         raise TakeoverRefusal("someone typed in the old session after the notice; nothing was closed")
+    if receipt.get("recorded") and typed is None and not input_unchecked:
+        raise TakeoverRefusal(f"cannot check whether someone typed in a {t['tool']} session after the notice; "
+                              "pass --input-unchecked only when the user agrees to close it anyway")
+    look = screen_check(pane.screen(t))
+    if (look["menu"] or look["prompt"] or look["draft"]) and not screen_checked:
+        raise TakeoverRefusal("the old pane may hold unsent text or an open prompt; nothing was closed. Read the "
+                              "screen, and pass --screen-checked only if its input box is empty or shows "
+                              f"placeholder text. Screen:\n{look['screen_tail']}")
     if not pane.close(t):
         raise TakeoverRefusal("Rex did not close the old pane")
     return {"closed": "pane" if t["panes"] > 1 else "tab", "typed_since_notice": typed,
@@ -528,7 +576,9 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--transcript", required=True)
     r.add_argument("--last", type=int, default=12)
     sub.add_parser("notify").add_argument("--screen-checked", action="store_true")
-    sub.add_parser("close").add_argument("--without-notice", action="store_true")
+    c = sub.add_parser("close")
+    for flag in ("--without-notice", "--input-unchecked", "--screen-checked"):
+        c.add_argument(flag, action="store_true")
     ns = p.parse_args(argv)
     try:
         if ns.verb in ("args", "find"):
@@ -541,14 +591,14 @@ def main(argv: list[str] | None = None) -> int:
                 raise TakeoverRefusal("not running in Rex, so there are no sibling panes")
             if ns.scope in ("siblings", "rex") and opts["rex"] is False:
                 raise TakeoverRefusal(f"--scope {ns.scope} conflicts with --no-rex")
-            result = find(own, opts, lambda scope: saved_candidates(opts) if scope == "saved"
+            result = find(own, opts, lambda scope: saved_candidates(opts, own) if scope == "saved"
                           else rex_candidates(own, scope, opts), ns.scope)
         elif ns.verb == "read":
             result = read_transcript(ns.tool, ns.transcript, ns.last)
         else:
             data, here = json.load(sys.stdin), here_now(locate_self(os.environ))
             result = notify(data, here, Pane(), ns.screen_checked) if ns.verb == "notify" \
-                else close(data, here, Pane(), ns.without_notice)
+                else close(data, here, Pane(), ns.without_notice, ns.input_unchecked, ns.screen_checked)
     except (TakeoverRefusal, OSError, json.JSONDecodeError) as exc:
         print(f"session-takeover: {exc}", file=sys.stderr)
         return 2

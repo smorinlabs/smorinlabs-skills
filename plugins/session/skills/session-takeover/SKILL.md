@@ -112,6 +112,8 @@ session and tab, and the time, and tells the old agent not to continue.
 
 - **`recorded: true`:** the notice is in the old transcript.
 - **`recorded: false`:** say it could not be confirmed. Do not send it again.
+- **Refused because the input box does not hold exactly the notice:** someone may
+  be typing there. Enter was not pressed, so ask the user to look at that tab.
 - **Refused with a menu:** often a usage-limit menu. Ask the user to dismiss it.
 - **Refused for a prompt or draft:** read the returned screen. Add
   `--screen-checked` only when the input box is empty or shows placeholder text.
@@ -137,9 +139,19 @@ found, then ask whether to close the tab. On yes:
 uv run --script "$TAKE" close < receipt.json; echo "exit=$?"
 ```
 
-It closes only the agent's pane when the tab has others, and refuses if the old
-agent is working or someone typed there after the notice. Use `--without-notice`
-only when the user agreed to close it without one. Report `agent_exited: false`
+It closes only the agent's pane when the tab has others. It refuses if the old
+agent is working, someone typed there after the notice, or its input box may hold
+unsent text. Add a flag only for the refusal it answers:
+
+- `--screen-checked`: you read the returned screen, and the input box is empty or
+  shows placeholder text. Never close over text the user typed.
+- `--input-unchecked`: for Muse, Antigravity, and borg1 the helper cannot see
+  later input. Tell the user that, and add it only if they still want to close.
+- `--without-notice`: no notice was recorded, and the user agreed to close
+  anyway. If `notify` was refused, `receipt.json` is empty, so pass
+  `candidate.json` instead.
+
+Report `agent_exited: false`
 plainly. The transcript, branches, and worktrees stay.
 
 Outside Rex there is nothing to close. If the old session was still open in a

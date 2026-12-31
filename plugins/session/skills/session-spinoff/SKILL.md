@@ -379,13 +379,13 @@ Handle each result:
   grace):** stop monitoring and report the failure with `screen_tail` and
   `last_exit` or paths. Never relaunch on top of it.
 
-**Using judgment on the 5–10 minute window:** stay near **5 minutes** when
-kickoff is smooth. Stay up to **10 minutes** when startup was slow or prompts
-kept arriving. Always stop early on clean completion, exit, closed pane, a
-non-permission blocker, or a surfaced blocker in `--monitor-only`.
+**The 5–10 minute window:** stay near **5 minutes** when
+kickoff is smooth, up to **10 minutes** when startup was slow or prompts kept
+arriving. Stop early on completion, exit, closed pane, a
+non-permission blocker, or any blocker in `--monitor-only`.
 
-**`monitor: "duration"` or `"until_done"`:** after kickoff, report step 10, then
-follow [longer-monitoring.md](references/longer-monitoring.md).
+**`monitor: "duration"`:** never watch past `monitor_seconds`, even in kickoff.
+For it and `"until_done"`, report step 10, then follow [longer-monitoring.md](references/longer-monitoring.md).
 
 ### 10. Report kickoff outcome and offer the jump
 
