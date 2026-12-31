@@ -207,3 +207,37 @@ one `index` line, and `index` prints
    bounded suggestions (other roots to add to config, `repo-finder init`
    hint). A partially-failed remote search exits `1` instead — "couldn't
    fully check" is never reported as "absent".
+
+# repo-index-update: CLI interface spec
+
+The second script of this plugin, installed as its own skill. It changes index
+entries; `repo-finder` only reads them. Same profile, tier, config lookup, and
+global flags as above. It needs an `[index]` section, except for `facts`.
+
+| Command | Purpose |
+|---|---|
+| `facts <owner/name>...` | Print `[{github, readme_sha, readme_excerpt}]` as JSON; the excerpt has at most 4000 characters |
+| `add <owner/name> --summary S --topics a,b --kind K` | Add one draft entry |
+| `add --from FILE` | Add several in one commit, from a JSON array of `{full_name, summary, topics, kind}` |
+| `edit <owner/name> [--summary S] [--topics a,b] [--kind K] [--override-reviewed]` | Change curated fields. `readme_sha` is updated only with `--summary` |
+| `review <owner/name>...` | Mark entries as approved by their owner |
+| `check` | Print `{unindexed, renamed, outdated, inaccessible}` as JSON; change nothing |
+| `refresh [<owner/name>...]` | Update GitHub facts, for all entries by default; never changes `curated` |
+
+| Exit | Meaning | Error codes |
+|---|---|---|
+| `0` | Done, already indexed, or nothing to change | |
+| `1` | Runtime failure; nothing was recorded | `push_rejected`, `push_conflict`, `private_into_public`, `index_unavailable`, `entry_conflict`, `remote_lookup_failed`, `config_error` |
+| `2` | Usage error, including an invalid summary, topic, kind, or draft file | |
+| `3` | Repo not on GitHub, or not in the index | `not_found` |
+| `4` | `gh` is not signed in | `auth_required` |
+| `5` | The entry is reviewed and locked | `entry_reviewed` |
+
+**Publishing.** Fetch, create a temporary detached worktree at the remote default
+branch, apply the change, commit only the affected files, and push without force.
+If the remote branch moved, start again, at most three times. If it did not move,
+a rule rejected the push: stop and show git's message. The temporary worktree is
+always removed, and the clone is fast-forwarded when it can be.
+
+**Identity.** Entries match on `github.id`, so `add` is a no-op for an indexed
+repo under any name, and `refresh` moves the file of a renamed one.

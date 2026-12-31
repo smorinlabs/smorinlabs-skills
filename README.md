@@ -153,6 +153,7 @@ zero-dependency uv Python CLI (CLI Design Standard conformant).
 | Skill | Does | Details |
 |---|---|---|
 | `repo-finder` | Resolves a repo name to every local copy with orientation facts (path, origin, default branch, checkout-vs-worktree kind with the worktree's main repo, branch, dirty state, tooling) via a config-bounded multi-root scan, deterministically ranked; falls back to the user's configured GitHub orgs over `gh` REST-first and returns the exact `owner/name` plus a ready `git clone` command. With an optional repo index, also finds a repo by what it does. Replaces token-expensive `ls`/`find` cascades and repeated `gh repo view` identity checks. | [docs/skills/repo-finder.md](docs/skills/repo-finder.md) |
+| `repo-index-update` | Adds, corrects, checks, and reviews entries of the optional repo index that `repo-finder` searches. The agent drafts summaries and topics from READMEs; the script pushes one commit per change without force. Reviewed entries are locked. | [docs/skills/repo-index-update.md](docs/skills/repo-index-update.md) |
 
 ### question-walkthrough
 

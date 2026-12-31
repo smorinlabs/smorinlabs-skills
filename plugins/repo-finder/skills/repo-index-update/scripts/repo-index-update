@@ -31,7 +31,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 PROG = "repo-index-update"
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 PUSH_ATTEMPTS = 3
 PUSH_LIMIT = 60         # seconds allowed for one push or fetch
 GH_PARALLEL = 8         # GitHub requests at the same time
