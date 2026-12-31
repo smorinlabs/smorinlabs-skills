@@ -30,7 +30,8 @@ def marker(index):
 
 @pytest.mark.parametrize("url", [
     "https://github.com/Example-Org/Alpha", "https://github.com/example-org/alpha.git",
-    "git@github.com:example-org/alpha.git", "ssh://git@github.com/example-org/alpha.git"])
+    "git@github.com:example-org/alpha.git", "ssh://git@github.com/example-org/alpha.git",
+    "https://www.github.com/example-org/alpha/"])
 def test_github_slug_normalizes(rf, url):
     assert rf.github_slug(url) == "example-org/alpha"
 

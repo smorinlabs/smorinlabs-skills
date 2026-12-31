@@ -178,7 +178,7 @@ def index_settings(cfg: dict, as_json: bool = False) -> dict | None:
 
 
 GITHUB_URL = re.compile(
-    r"(?:https?://(?:[^/@]+@)?github\.com/|git@github\.com:|ssh://(?:git@)?github\.com/)"
+    r"(?:https?://(?:[^/@]+@)?(?:www\.)?github\.com/|git@github\.com:|ssh://(?:git@)?github\.com/)"
     r"([^/\s]+)/([^/\s]+?)(?:\.git)?/?", re.IGNORECASE)
 
 
