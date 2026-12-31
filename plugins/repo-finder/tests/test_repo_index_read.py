@@ -555,3 +555,18 @@ def test_index_hit_shows_url_and_languages(world):
 def test_control_characters_are_not_printed(world):
     w = world(entry("example-org/duo", 1, summary="Clears \x1b[2J the screen."))
     assert "\x1b" not in w.run("index").stdout + w.run("find", "clears").stdout
+
+
+def test_explicit_refresh_recovers_from_a_bad_manifest(world):
+    w = world(entry("example-org/alpha", 1))
+    other, manifest = w.index["other"], w.index["other"] / "index.json"
+    good = manifest.read_text()
+    manifest.write_text("{")
+    push_entry(w.index, entry("example-org/beta", 2))
+    assert w.run("index").returncode == 1
+    manifest.write_text(good)
+    git("commit", "-q", "-am", "repair", cwd=other)
+    git("push", "-q", "origin", "main", cwd=other)
+    r = w.run("index")
+    assert r.returncode == 1 and "--refresh" in r.stderr
+    assert w.run("index", "--refresh").returncode == 0

@@ -662,11 +662,16 @@ def open_index(settings: dict, mode: str) -> tuple[list[dict] | None, str | None
     """(entries, problem). Entries are None when the index is unusable. A problem
     beside entries means that some may be missing or out of date."""
     state, stale = index_state(settings), None
-    if state == "ok":
+    # Without a valid manifest nothing shows that this clone is an index, so only
+    # an explicit --refresh may change it. That also picks up a repaired manifest.
+    if state == "ok" or (state == "unsupported" and mode == "force"):
         stale = refresh_index(settings, mode)
         state = index_state(settings)
     if state != "ok":
-        return None, index_problem(settings, state)
+        problem = index_problem(settings, state)
+        if state == "unsupported" and mode != "force":
+            problem += "; run `repo-finder index --refresh` to look for a newer one"
+        return None, f"{problem}; {stale}" if stale else problem
     if stale:
         seconds = refresh_age(settings["path"])
         when = ("never refreshed" if seconds is None
