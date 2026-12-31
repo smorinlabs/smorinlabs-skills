@@ -11,7 +11,7 @@ PLUGIN = Path(__file__).resolve().parents[1] / "plugins/session"
 SOURCE = PLUGIN / "references/brot-handoff.md"
 REF = "references/_shared/brot-handoff.md"
 PROBE = "command -v brot >/dev/null 2>&1"
-SHELL = ("session-spinoff", "session-handoff", "session-loose-ends")
+SHELL = ("session-spinoff", "session-handoff", "session-loose-ends", "session-park")
 
 
 @pytest.mark.parametrize("name", (*SHELL, "session-status"))

@@ -402,7 +402,7 @@ started): cache tier, primarily for remote facts.
 ---
 
 ## [>] Project P23: repo-finder phase 2 — remote-only TTL cache (plugin v0.3.0; shrinks after P24 — search-filtered find no longer needs org-list caching)
-**Replaced by P89**: an optional repo index answers the same lookups and also finds repos by meaning.
+**Replaced by P90**: an optional repo index answers the same lookups and also finds repos by meaning.
 
 **Goal**: Cache the one thing v1 still fetches live from the network: gh org repo listings.
 Store per-org as `$XDG_CACHE_HOME/repo-finder/orgs/<org>.json` with a `fetched_at` stamp;
@@ -3042,7 +3042,25 @@ keep evidence tied to the story, and inspect a rendered explanation.
 
 ---
 
-## [~] Project P89: Optional repo index for repo-finder (0.2.2 → 0.4.0)
+## [x] Project P89: Park unfinished projects with one recovery record
+
+**Goal** — Preserve recoverable work and the reasoning behind it across code,
+research, decision materials and manual tasks. Let the next session resume
+from one verified record before optional cleanup or closure.
+
+### Tests & Tasks
+
+- [x] [P89-T01] Add `session-park` to the session plugin, distinguish it from routine cleanup and document the modes.
+- [x] [P89-T02] Define the recovery record, research storage decision, branch selection, asset verification and interrupted-run behavior.
+- [x] [P89-T03] Add a read-only remote tip and restored file verifier. Generate session 0.32.0 manifests.
+- [x] [P89-TS01] Exercise a standalone copy, stale branch evidence, partial upload, retry, altered files and invalid inventories in `tests/test_session_park.py`.
+- [x] [P89-TS02] In a fresh local clone, read the default-branch record, find the pending decision and device step, recover unmerged code by commit, and verify two comparison files restored from a ZIP.
+- [x] [P89-TS03] A Codex agent in Rex parked a disposable project with read-only Git metadata. The reviewing agent used the portable record, ZIP, checksum and manifest in an empty directory. All six files matched, both Python checks passed, and the record retained the failed pilot, pending decision and manual device test. The agent correctly reported local-only recovery and uncommitted work.
+- [x] [P89-TS04] In one session, park a synthetic kiosk prototype locally. Recover the unmerged code from a Git bundle, compare the ZIP with the original evidence, run the restored code and verify the pending decision and device instructions. No off-machine backup was tested.
+
+---
+
+## [~] Project P90: Optional repo index for repo-finder (0.2.2 → 0.4.0)
 
 **Goal**: Find a repo by what it does, not only by name. `repo-finder` reads an
 optional index repo named in an `[index]` config section, and a separate skill,
@@ -3054,11 +3072,11 @@ optional index repo named in an `[index]` config section, and a separate skill,
 
 ### Tests & Tasks
 
-- [x] [P89-TS01] Tests first for reading, refreshing and searching the index, with local git remotes and a stubbed `gh`.
-- [x] [P89-T01] Read and refresh the index; document the entry format.
-- [x] [P89-T02] `repo-finder index`, `--unindexed`, and index hits in `find`.
-- [x] [P89-T03] Teach the skill the search order and the download question; plugin 0.3.0.
-- [x] [P89-TS02] Tests first for the writer: retries, rule rejections, simultaneous adds, and locked entries.
-- [x] [P89-T04] `repo-index-update` script.
-- [x] [P89-T05] `repo-index-update` skill; plugin 0.4.0.
-- [ ] [P89-TS03] Ask descriptive questions with known answers against a full index.
+- [x] [P90-TS01] Tests first for reading, refreshing and searching the index, with local git remotes and a stubbed `gh`.
+- [x] [P90-T01] Read and refresh the index; document the entry format.
+- [x] [P90-T02] `repo-finder index`, `--unindexed`, and index hits in `find`.
+- [x] [P90-T03] Teach the skill the search order and the download question; plugin 0.3.0.
+- [x] [P90-TS02] Tests first for the writer: retries, rule rejections, simultaneous adds, and locked entries.
+- [x] [P90-T04] `repo-index-update` script.
+- [x] [P90-T05] `repo-index-update` skill; plugin 0.4.0.
+- [ ] [P90-TS03] Ask descriptive questions with known answers against a full index.

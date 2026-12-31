@@ -1,6 +1,6 @@
 ---
 name: session-loose-ends
-description: Sweep the session for loose ends such as uncommitted or unpushed work, stale worktrees, zombie background jobs, unkept promises, and tracking drift. Reports each with a recommendation and cleans up only what the user approves. Use when the user asks "any loose ends?", "anything to clean up?", or "tie this off". Not for auditing all open Rex sessions and windows across the machine into numbered close/clean/merge buckets (session-sweep), a full recap (session-recap), or cleaning up objects registered in brot (brot).
+description: Sweep the session for loose ends such as uncommitted or unpushed work, stale worktrees, zombie background jobs, unkept promises, and tracking drift. Reports each with a recommendation and cleans up only what the user approves. Use when the user asks "any loose ends?", "anything to clean up?", or "tie this off". For preserving an unfinished project with a verified recovery record use session-park. Not for auditing all open Rex sessions and windows across the machine into numbered close/clean/merge buckets (session-sweep), a full recap (session-recap), or cleaning up objects registered in brot (brot).
 ---
 
 # session-loose-ends
@@ -317,6 +317,9 @@ brot-handoff.md
 | "The sweep found four classes, so report four classes" | Sweep classes are where you looked. The report is sorted by what's owed. |
 
 ## See also
+
+- `session-park` — save work for later, verify code and assets, and capture
+  the next decision or manual step before optional cleanup.
 
 - `session-recap` — the read-only orienter ("where was I?"); use it when the
   user needs the story, not the broom. It reports the same four owed classes

@@ -1,5 +1,15 @@
 # Release Notes
 
+## v0.41.0 — 2026-12-30
+
+### Added
+
+- `session` 0.32.0 adds `session-park` to preserve unfinished code, research and decision materials. One recovery record explains why the work matters, what failed and which decision or manual step comes next. The skill verifies saved copies before optional cleanup and keeps its reporting tab open through the final check (#163).
+
+### Changed
+
+- `session-loose-ends` directs requests for a recoverable project snapshot to `session-park` (#163).
+
 ## v0.40.0 — 2026-12-30
 
 ### Added
