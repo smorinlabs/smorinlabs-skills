@@ -4,7 +4,7 @@ The public cross-platform plugin marketplace for **smorinlabs** — publishing a
 Claude Code marketplace (`.claude-plugin/marketplace.json`), an OpenAI Codex
 marketplace (`.agents/plugins/marketplace.json`), and Antigravity plugin
 manifests (`.agents/plugins.json` + `plugins/*/.antigravity-plugin/plugin.json`)
-from one tree. Seventeen plugins, forty-six skills. Plugin metadata lives in a
+from one tree. Seventeen plugins, forty-seven skills. Plugin metadata lives in a
 single source of truth (`plugin.meta.toml` per plugin); the per-platform
 manifests are generated, so they can't drift.
 
@@ -174,11 +174,12 @@ always-on digest users keep in their global instructions.
 
 ### session
 
-Eleven session tools — orient, sweep, hand off, glance, find, map, spin off, move, chain, observe, and fleet-triage.
+Twelve session tools — park, orient, sweep, hand off, glance, find, map, spin off, move, chain, observe, and fleet-triage.
 
 | Skill | Does | Details |
 |---|---|---|
 | `session-recap` | Orients you when returning to a coding session that went idle, compacted, or reopened cold: the arc, done vs open, live git/PR/worktree state, ranked next steps, and a close-or-continue verdict. Strictly read-only. | [docs/skills/session-recap.md](docs/skills/session-recap.md) |
+| `session-park` | Save unfinished work for later. Verify remote code and assets, record why decisions were made and what to do next, then optionally reclaim disk space or close selected tabs. | [docs/skills/session-park.md](docs/skills/session-park.md) |
 | `session-loose-ends` | The acting sibling of `session-recap`: sweeps working-state artifacts, running processes, unfulfilled promises, and tracking drift; reports each with evidence and a recommendation in both directions, then executes and verifies only what you confirmed item by item. | [docs/skills/session-loose-ends.md](docs/skills/session-loose-ends.md) |
 | `session-handoff` | Packages the current session into a self-contained handoff a fresh, zero-context session — often on another machine — can act on cold: the outcome, repo identity and paths, resume state, and the tacit context that dies on compaction. | [docs/skills/session-handoff.md](docs/skills/session-handoff.md) |
 | `session-status` | The mid-flight glance — a manually triggered, plain-language progress map of the active stream, with finished work rolled up and remaining work fine-grained where you stand; adds an ASCII kanban board of what's left when work runs in parallel or much remains. Probe-free and read-only. | [docs/skills/session-status.md](docs/skills/session-status.md) |

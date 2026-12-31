@@ -3037,3 +3037,21 @@ keep evidence tied to the story, and inspect a rendered explanation.
 - [x] [P88-T04] Add a shared Kokoro store, offline checks, voice samples and project pronunciation overrides.
 - [x] [P88-TS05] Test cross-project reuse, runtime changes and failed replacements with local fixtures.
 - [x] [P88-TS06] Render and listen to both examples using the real Kokoro models and verify the resulting captions and timing.
+
+---
+
+## [x] Project P89: Park unfinished projects with one recovery record
+
+**Goal** — Preserve recoverable work and the reasoning behind it across code,
+research, decision materials and manual tasks. Let the next session resume
+from one verified record before optional cleanup or closure.
+
+### Tests & Tasks
+
+- [x] [P89-T01] Add `session-park` to the session plugin, distinguish it from routine cleanup and document the modes.
+- [x] [P89-T02] Define the recovery record, research storage decision, branch selection, asset verification and interrupted-run behavior.
+- [x] [P89-T03] Add a read-only remote tip and restored file verifier. Generate session 0.32.0 manifests.
+- [x] [P89-TS01] Exercise a standalone copy, stale branch evidence, partial upload, retry, altered files and invalid inventories in `tests/test_session_park.py`.
+- [x] [P89-TS02] In a fresh local clone, read the default-branch record, find the pending decision and device step, recover unmerged code by commit, and verify two comparison files restored from a ZIP.
+- [x] [P89-TS03] A Codex agent in Rex parked a disposable project with read-only Git metadata. The reviewing agent used the portable record, ZIP, checksum and manifest in an empty directory. All six files matched, both Python checks passed, and the record retained the failed pilot, pending decision and manual device test. The agent correctly reported local-only recovery and uncommitted work.
+- [x] [P89-TS04] In one session, park a synthetic kiosk prototype locally. Recover the unmerged code from a Git bundle, compare the ZIP with the original evidence, run the restored code and verify the pending decision and device instructions. No off-machine backup was tested.

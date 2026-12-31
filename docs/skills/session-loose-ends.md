@@ -47,6 +47,8 @@ here?", "tie this off", returning to a thread wanting only the actionable
 state. Not "catch me up" (that's `session-recap`, which stays read-only) and
 not auditing all open Rex sessions and windows across the machine
 ([session-sweep](session-sweep.md)).
+Use [Session Park](session-park.md) to preserve an unfinished project, verify backups and leave one recovery record before optional cleanup.
+
 **Arguments:** none.
 
 ## Install
