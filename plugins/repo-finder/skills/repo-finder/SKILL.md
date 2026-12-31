@@ -36,7 +36,7 @@ stdlib-only (Python ≥3.11). Quote the path; never guess other locations.
 "$RF" orgs              # configured GitHub orgs (no network)
 "$RF" org <name>        # one org's repos (paged REST)
 "$RF" index             # the optional repo index, one line per repo
-"$RF" index --unindexed # GitHub repos that have no index entry yet
+"$RF" index --unindexed # repos of auto_add_owners that have no entry yet
 "$RF" init              # write a starter user config
 ```
 
@@ -52,9 +52,11 @@ The script matches words. You judge meaning. Work in this order:
    run `index`, read the whole list, and pick by meaning, including synonyms.
 3. Several candidates remain: read the READMEs of at most three.
 4. Nothing convincing: run `index --unindexed` and judge those repos too. A new
-   repo may not be indexed yet.
-5. Say "not found" only after steps 2 and 4. If either could not run, say that
-   the search was incomplete and why.
+   repo may not be indexed yet. This covers only the owners in `auto_add_owners`;
+   add `--owner <name>` to check another one.
+5. Say "not found" only after steps 2 and 4, and name the owners you checked. If
+   either step failed or warned on stderr, say that the search was incomplete
+   and why.
 
 `index` exits `3` when no index is configured. Then use `find` and `list` alone,
 and do not bring up the index.
@@ -70,17 +72,19 @@ gh repo clone <owner/name> "<path>"
 
 If the user declines, continue without the index and do not ask again this
 session. If stderr says the path is not a clone of the index, report that and
-change nothing there.
+change nothing there. If it says `schema_version` is missing or unsupported,
+suggest updating this skill.
 
 ## Repo not indexed
 
 This applies only to the repo the user meant, never to every match, and never to
 nested copies. A worktree counts as its main repo.
 
-- **Marked `not indexed (auto-add)`,** or listed by `index --unindexed`: finish
-  the lookup, then use the `repo-index-update` skill to add it and tell the user
-  in one line.
-- **Marked `not indexed` only:** offer to add it, at most once per session.
+- **Marked `not indexed (auto-add)`,** or listed by `index --unindexed` without
+  `--owner`: finish the lookup, then use the separate, optional
+  `repo-index-update` skill to add it, and tell the user in one line.
+- **Marked `not indexed` only,** or found with `--owner`: offer to add it, at
+  most once per session.
 - **`repo-index-update` is not installed:** mention the gap and do nothing else.
 
 A failed add never blocks what the user asked for.
@@ -115,7 +119,8 @@ tells its own story). Don't re-verify with `git remote -v` or `gh repo view`
   lookup failed for the orgs named on stderr, so the result is LOCAL-ONLY
   and may be incomplete. Do not conclude the repo doesn't exist; fix the
   gh problem or retry before deciding. The same code means that the configured
-  index was unusable or could not be refreshed; stderr says which.
+  index was unusable, partly unreadable, or could not be refreshed; stderr says
+  which.
 - `4` — remote tier needed but `gh` is unauthenticated; either run with
   `--no-remote` or ask the user to `gh auth login`.
 

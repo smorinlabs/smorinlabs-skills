@@ -21,7 +21,7 @@ LLM agent; output is token-optimized compact text by default, JSON on request.
 | `list` | Enumerate all repos across configured roots, one line each | `0` — empty set is success (R6.2) |
 | `orgs` | Show configured GitHub orgs (owned/member) from config; no network | `0` |
 | `org <name>` | List repos in one remote org (REST-first), bounded page | `3` if org unknown/empty answer from API distinguishes: unknown org `3`, empty list `0` |
-| `index` | List the optional repo index, one line per entry; `--unindexed` lists GitHub repos that have no entry yet | `0`; no `[index]` section `3`; index unusable `1` |
+| `index` | List the optional repo index, one line per entry; `--unindexed` lists repos of `auto_add_owners` that have no entry yet | `0`; no `[index]` section `3`; index unusable `1` |
 | `init` | Write a starter config to the user config path and print it; refuses to overwrite without `--force` | `0`; existing config without `--force` → `5` conflict |
 
 Depth 1 ≤ 3 (decision 11). Verbs are domain verbs (`find`, `init`) plus core
@@ -47,7 +47,7 @@ Per command:
 | `find` | `--root` | path, repeatable | — | extra scan root(s) for this run (R3.7) |
 | `find`, `index` | `--refresh` / `--no-refresh` | flags, mutually exclusive | refresh if the last one is over 10 minutes old | update the index clone now, or read it as it is (R5.9) |
 | `index` | `--owner` | name | all owners | only this owner's repos |
-| `index` | `--unindexed` | flag | — | repos of `auto_add_owners` (or of `--owner`) without an entry; read-only |
+| `index` | `--unindexed` | flag | — | repos of `auto_add_owners` (or of `--owner`) without an entry; read-only; no owners at all is a `config_error` |
 | `org` | `--limit` | int | `100` | bounded remote page (R10.3); hint on stderr when more exist |
 | `init` | `--force` | flag | — | overwrite existing config (R3.4 reserved `-f` not given a short here to keep the destructive-ish path deliberate) |
 
@@ -60,7 +60,7 @@ credential flags at all; GitHub auth is delegated to `gh` (R5.5).
 | Code | Meaning here |
 |---|---|
 | `0` | Success (including empty `list`) |
-| `1` | Runtime error — including a **degraded `find`** (R6.3 partial failure): local scan missed AND the GitHub lookup failed for one or more orgs, so the result is local-only and may be incomplete (JSON error code `remote_lookup_failed`, failed orgs named). Also a total `find` miss, or `index`, while the configured index is unusable or could not be refreshed (`index_unavailable`) |
+| `1` | Runtime error — including a **degraded `find`** (R6.3 partial failure): local scan missed AND the GitHub lookup failed for one or more orgs, so the result is local-only and may be incomplete (JSON error code `remote_lookup_failed`, failed orgs named). Also `index` with an unusable index, and a total `find` miss while the configured index is unusable, partly unreadable, or could not be refreshed (`index_unavailable`). `index` with a usable but stale clone prints it, warns, and exits `0` |
 | `2` | Usage error (unknown command/flag) — argparse native |
 | `3` | **Definitively** not found: every source that should have been searched actually was (`find`); unknown org (`org`); `index` without an `[index]` section |
 | `4` | Auth required (remote tier needed but `gh` unauthenticated) |
@@ -133,9 +133,9 @@ diagnostic and, if it ultimately defeats the lookup, surfaces as
 deviation, waived in `CONFORMANCE.md`).
 
 With an index configured, `find` matches also carry `indexed` (`true`, `false`,
-or `null` when the index is unusable), `auto_add` (not indexed, and its owner is
+or `null` when that is unknown: the index is unusable, or the repo has no GitHub origin), `auto_add` (not indexed, and its owner is
 in `auto_add_owners`), `labels[]`, `summary`, and `topics[]`. Index hits have
-`source: "index"`, `full_name`, `url`, `clone_url`, and `path`, which is the best
+`source: "index"`, `full_name`, `url`, `clone_url`, `languages`, and `path`, which is the best
 local copy or `null`. `index --json` prints whole entries; `index --unindexed
 --json` prints `{full_name, description, url}`. In text output a local match gains
 one `index` line, and `index` prints
@@ -146,11 +146,17 @@ one `index` line, and `index` prints
 - **Refresh:** `git fetch`, limited to 5 seconds and unable to prompt, then a
   fast-forward. It never stashes, resets, rebases, or switches branches. If it
   fails, the local copy is used and its age goes to stderr.
-- **No refresh for a local name match:** that path never uses the network.
+- **No refresh for a local name match:** that path uses the network only with
+  `--refresh`. It also lists an index entry of the same name from another owner.
 - **Matching:** every query word must appear in the name, description, summary, or
-  topics, ignoring case and treating `-`, `_`, and spaces alike.
+  topics, ignoring case and treating `-`, `_`, and spaces alike. A query of the
+  form `owner/name` matches the owner and name only.
 - **Ordering:** exact names first. Archived, placeholder, and test repos last.
-- **Never writes and never clones.** An index that is not downloaded is reported.
+- **Never changes entries and never clones.** A refresh only fast-forwards the
+  clone and records the time in its git directory. An index that is not
+  downloaded is reported.
+- **Unreadable entries** are skipped with a warning, and a miss is then
+  incomplete (exit `1`).
 - **`--unindexed` for a personal account** may miss private repos, because
   GitHub's `users/<name>/repos` endpoint returns only public ones.
 

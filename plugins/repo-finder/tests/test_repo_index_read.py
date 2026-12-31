@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from index_helpers import (FINDER, INDEX_URL, FakeGitHub, api_repo, build_index,
@@ -89,10 +90,18 @@ def test_malformed_entry_skipped(rf, index_tree, capsys):
     bad = index_tree["clone"] / "repos" / "example-org" / "broken.json"
     bad.write_text("{")
     (bad.parent / "shape.json").write_text('{"github": {"id": 9}, "curated": {}}')
-    names = [e["github"]["full_name"] for e in rf.load_entries(index_tree["clone"])]
-    assert names == ["example-org/alpha", "example-org/beta"]
-    err = capsys.readouterr().err
-    assert "broken.json" in err and "shape.json" in err
+    (bad.parent / "typed.json").write_text(
+        json.dumps(entry("example-org/typed", 8, description=42)))
+    (bad.parent / "noowner.json").write_text(
+        json.dumps(entry("noowner", 7)))
+    (bad.parent / "deep.json").write_text("[" * 200_000)
+    entries, skipped = rf.load_entries(index_tree["clone"])
+    assert [e["github"]["full_name"] for e in entries] == [
+        "example-org/alpha", "example-org/beta"]
+    assert len(skipped) == 5
+    for name in ("broken.json", "shape.json", "typed.json", "deep.json",
+                 "noowner.json"):
+        assert any(name in reason for reason in skipped)
 
 
 # --- refresh ---
@@ -100,7 +109,7 @@ def test_malformed_entry_skipped(rf, index_tree, capsys):
 def test_refresh_fast_forwards(rf, index_tree):
     push_entry(index_tree, entry("example-org/gamma", 3))
     assert rf.refresh_index(index_tree["settings"], "force") is None
-    names = [e["github"]["full_name"] for e in rf.load_entries(index_tree["clone"])]
+    names = [e["github"]["full_name"] for e in rf.load_entries(index_tree["clone"])[0]]
     assert "example-org/gamma" in names
 
 
@@ -124,7 +133,7 @@ def test_refresh_offline(rf, index_tree):
     before = marker(index_tree).stat().st_mtime
     shutil.rmtree(index_tree["bare"])
     assert rf.refresh_index(s, "force")
-    assert len(rf.load_entries(index_tree["clone"])) == 2
+    assert len(rf.load_entries(index_tree["clone"])[0]) == 2
     assert marker(index_tree).stat().st_mtime == before
 
 
@@ -151,6 +160,46 @@ def test_refresh_leaves_clone_alone(rf, index_tree, state):
     assert snapshot() == before
 
 
+def test_branch_is_checked_within_the_interval(rf, index_tree):
+    s = index_tree["settings"]
+    assert rf.refresh_index(s, "auto") is None
+    git("checkout", "-q", "-b", "other", cwd=index_tree["clone"])
+    assert "other" in rf.refresh_index(s, "auto")
+
+
+def test_refresh_never_stashes(rf, index_tree):
+    clone = index_tree["clone"]
+    git("config", "merge.autoStash", "true", cwd=clone)
+    mine = clone / "repos" / "example-org" / "alpha.json"
+    mine.write_text("my unsaved edit\n")
+    push_entry(index_tree, entry("example-org/alpha", 1, summary="Upstream."))
+    head = git("rev-parse", "HEAD", cwd=clone)
+    reason = rf.refresh_index(index_tree["settings"], "force")
+    assert "overwritten" in reason
+    assert mine.read_text() == "my unsaved edit\n"
+    assert git("rev-parse", "HEAD", cwd=clone) == head
+    assert git("stash", "list", cwd=clone) == ""
+
+
+def test_parallel_refreshes_all_succeed(rf, index_tree):
+    """Agents look repos up at the same time; git's ref lock must not turn that
+    into an incomplete search."""
+    for i in range(3):
+        push_entry(index_tree, entry("example-org/gamma", 3, summary=f"v{i}"))
+        with ThreadPoolExecutor(8) as pool:
+            results = list(pool.map(
+                lambda _: rf.refresh_index(index_tree["settings"], "force"), range(8)))
+        assert results == [None] * 8
+
+
+def test_timeout_lets_the_command_clean_up(rf, tmp_path):
+    """git removes its lock files on SIGTERM; after SIGKILL they would stay."""
+    lock = tmp_path / "lock"
+    rf.run_cmd(["sh", "-c", f"touch {lock}; trap 'rm {lock}; exit 1' TERM; "
+                "while :; do sleep 0.05; done"], timeout=0.5)
+    assert not lock.exists()
+
+
 def test_network_limit_kills_child_processes(rf):
     """git starts helpers that inherit its output pipe; killing only git would
     leave the call waiting for them."""
@@ -165,7 +214,7 @@ def test_network_limit_kills_child_processes(rf):
 @pytest.mark.parametrize("q,hit", [
     ("eye gaze", True), ("eye-gaze", True), ("gaze EYE", True),
     ("eye_gaze video", True), ("eye tracking", False),
-    ("example-org", False), ("example-org/duo", True), ("--", False)])
+    ("example-org", False), ("example-org/duo", True), ("team-b/duo", False), ("fixes/duo", False), ("--", False)])
 def test_entry_matches(rf, q, hit):
     e = {"github": {"full_name": "example-org/duo", "description": "Eye-gaze correction", "topics": []},
          "curated": {"summary": "Fixes gaze in video.", "topics": ["ios"]}}
@@ -422,3 +471,87 @@ def test_miss_points_to_the_full_listing(world):
     """Word matching misses synonyms; the agent has to judge the list itself."""
     r = world(entry("example-org/alpha", 1)).run("find", "zzz-nope")
     assert r.returncode == 3 and "repo-finder index" in r.stderr
+
+
+def test_skipped_entry_makes_a_miss_incomplete(world):
+    w = world(entry("example-org/duo", 1), entry("example-org/alpha", 2))
+    bad = w.index["clone"] / "repos" / "example-org" / "duo.json"
+    bad.write_text("{")
+    r = w.run("find", "duo", "--json", "--no-remote")
+    error = json.loads(r.stderr)["error"]
+    assert r.returncode == 1 and error["code"] == "index_unavailable"
+    assert "duo.json" in error["message"]
+    r = w.run("find", "alpha")
+    assert r.returncode == 0 and "duo.json" in r.stderr
+
+
+def test_unindexed_without_owners_is_not_an_empty_answer(world):
+    w = world(owners=[])
+    r = w.run("index", "--unindexed", "--json")
+    error = json.loads(r.stderr)["error"]
+    assert r.returncode == 1 and "auto_add_owners" in error["message"]
+
+
+def test_local_hit_also_names_same_repo_of_other_owner(world):
+    w = world(entry("example-org/tool", 1), entry("other/tool", 2),
+              entry("example-org/tool-kit", 3))
+    w.local("tool", "https://github.com/other/tool.git")
+    w.networkless()
+    hits = [(h["source"], h.get("full_name")) for h in w.json("find", "tool")]
+    assert hits == [("local", None), ("index", "example-org/tool")]
+
+
+def test_config_error_in_json(world):
+    w = world()
+    w.config.write_text(w.base + '[index]\npath = "x"\n')
+    for command in (["index"], ["find", "x"]):
+        r = w.run(*command, "--json")
+        assert r.returncode == 1
+        assert json.loads(r.stderr)["error"]["code"] == "config_error"
+
+
+def test_remote_hit_with_unusable_index_says_unknown(world):
+    w = world()
+    w.configure(path=w.index["tmp"] / "missing")
+    w.search_finds("example-org/foo")
+    hit = w.json("find", "foo")[0]
+    assert hit["indexed"] is None and hit["auto_add"] is False
+
+
+@pytest.mark.parametrize("origin", [None, "git@work-alias:example-org/alpha.git"])
+def test_unknown_origin_is_not_called_unindexed(world, origin):
+    w = world(entry("example-org/alpha", 1))
+    w.local("mine", origin)
+    assert "index" not in w.run("find", "mine").stdout.replace(str(w.root), "")
+    assert w.json("find", "mine")[0]["indexed"] is None
+
+
+def test_explicit_refresh_applies_to_local_hits(world):
+    w = world(entry("example-org/alpha", 1, summary="Old."))
+    w.local("alpha", "https://github.com/example-org/alpha.git")
+    push_entry(w.index, entry("example-org/alpha", 1, summary="New."))
+    assert "New." in w.run("find", "alpha", "--refresh").stdout
+
+
+def test_gh_timeout_keeps_index_hits(rf, world, monkeypatch, capsys):
+    w = world(entry("example-org/duo", 1, summary="Corrects eye gaze."))
+    (w.gh.dir / "gh").write_text(
+        '#!/bin/sh\ncase "$*" in *search/*|*/repos*) sleep 20;; esac\n')
+    monkeypatch.setattr(rf, "GH_LIMIT", 1)
+    monkeypatch.setattr(rf.sys, "argv", ["repo-finder", "--config", str(w.config),
+                                         "find", "eye gaze"])
+    assert rf.main() == 0
+    out, err = capsys.readouterr()
+    assert "example-org/duo" in out and "GitHub was not fully checked" in err
+
+
+def test_index_hit_shows_url_and_languages(world):
+    w = world(entry("example-org/duo", 1, summary="Corrects eye gaze.",
+                    languages={"Swift": 90, "Metal": 10}))
+    out = w.run("find", "eye gaze").stdout
+    assert "https://github.com/example-org/duo  Swift 90%, Metal 10%" in out
+
+
+def test_control_characters_are_not_printed(world):
+    w = world(entry("example-org/duo", 1, summary="Clears \x1b[2J the screen."))
+    assert "\x1b" not in w.run("index").stdout + w.run("find", "clears").stdout
