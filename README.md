@@ -4,7 +4,7 @@ The public cross-platform plugin marketplace for **smorinlabs** — publishing a
 Claude Code marketplace (`.claude-plugin/marketplace.json`), an OpenAI Codex
 marketplace (`.agents/plugins/marketplace.json`), and Antigravity plugin
 manifests (`.agents/plugins.json` + `plugins/*/.antigravity-plugin/plugin.json`)
-from one tree. Seventeen plugins, forty-five skills. Plugin metadata lives in a
+from one tree. Seventeen plugins, forty-six skills. Plugin metadata lives in a
 single source of truth (`plugin.meta.toml` per plugin); the per-platform
 manifests are generated, so they can't drift.
 
@@ -138,11 +138,12 @@ Themed-HTML toolkit, three pure skills — controlled entirely in natural langua
 
 ### explain
 
-Concrete-anchored explanation shorthand.
+Explain a subject in chat or turn it into a narrated video.
 
 | Skill | Does | Details |
 |---|---|---|
 | `explain` | Answers `/explain <thing>` in a fixed anatomy — what it is, just-enough context, a real before/after example, the payoff — with options/deeper/steps modes inferred from the target (explicit argument wins), and follow-up aware: a bare `explain` after an explanation diagnoses what's blocking action (step back to the bigger picture, clearer language, sharper example) and rewrites rather than repeats. | [docs/skills/explain.md](docs/skills/explain.md) |
+| `video-explain` | Plans or produces a narrated explainer. Chooses what to show from the viewer’s question and checks sources, captions and the exported video. | [docs/skills/video-explain.md](docs/skills/video-explain.md) |
 
 ### repo-finder
 

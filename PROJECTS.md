@@ -3017,3 +3017,23 @@ request (2026-12-27): run `senv` first, but support arbitrary commands.
 - [x] [P87-TS02] Run a throwaway chain on real Rex, with success, failure, and cleanup.
 - [x] [P87-TS03] Repository checks and adversarial Codex reviews, with their findings fixed or judged too unusual to handle.
 - [ ] [P87-TS04] Merge, then use it on the next `borg1` chain.
+
+---
+
+## [x] Project P88: Add narrated video explainers to the explain plugin (0.3.3 → 0.4.0)
+
+**Goal** — Help an agent choose a visual demonstration from a viewer's question,
+keep evidence tied to the story, and inspect a rendered explanation.
+
+### Tests & Tasks
+
+- [x] [P88-T01] Add `video-explain` with separate guidance for selecting a view and producing a video.
+- [x] [P88-T02] Add the optional cue checker, subtitle writer and timed review frames.
+- [x] [P88-T03] Document the skill, update plugin metadata and regenerate manifests.
+- [x] [P88-TS01] Test the copied skill, malformed cue sheets and real media in `tests/test_video_explain.py`.
+- [x] [P88-TS02] Compare plans with and without the skill on three briefs. Repeat the decision case after revising the guidance.
+- [x] [P88-TS03] Inspect silent previews of a comparative explanation and a measurement demonstration.
+- [x] [P88-TS04] Review two narrated exports for pronunciation, pacing and synchronization. Test missing speech and delayed playback on copies.
+- [x] [P88-T04] Add a shared Kokoro store, offline checks, voice samples and project pronunciation overrides.
+- [x] [P88-TS05] Test cross-project reuse, runtime changes and failed replacements with local fixtures.
+- [x] [P88-TS06] Render and listen to both examples using the real Kokoro models and verify the resulting captions and timing.
