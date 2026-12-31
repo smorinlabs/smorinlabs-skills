@@ -3060,7 +3060,7 @@ from one verified record before optional cleanup or closure.
 
 ---
 
-## [~] Project P90: Optional repo index for repo-finder (0.2.2 → 0.4.0)
+## [x] Project P90: Optional repo index for repo-finder (0.2.2 → 0.4.0)
 
 **Goal**: Find a repo by what it does, not only by name. `repo-finder` reads an
 optional index repo named in an `[index]` config section, and a separate skill,
@@ -3079,4 +3079,5 @@ optional index repo named in an `[index]` config section, and a separate skill,
 - [x] [P90-TS02] Tests first for the writer: retries, rule rejections, simultaneous adds, and locked entries.
 - [x] [P90-T04] `repo-index-update` script.
 - [x] [P90-T05] `repo-index-update` skill; plugin 0.4.0.
-- [ ] [P90-TS03] Ask descriptive questions with known answers against a full index.
+- [x] [P90-TS03] Ask descriptive questions with known answers against a full index.
+      10 of 10 found by fresh agents; version 0.2.2 found 6 of 10 from names alone.
