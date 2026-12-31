@@ -3040,7 +3040,7 @@ keep evidence tied to the story, and inspect a rendered explanation.
 
 ---
 
-## [~] Project P89: Park unfinished projects with one recovery record
+## [x] Project P89: Park unfinished projects with one recovery record
 
 **Goal** — Preserve recoverable work and the reasoning behind it across code,
 research, decision materials and manual tasks. Let the next session resume

@@ -16,6 +16,8 @@ Use `session-park` when a project can stay unfinished but you need to return wit
 
 The target can be a checkout, a project spanning several repositories, or a session or tab. You can request cleanup and closure independently. Read-only modes take precedence. The agent keeps your checkouts and unfinished branches by default. No merge is required.
 
+The tab running Session Park stays open to finish verification and report the outcome. If you requested its closure, the recovery record lists that action as pending for another session.
+
 ## What survives
 
 - **Code.** Reuse a suitable feature branch or propose a new branch for work on the default branch. Check ownership and visibility before uploading. Confirm the remote commit even if tests fail.

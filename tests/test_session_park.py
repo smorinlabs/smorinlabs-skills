@@ -50,6 +50,14 @@ def test_standalone_references_and_modes(skill):
                 assert anchor in [h.lower().replace(" ", "-") for h in headings]
 
 
+def test_closure_keeps_the_reporting_tab_for_reconciliation(skill):
+    text = (skill / "SKILL.md").read_text()
+    closure = text.split("### 5.", 1)[1].split("### 6.", 1)[0]
+    assert "Always keep the reporting tab open." in closure
+    assert "record closure as pending in **Resume here**" in closure
+    assert "verify its absence from another session" in closure
+
+
 def test_branch_checks_live_destination_without_fetching(skill, tmp_path):
     # A local bare repository keeps all object transfers offline.
     repo = tmp_path / "project"
