@@ -174,6 +174,14 @@ def test_refresh_reports_a_renamed_default_branch(rf, index_tree):
     assert not marker(index_tree).exists()
 
 
+def test_symlinked_repos_folder_is_not_followed(rf, index_tree):
+    clone = index_tree["clone"]
+    (clone / "repos").rename(clone / "elsewhere")
+    (clone / "repos").symlink_to("elsewhere")
+    entries, skipped = rf.load_entries(clone)
+    assert entries == [] and "symbolic link" in skipped[0]
+
+
 def test_refresh_never_stashes(rf, index_tree):
     clone = index_tree["clone"]
     git("config", "merge.autoStash", "true", cwd=clone)

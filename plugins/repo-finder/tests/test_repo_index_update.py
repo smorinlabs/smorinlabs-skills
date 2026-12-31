@@ -602,6 +602,21 @@ def test_every_push_url_is_checked(world):
     w.fails(1, "index_unavailable", "add", ALPHA, *DRAFT)
 
 
+def test_every_origin_url_is_checked(world):
+    """Without a pushurl, git pushes to every url, and the last one is the index."""
+    w = world()
+    add_github_repo(w.gh, ALPHA, 101)
+    git("config", "remote.origin.url", "https://github.com/other/x.git", cwd=w.clone)
+    git("config", "--add", "remote.origin.url", INDEX_URL, cwd=w.clone)
+    assert "other/x" in w.fails(1, "index_unavailable", "add", ALPHA, *DRAFT)
+
+
+def test_config_error_in_json(world):
+    w = world()
+    w.config.write_text("[")
+    w.fails(1, "config_error", "check")
+
+
 @pytest.mark.parametrize("hook,code", [
     ("pre-commit", "git_failed"), ("pre-push", "push_failed")])
 def test_local_hook_failure_is_not_a_rule_rejection(world, hook, code):
@@ -617,12 +632,21 @@ def test_git_variables_of_another_repo_are_ignored(world, monkeypatch):
     add_github_repo(w.gh, ALPHA, 101)
     monkeypatch.setenv("GIT_DIR", str(w.index["other"] / ".git"))
     monkeypatch.setenv("GIT_INDEX_FILE", str(w.tmp / "another-index"))
+    monkeypatch.setenv("GIT_COMMON_DIR", str(w.index["other"] / ".git"))
+    monkeypatch.setenv("GIT_OBJECT_DIRECTORY", str(w.index["other"] / ".git/objects"))
     r = w.run("add", ALPHA, *DRAFT)
     monkeypatch.undo()
     assert r.returncode == 0, r.stderr
     assert not (w.tmp / "another-index").exists()
+    git("fsck", "--connectivity-only", cwd=w.clone)
 
 
 def test_review_shows_the_text_it_locks(world):
     w = world(entry(ALPHA, 101, summary="Latest text."))
-    assert "Latest text." in w.run("review", ALPHA).stdout
+    shown = w.run("review", ALPHA).stdout
+    curated = entry(ALPHA, 101)["curated"]
+    assert "Latest text." in shown and curated["kind"] in shown
+    assert all(topic in shown for topic in curated["topics"])
+    locked = json.loads(w.run("review", ALPHA, "--json").stdout)["reviewed"][ALPHA]
+    assert locked == {"summary": "Latest text.", "topics": curated["topics"],
+                      "kind": curated["kind"]}

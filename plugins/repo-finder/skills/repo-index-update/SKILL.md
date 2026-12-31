@@ -84,7 +84,7 @@ Review is optional: drafts are fully searchable. When the user asks for it, list
 entries with `repo-finder index --json` and show about 10 drafts at a time, with
 name, summary, topics, and kind. Apply corrections with `edit`. Then run
 `"$RU" review <owner/name>...` for exactly the entries the user approved. It prints
-the text that it locked. If that differs from what the user approved, another
+the summary, topics, and kind that it locked. If those differ from what the user approved, another
 session changed it, so tell the user.
 
 ## When a push fails

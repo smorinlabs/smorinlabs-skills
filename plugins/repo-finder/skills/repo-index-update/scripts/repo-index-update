@@ -95,7 +95,8 @@ def run_cmd(args: list[str], timeout: float, env: dict | None = None
 def run_git(path: Path, *args: str, timeout: float = 30) -> subprocess.CompletedProcess:
     # Inside a git hook these variables point at another repo.
     env = {k: v for k, v in os.environ.items()
-           if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX")}
+           if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX",
+                        "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")}
     env |= {"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
     return run_cmd(["git", "-C", str(path), *args], timeout, env)
 
@@ -137,7 +138,7 @@ def config_path(cli_value: str | None) -> Path | None:
     return user if user.is_file() else None
 
 
-def load_config(cli_value: str | None) -> dict:
+def load_config(cli_value: str | None, as_json: bool = False) -> dict:
     path = config_path(cli_value)
     if path is None:
         default_root = Path.home() / "c"
@@ -147,7 +148,7 @@ def load_config(cli_value: str | None) -> dict:
         with open(path, "rb") as f:
             cfg = tomllib.load(f)
     except (OSError, tomllib.TOMLDecodeError) as e:
-        die(1, "config_error", f"cannot read config {path}: {e}")
+        die(1, "config_error", f"cannot read config {path}: {e}", as_json)
     cfg.setdefault("roots", [])
     cfg.setdefault("orgs", {})
     cfg.setdefault("remote", {})
@@ -237,7 +238,7 @@ def load_entries(path: Path) -> tuple[list[dict], list[str]]:
         try:
             item = json.loads(file.read_text("utf-8"))
             problem = _entry_problem(item)
-            if file.is_symlink() or file.parent.is_symlink():
+            if any(p.is_symlink() for p in (file, file.parent, path / "repos")):
                 problem = "is a symbolic link"
             elif not problem and item["github"]["full_name"].lower() != (
                     f"{file.parent.name}/{file.stem}".lower()):
@@ -451,8 +452,9 @@ def open_settings(cfg: dict, as_json: bool) -> dict:
     state = index_state(settings)
     if state != "ok":
         raise Failure(1, "index_unavailable", index_problem(settings, state))
-    urls = run_git(settings["path"], "config", "--get-all", "remote.origin.pushurl")
-    for url in urls.stdout.splitlines():
+    # Git pushes to every pushurl or, when there is none, to every url.
+    urls = run_git(settings["path"], "config", "--get-regexp", r"^remote\.origin\.(push)?url$")
+    for url in (line.partition(" ")[2] for line in urls.stdout.splitlines()):
         if github_slug(url) != github_slug(settings["repo"]):
             raise Failure(1, "index_unavailable", f"{settings['path']} pushes to "
                           f"{url}, not only to {settings['repo']}")
@@ -709,13 +711,14 @@ def cmd_edit(ns, settings) -> int:
 
 
 def cmd_review(ns, settings) -> int:
-    locked: dict[str, str] = {}
+    locked: dict[str, dict] = {}
 
     def change(tree: Path) -> list[Path]:
         items = select(read_entries(tree), ns.repos)
         locked.clear()
         for item in items:
-            locked[item["github"]["full_name"]] = item["curated"]["summary"]
+            locked[item["github"]["full_name"]] = {
+                key: item["curated"].get(key) for key in ("summary", "topics", "kind")}
             item["curated"]["status"] = "reviewed"
         return [write_entry(tree, item) for item in items]
 
@@ -723,7 +726,8 @@ def cmd_review(ns, settings) -> int:
     publish(settings, change, f"chore(index): mark {what} reviewed")
     # Another session may have changed the text since the owner read it.
     print(json.dumps({"reviewed": locked}, ensure_ascii=False) if ns.output == "json"
-          else "\n".join(f"{name}: reviewed: {text}" for name, text in locked.items()))
+          else "\n".join(f"{name}: reviewed: {c['summary']} [{c['kind']}] "
+                         f"({', '.join(c['topics'] or [])})" for name, c in locked.items()))
     return 0
 
 
@@ -924,7 +928,7 @@ def main() -> int:
     try:
         # `facts` needs no index: it only asks GitHub.
         settings = None if ns.command == "facts" else open_settings(
-            load_config(getattr(ns, "config", None)), as_json)
+            load_config(getattr(ns, "config", None), as_json), as_json)
         return ns.fn(ns, settings)
     except Failure as e:
         die(e.code, e.err_code, str(e), as_json)

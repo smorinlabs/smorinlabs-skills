@@ -220,7 +220,7 @@ global flags as above. It needs an `[index]` section, except for `facts`.
 | `add <owner/name> --summary S --topics a,b --kind K` | Add one draft entry |
 | `add --from FILE` | Add several in one commit, from a JSON array of `{full_name, summary, topics, kind}` |
 | `edit <owner/name> [--summary S] [--topics a,b] [--kind K] [--override-reviewed]` | Change curated fields. `readme_sha` is updated only with `--summary` |
-| `review <owner/name>...` | Mark entries as approved by their owner |
+| `review <owner/name>...` | Mark entries as approved by their owner. Prints the summary, topics, and kind that it locked; with `--json`, `{"reviewed": {"<owner/name>": {"summary", "topics", "kind"}}}` |
 | `check` | Print `{unindexed, renamed, outdated, inaccessible}` as JSON; change nothing |
 | `refresh [<owner/name>...]` | Update GitHub facts, for all entries by default; never changes `curated` |
 
