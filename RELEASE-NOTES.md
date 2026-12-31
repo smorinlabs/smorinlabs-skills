@@ -1,5 +1,31 @@
 # Release Notes
 
+## v0.40.0 — 2026-12-30
+
+### Added
+
+- `explain` 0.4.0 adds `video-explain` for planning and producing narrated
+  explainers. Follow a worked example from the viewer's question to visible
+  evidence. Reuse local Kokoro voices and check the exported narration,
+  captions and key frames (#160).
+- `feature-harness` 0.1.0 adds four skills to catalog, add, refine and audit
+  product features and user stories in `FEATURES.md` (#142).
+- `session` adds `session-sweep` to inventory agent sessions and verify
+  their cleanup status (#147).
+
+### Changed
+
+- `project-harness` 0.4.0 connects project planning and audits to feature
+  references when a repository uses `FEATURES.md` (#142).
+- `muse-github` 0.7.0 defaults to `muse-ember-1.1` and preserves the ability
+  to replay older audit runs when changing models (#148).
+- `repo-hygiene` 0.19.0 routes cleanup of tracked pull request branches and
+  worktrees through Brot, including previews of ignored files (#152).
+- `session` 0.31.0 improves menu recognition, limits repeated reviews and
+  adds recovery for stalled chains. It also adds optional per-link review
+  rules, cleanup of completed links, launch permissions, Brot handoffs and
+  setup commands before worker startup (#149, #151 through #159).
+
 ## v0.39.0 — 2026-12-19
 
 ### Added
