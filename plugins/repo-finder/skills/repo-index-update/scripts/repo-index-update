@@ -323,6 +323,9 @@ def list_owner_repos(owner: str) -> list[dict] | None:
                 return None
             repos.extend(batch)
             if len(batch) < 100:
+                if endpoint.startswith("users/"):
+                    warn(f"{owner} is a personal account, so its private repos are "
+                         "not listed")
                 return repos
             page += 1
         if page > 1 or "HTTP 404" not in r.stderr:

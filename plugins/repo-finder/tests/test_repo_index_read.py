@@ -451,12 +451,13 @@ def test_unindexed_lists_gap(world):
     assert json.loads(r.stderr)["error"]["code"] == "remote_lookup_failed"
 
 
-def test_list_owner_repos_pages_and_personal_accounts(rf, world):
+def test_list_owner_repos_pages_and_personal_accounts(rf, world, capsys):
     gh = world().gh
     page = [api_repo(f"someone/r{i}", i) for i in range(100)]
     gh.add("users/someone/repos?per_page=100&page=1", page)
     gh.add("users/someone/repos?per_page=100&page=2", [api_repo("someone/last", 100)])
     assert len(rf.list_owner_repos("someone")) == 101
+    assert "private repos" in capsys.readouterr().err
 
 
 def test_org_failure_does_not_fall_back_to_public_list(rf, world):

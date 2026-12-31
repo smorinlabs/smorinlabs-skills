@@ -157,8 +157,8 @@ one `index` line, and `index` prints
   downloaded is reported.
 - **Unreadable entries** are skipped with a warning, and a miss is then
   incomplete (exit `1`).
-- **`--unindexed` for a personal account** may miss private repos, because
-  GitHub's `users/<name>/repos` endpoint returns only public ones.
+- **`--unindexed` for a personal account** warns that private repos are missing,
+  because GitHub's `users/<name>/repos` endpoint returns only public ones.
 
 ## Networked tier (§10, applicable subset)
 
