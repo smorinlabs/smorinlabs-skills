@@ -29,7 +29,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 PROG = "repo-finder"
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 DEFAULT_DEPTH = 3
 SEARCH_RESULT_CAP = 1000  # GitHub's hard ceiling on search results
 PRUNE = {".git", "node_modules", ".venv", "venv", "__pycache__", ".cache",
@@ -93,7 +93,11 @@ def run_cmd(args: list[str], timeout: float, env: dict | None = None
 
 
 def run_git(path: Path, *args: str, timeout: float = 30) -> subprocess.CompletedProcess:
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
+    # Inside a git hook these variables point at another repo.
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX",
+                        "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")}
+    env |= {"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
     return run_cmd(["git", "-C", str(path), *args], timeout, env)
 
 
@@ -134,7 +138,7 @@ def config_path(cli_value: str | None) -> Path | None:
     return user if user.is_file() else None
 
 
-def load_config(cli_value: str | None) -> dict:
+def load_config(cli_value: str | None, as_json: bool = False) -> dict:
     path = config_path(cli_value)
     if path is None:
         default_root = Path.home() / "c"
@@ -144,7 +148,7 @@ def load_config(cli_value: str | None) -> dict:
         with open(path, "rb") as f:
             cfg = tomllib.load(f)
     except (OSError, tomllib.TOMLDecodeError) as e:
-        die(1, "config_error", f"cannot read config {path}: {e}")
+        die(1, "config_error", f"cannot read config {path}: {e}", as_json)
     cfg.setdefault("roots", [])
     cfg.setdefault("orgs", {})
     cfg.setdefault("remote", {})
@@ -175,7 +179,7 @@ def index_settings(cfg: dict, as_json: bool = False) -> dict | None:
 
 
 GITHUB_URL = re.compile(
-    r"(?:https?://(?:[^/@]+@)?github\.com/|git@github\.com:|ssh://(?:git@)?github\.com/)"
+    r"(?:https?://(?:[^/@]+@)?(?:www\.)?github\.com/|git@github\.com:|ssh://(?:git@)?github\.com/)"
     r"([^/\s]+)/([^/\s]+?)(?:\.git)?/?", re.IGNORECASE)
 
 
@@ -234,6 +238,11 @@ def load_entries(path: Path) -> tuple[list[dict], list[str]]:
         try:
             item = json.loads(file.read_text("utf-8"))
             problem = _entry_problem(item)
+            if any(p.is_symlink() for p in (file, file.parent, path / "repos")):
+                problem = "is a symbolic link"
+            elif not problem and item["github"]["full_name"].lower() != (
+                    f"{file.parent.name}/{file.stem}".lower()):
+                problem = f"is the entry of {item['github']['full_name']}"
         except (OSError, ValueError, RecursionError) as e:
             problem = str(e)
         if problem:
@@ -277,7 +286,8 @@ def refresh_index(settings: dict, mode: str) -> str | None:
     age = refresh_age(path)
     if mode == "auto" and age is not None and 0 <= age < REFRESH_INTERVAL:
         return None
-    fetched = run_git_unlocked(path, "fetch", "--quiet", "origin")
+    # Without --prune, a branch renamed on the remote would look up to date forever.
+    fetched = run_git_unlocked(path, "fetch", "--quiet", "--prune", "origin")
     if fetched.returncode != 0:
         return f"git fetch failed: {git_reason(fetched.stderr)}"
     # The user's git config may turn on autostash, which can leave conflicts.
@@ -315,6 +325,9 @@ def list_owner_repos(owner: str) -> list[dict] | None:
                 return None
             repos.extend(batch)
             if len(batch) < 100:
+                if endpoint.startswith("users/"):
+                    warn(f"{owner} is a personal account, so its private repos are "
+                         "not listed")
                 return repos
             page += 1
         if page > 1 or "HTTP 404" not in r.stderr:
@@ -1045,7 +1058,7 @@ def main() -> int:
     if ns.command is None:
         build_parser().print_help()
         return 0
-    cfg = load_config(ns.config)
+    cfg = load_config(ns.config, ns.output == "json")
     return ns.fn(ns, cfg)
 
 

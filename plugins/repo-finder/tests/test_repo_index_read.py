@@ -30,7 +30,8 @@ def marker(index):
 
 @pytest.mark.parametrize("url", [
     "https://github.com/Example-Org/Alpha", "https://github.com/example-org/alpha.git",
-    "git@github.com:example-org/alpha.git", "ssh://git@github.com/example-org/alpha.git"])
+    "git@github.com:example-org/alpha.git", "ssh://git@github.com/example-org/alpha.git",
+    "https://www.github.com/example-org/alpha/"])
 def test_github_slug_normalizes(rf, url):
     assert rf.github_slug(url) == "example-org/alpha"
 
@@ -165,6 +166,20 @@ def test_branch_is_checked_within_the_interval(rf, index_tree):
     assert rf.refresh_index(s, "auto") is None
     git("checkout", "-q", "-b", "other", cwd=index_tree["clone"])
     assert "other" in rf.refresh_index(s, "auto")
+
+
+def test_refresh_reports_a_renamed_default_branch(rf, index_tree):
+    git("branch", "-m", "main", "trunk", cwd=index_tree["bare"])
+    assert "main" in (rf.refresh_index(index_tree["settings"], "force") or "")
+    assert not marker(index_tree).exists()
+
+
+def test_symlinked_repos_folder_is_not_followed(rf, index_tree):
+    clone = index_tree["clone"]
+    (clone / "repos").rename(clone / "elsewhere")
+    (clone / "repos").symlink_to("elsewhere")
+    entries, skipped = rf.load_entries(clone)
+    assert entries == [] and "symbolic link" in skipped[0]
 
 
 def test_refresh_never_stashes(rf, index_tree):
@@ -451,12 +466,13 @@ def test_unindexed_lists_gap(world):
     assert json.loads(r.stderr)["error"]["code"] == "remote_lookup_failed"
 
 
-def test_list_owner_repos_pages_and_personal_accounts(rf, world):
+def test_list_owner_repos_pages_and_personal_accounts(rf, world, capsys):
     gh = world().gh
     page = [api_repo(f"someone/r{i}", i) for i in range(100)]
     gh.add("users/someone/repos?per_page=100&page=1", page)
     gh.add("users/someone/repos?per_page=100&page=2", [api_repo("someone/last", 100)])
     assert len(rf.list_owner_repos("someone")) == 101
+    assert "private repos" in capsys.readouterr().err
 
 
 def test_org_failure_does_not_fall_back_to_public_list(rf, world):

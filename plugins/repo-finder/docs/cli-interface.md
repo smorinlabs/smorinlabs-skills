@@ -157,8 +157,8 @@ one `index` line, and `index` prints
   downloaded is reported.
 - **Unreadable entries** are skipped with a warning, and a miss is then
   incomplete (exit `1`).
-- **`--unindexed` for a personal account** may miss private repos, because
-  GitHub's `users/<name>/repos` endpoint returns only public ones.
+- **`--unindexed` for a personal account** warns that private repos are missing,
+  because GitHub's `users/<name>/repos` endpoint returns only public ones.
 
 ## Networked tier (§10, applicable subset)
 
@@ -207,3 +207,40 @@ one `index` line, and `index` prints
    bounded suggestions (other roots to add to config, `repo-finder init`
    hint). A partially-failed remote search exits `1` instead — "couldn't
    fully check" is never reported as "absent".
+
+# repo-index-update: CLI interface spec
+
+The second script of this plugin, installed as its own skill. It changes index
+entries; `repo-finder` only reads them. Same profile, tier, config lookup, and
+global flags as above. It needs an `[index]` section, except for `facts`.
+
+| Command | Purpose |
+|---|---|
+| `facts <owner/name>...` | Print `[{github, readme_sha, readme_excerpt}]` as JSON; the excerpt has at most 4000 characters |
+| `add <owner/name> --summary S --topics a,b --kind K` | Add one draft entry |
+| `add --from FILE` | Add several in one commit, from a JSON array of `{full_name, summary, topics, kind}` |
+| `edit <owner/name> [--summary S] [--topics a,b] [--kind K] [--override-reviewed]` | Change curated fields. `readme_sha` is updated only with `--summary` |
+| `review <owner/name>...` | Mark entries as approved by their owner. Prints the summary, topics, and kind that it locked; with `--json`, `{"reviewed": {"<owner/name>": {"summary", "topics", "kind"}}}` |
+| `check` | Print `{unindexed, renamed, outdated, inaccessible}` as JSON; change nothing |
+| `refresh [<owner/name>...]` | Update GitHub facts, for all entries by default; never changes `curated` |
+
+| Exit | Meaning | Error codes |
+|---|---|---|
+| `0` | Done, already indexed, or nothing to change | |
+| `1` | Runtime failure; nothing was recorded unless the message says that the result is unknown | `push_rejected`, `push_conflict`, `push_failed`, `git_failed`, `private_into_public`, `index_unavailable`, `entry_conflict`, `remote_lookup_failed`, `config_error` |
+| `2` | Usage error, including an invalid summary, topic, kind, or draft file | |
+| `3` | Repo not on GitHub, or not in the index | `not_found` |
+| `4` | `gh` is not signed in | `auth_required` |
+| `5` | The entry is reviewed and locked | `entry_reviewed` |
+
+**Publishing.** Ask the server for its default branch, fetch, create a temporary
+detached worktree there, apply the change, commit only the affected files, and push without force.
+If the remote branch moved, start again, at most three times. If it did not move,
+stop and show git's message: `push_rejected` when the server refused the push, and
+`push_failed` otherwise. The temporary worktree is
+always removed, and the clone is fast-forwarded when it can be.
+
+**Identity.** Entries match on `github.id`, so `add` is a no-op for an indexed
+repo under any name, and `refresh` moves the file of a renamed one. A file whose
+location does not match its `github.full_name`, or that is behind a symbolic link,
+is reported and never used or changed.

@@ -1,6 +1,6 @@
 ---
 name: repo-finder
-description: "Find a repository's local checkouts and worktrees, or its exact GitHub owner and repository name within configured organizations. For local matches, report branch, uncommitted changes, and build tools. With an optional repo index, also find a repo by what it does. Use when a repo is named or described and its location is not established, or the user asks \"where is this repo\", \"which repo does X\", \"find the repo about X\", \"what repos do I have\", \"which org owns X\", or \"is this a worktree\". Not for searching files inside a located repo, cloning it, or changing repository state."
+description: "Find a repository's local checkouts and worktrees, or its exact GitHub owner and repository name within configured organizations. For local matches, report branch, uncommitted changes, and build tools. With an optional repo index, also find a repo by what it does. Use when a repo is named or described and its location is not established, or the user asks \"where is this repo\", \"which repo does X\", \"find the repo about X\", \"what repos do I have\", \"which org owns X\", or \"is this a worktree\". Not for searching files inside a located repo, cloning it, or changing repository state. To change repo index entries, use repo-index-update."
 allowed-tools: Bash
 ---
 
@@ -144,4 +144,5 @@ one cheap call.
 ## See also
 
 - `docs/cli-interface.md` (plugin) — full flag/exit-code contract.
+- `repo-index-update` — adds and corrects repo index entries.
 - Grep/Glob — content search inside a repo this skill has already located.
