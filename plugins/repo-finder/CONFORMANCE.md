@@ -18,7 +18,7 @@
 | Async / long-running | no | all operations synchronous, seconds-scale |
 | Streaming / watch | no | no streams |
 | Plugins (R9.11) | no | single-file tool |
-| Caching / offline (R5.9) | no (v1) | cache is planned phase 2 (remote tier); R5.9 controls arrive with it |
+| Caching / offline (R5.9) | yes | the optional repo index is a local clone; `--refresh` updates it now, `--no-refresh` reads it as it is, and a failed refresh falls back to the clone and reports its age |
 | Secrets handled (R5.5/R5.6) | no | no credentials accepted or stored; GitHub auth lives in `gh` |
 
 ## Waived SHOULDs
@@ -36,3 +36,4 @@
 |---|---|---|---|
 | 2026-07-19 | 1.4.14 | plan | Interface spec seeded (`docs/cli-interface.md`); no code yet |
 | 2026-07-19 | 1.4.14 | review | Field-feedback round (v0.2.0): degraded remote search now exits 1 per R6.3 (was silently reported as clean miss); `find` remote tier moved to server-side Search API filtering; enumeration pages to `--limit` per R10.3 with truncation warning; rate limits detected via `gh api rate_limit` per R10.7 (was stderr prose matching) |
+| 2026-12-30 | 1.4.14 | review | Optional repo index (v0.3.0): `index` command, `--refresh`/`--no-refresh` (R5.9), `index_unavailable` error code; behavior without an `[index]` section unchanged |

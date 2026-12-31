@@ -401,7 +401,9 @@ started): cache tier, primarily for remote facts.
 
 ---
 
-## [ ] Project P23: repo-finder phase 2 — remote-only TTL cache (plugin v0.3.0; shrinks after P24 — search-filtered find no longer needs org-list caching)
+## [>] Project P23: repo-finder phase 2 — remote-only TTL cache (plugin v0.3.0; shrinks after P24 — search-filtered find no longer needs org-list caching)
+**Replaced by P90**: an optional repo index answers the same lookups and also finds repos by meaning.
+
 **Goal**: Cache the one thing v1 still fetches live from the network: gh org repo listings.
 Store per-org as `$XDG_CACHE_HOME/repo-finder/orgs/<org>.json` with a `fetched_at` stamp;
 config gains `[cache] enabled = true` / `ttl_hours = 24`; R5.9 controls `--refresh` (force
@@ -3055,3 +3057,26 @@ from one verified record before optional cleanup or closure.
 - [x] [P89-TS02] In a fresh local clone, read the default-branch record, find the pending decision and device step, recover unmerged code by commit, and verify two comparison files restored from a ZIP.
 - [x] [P89-TS03] A Codex agent in Rex parked a disposable project with read-only Git metadata. The reviewing agent used the portable record, ZIP, checksum and manifest in an empty directory. All six files matched, both Python checks passed, and the record retained the failed pilot, pending decision and manual device test. The agent correctly reported local-only recovery and uncommitted work.
 - [x] [P89-TS04] In one session, park a synthetic kiosk prototype locally. Recover the unmerged code from a Git bundle, compare the ZIP with the original evidence, run the restored code and verify the pending decision and device instructions. No off-machine backup was tested.
+
+---
+
+## [~] Project P90: Optional repo index for repo-finder (0.2.2 → 0.4.0)
+
+**Goal**: Find a repo by what it does, not only by name. `repo-finder` reads an
+optional index repo named in an `[index]` config section, and a separate skill,
+`repo-index-update`, maintains it. Without the section nothing changes.
+
+**Out of Scope**
+- Calling a language model from a script. The agent does the semantic search.
+- Writing descriptions or topics back to GitHub.
+
+### Tests & Tasks
+
+- [x] [P90-TS01] Tests first for reading, refreshing and searching the index, with local git remotes and a stubbed `gh`.
+- [x] [P90-T01] Read and refresh the index; document the entry format.
+- [x] [P90-T02] `repo-finder index`, `--unindexed`, and index hits in `find`.
+- [x] [P90-T03] Teach the skill the search order and the download question; plugin 0.3.0.
+- [ ] [P90-TS02] Tests first for the writer: retries, rule rejections, simultaneous adds, and locked entries.
+- [ ] [P90-T04] `repo-index-update` script.
+- [ ] [P90-T05] `repo-index-update` skill; plugin 0.4.0.
+- [ ] [P90-TS03] Ask descriptive questions with known answers against a full index.
