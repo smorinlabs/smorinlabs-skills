@@ -30,7 +30,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 PROG = "repo-finder"
-VERSION = "0.4.1"
+VERSION = "0.4.2"
 DEFAULT_DEPTH = 3
 SEARCH_RESULT_CAP = 1000  # GitHub's hard ceiling on search results
 PRUNE = {".git", "node_modules", ".venv", "venv", "__pycache__", ".cache",
@@ -102,17 +102,21 @@ def run_git(path: Path, *args: str, timeout: float = 30) -> subprocess.Completed
     return run_cmd(["git", "-C", str(path), *args], timeout, env)
 
 
-LOCKED = re.compile(r"cannot lock ref|unable to (create|lock) .*lock", re.IGNORECASE)
+# Git reads every worktree's record, so it can also trip over one that another
+# process is halfway through adding or removing.
+BUSY = re.compile(r"cannot lock ref|unable to (create|lock) .*lock"
+                  r"|worktrees/[^/'\s]+(/\w+)?'?: (No such file or directory"
+                  r"|Invalid argument|Success|Undefined error: 0)", re.IGNORECASE)
 
 
 def run_git_unlocked(path: Path, *args: str, timeout: float = NETWORK_LIMIT
                      ) -> subprocess.CompletedProcess:
-    """run_git, repeated while another process holds a git lock, up to `timeout`."""
+    """run_git, repeated while another process is in the way, up to `timeout`."""
     deadline = time.monotonic() + timeout
     while True:
         left = max(deadline - time.monotonic(), 0.1)
         r = run_git(path, *args, timeout=left)
-        if r.returncode == 0 or not LOCKED.search(r.stderr) or left < 0.5:
+        if r.returncode == 0 or not BUSY.search(r.stderr) or left < 0.5:
             return r
         time.sleep(random.uniform(0.05, 0.3))
 

@@ -4,6 +4,7 @@ Every remote is a local bare repository and `gh` is a stub."""
 
 import json
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -82,6 +83,22 @@ git add . && git commit -q -m other && git push -q origin main
 exit 0
 """)
         return lambda: len(count.read_text().split())
+
+    def break_git_worktree(self, verb, message, times):
+        """`git worktree <verb>` fails `times` times before git runs. Returns its call count."""
+        calls, real = self.tmp / f"worktree-{verb}", shutil.which("git")
+        stub = self.gh.dir / "git"
+        stub.write_text(f"""#!/bin/sh
+case " $* " in *" worktree {verb} "*)
+  echo x >> {shlex.quote(str(calls))}
+  if [ $(wc -l < {shlex.quote(str(calls))}) -le {times} ]; then
+    echo {shlex.quote(message)} >&2; exit 128
+  fi;;
+esac
+exec {shlex.quote(real)} "$@"
+""")
+        stub.chmod(0o755)
+        return lambda: len(calls.read_text().split())
 
     def no_leftovers(self):
         return len(git("worktree", "list", cwd=self.clone).splitlines()) == 1
@@ -211,6 +228,67 @@ def test_two_simultaneous_adds(world):
         assert p.returncode == 0, err
     assert w.files() == sorted(f"repos/{n}.json" for n in names)
     assert w.no_leftovers()
+
+
+# What git says when another process is halfway through adding or removing a worktree.
+WORKTREE_RACES = [
+    "fatal: could not create directory of '.git/worktrees/index1': No such file or directory",
+    "fatal: could not create directory of '.git/worktrees/index1': Invalid argument",
+    "fatal: failed to read .git/worktrees/index1/commondir: No such file or directory",
+]
+
+
+@pytest.mark.parametrize("verb", ["add", "remove"])
+@pytest.mark.parametrize("message", WORKTREE_RACES)
+def test_worktree_race_is_retried(world, verb, message):
+    w = world()
+    add_github_repo(w.gh, ALPHA, 101)
+    calls = w.break_git_worktree(verb, message, times=2)
+    r = w.run("add", ALPHA, *DRAFT)
+    assert r.returncode == 0, r.stderr
+    assert calls() == 3 and w.files() == [f"repos/{ALPHA}.json"]
+    assert w.no_leftovers() and "could not remove" not in r.stderr
+
+
+def test_other_worktree_errors_are_not_retried(world):
+    w = world()
+    add_github_repo(w.gh, ALPHA, 101)
+    calls = w.break_git_worktree(
+        "add", "fatal: could not create directory of '.git/worktrees/index': Permission denied", 99)
+    r = w.run("add", ALPHA, *DRAFT)
+    assert r.returncode == 1 and "Permission denied" in r.stderr
+    assert calls() == 1 and "could not remove" not in r.stderr
+
+
+def test_failed_worktree_removal_is_tried_again(world):
+    w = world()
+    add_github_repo(w.gh, ALPHA, 101)
+    calls = w.break_git_worktree("remove", "fatal: something else went wrong", times=1)
+    r = w.run("add", ALPHA, *DRAFT)
+    assert r.returncode == 0, r.stderr
+    assert calls() == 2 and w.no_leftovers() and "could not remove" not in r.stderr
+
+
+@pytest.mark.parametrize("failures", [1, 99])
+def test_worktree_registered_by_a_failed_add_is_removed_or_reported(world, failures):
+    w = world()
+    add_github_repo(w.gh, ALPHA, 101)
+    w.hook(w.clone / ".git", "post-checkout", "exit 1\n")  # git reports this after adding
+    w.break_git_worktree("remove", "fatal: something else went wrong", times=failures)
+    r = w.run("add", ALPHA, *DRAFT)
+    assert r.returncode == 1 and "could not create a temporary worktree" in r.stderr
+    assert w.no_leftovers() == (failures == 1)
+    assert ("could not remove a temporary worktree" in r.stderr) == (failures == 99)
+
+
+def test_worktree_that_cannot_be_removed_is_reported(world):
+    w = world()
+    add_github_repo(w.gh, ALPHA, 101)
+    w.break_git_worktree("remove", "fatal: something else went wrong", times=99)
+    r = w.run("add", ALPHA, *DRAFT)
+    assert r.returncode == 0 and w.files() == [f"repos/{ALPHA}.json"]  # it was recorded
+    assert "could not remove a temporary worktree" in r.stderr
+    assert "something else went wrong" in r.stderr
 
 
 def test_add_retries_when_main_moved(world):
