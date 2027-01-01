@@ -3114,5 +3114,5 @@ project's repository or losing track of either.
 
 - [x] [P92-TS01] Test the routing, upload approval, lookup, private storage and cleanup rules in `tests/test_session_park.py`.
 - [x] [P92-T01] Add `references/interim-files.md` and connect it to the workflow.
-- [ ] [P92-T02] Document the destinations and release as session 0.34.0.
+- [x] [P92-T02] Document the destinations and release as session 0.34.0.
 - [ ] [P92-TS02] Park, re-park, recover and clean up a disposable project with two temporary secret gists.

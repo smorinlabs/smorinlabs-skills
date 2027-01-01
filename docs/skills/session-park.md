@@ -23,7 +23,11 @@ The tab running Session Park stays open to finish verification and report the ou
 - **Code.** Reuse a suitable feature branch or propose a new branch for work on the default branch. Check ownership and visibility before uploading. Confirm the remote commit even if tests fail.
 - **Context.** Use the established project file, GitHub issue or Linear issue. Link from the project index when appropriate. Record the goal, reasons, failed attempts, decisions, evidence, remaining work and exact resume instructions.
 - **Research.** Decide who may see raw notes before choosing where to put them. An unmerged research branch keeps notes off the default branch but shares repository access. Use approved restricted storage for sensitive material.
+- **Interim notes.** Notes that are fine to publish but would clutter the repository can go in secret gists, one per topic. You approve the exact files before every upload. Secret gists are unlisted, not private, because anyone with the link can read them.
+- **Private material.** If nothing suitable exists, the agent can offer to create one private repository for parked work, with a folder per project. This is optional. If you decline, the material stays on your computer and is reported as not preserved.
 - **Bulk files.** Keep original inputs intact. Verify release or archive contents against a trusted inventory. Preserve local copies if upload or restoration remains uncertain.
+
+The recovery record links to each gist beside the decision or experiment it supports. If a link is missing, a later session can search for the project's park ID, such as `octo-org/octo-app/P92`. Each gist and the record also carry a reminder to delete the temporary copy once the work is published. Nothing is deleted without your approval. See the [interim files guide](../../plugins/session/skills/session-park/references/interim-files.md).
 
 The [recovery record guide](../../plugins/session/skills/session-park/references/recovery-record.md) covers open questions and partial checklists. The [preservation guide](../../plugins/session/skills/session-park/references/preservation.md) describes the optional read-only verifier, which uses Git and Python 3.11 or later. No agent history is required to use the resulting record.
 
