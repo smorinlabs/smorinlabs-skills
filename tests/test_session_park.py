@@ -177,6 +177,8 @@ def test_lookup_uses_the_record_then_an_exact_park_id(skill):
     finding = interim_section(skill, "Finding saved material").lower()
     assert finding.index("recovery record") < finding.index("gh gist list")
     assert r'--filter "\[session-park\] $escaped_id "' in finding
+    assert "--secret" not in finding and "--visibility private" not in finding
+    assert "made public" in finding
 
 
 def test_finished_work_prompts_for_approved_cleanup(skill):
@@ -184,3 +186,51 @@ def test_finished_work_prompts_for_approved_cleanup(skill):
     assert "Delete this gist once the work is completed and published" in cleanup
     assert "unchecked task" in cleanup
     assert cleanup.index("Ask the user") < cleanup.index("gh gist delete")
+
+
+def test_gist_search_matches_only_the_exact_label(skill):
+    gists = interim_section(skill, "Gists")
+    assert r'--filter "\[session-park\] $escaped_id "' in gists
+    escape = re.search(r"^\s*(escaped_id=.*)$", gists, re.M).group(1)
+
+    def matches(label, description):
+        escaped = subprocess.check_output(
+            ["sh", "-c", escape + "; printf %s \"$escaped_id\""],
+            env={"PATH": "/usr/bin:/bin", "label": label}, text=True,
+        )
+        return bool(re.search(rf"\[session-park\] {escaped} ", description))
+
+    assert matches("octo/app.js/P9", "[session-park] octo/app.js/P9 cache")
+    assert not matches("octo/app.js/P9", "[session-park] octo/app.js/P92 cache")
+    assert not matches("octo/app.js/P9", "[session-park] octo/appxjs/P9 cache")
+    assert not matches("labs/app/P1", "[session-park] octolabs/app/P1 cache")
+    assert matches("private-3f9a1c7e", "[session-park] private-3f9a1c7e cache")
+
+
+def test_private_source_is_not_named_in_the_cleanup_notice(skill):
+    cleanup = interim_section(skill, "Cleanup when finished")
+    template = cleanup.index("Recovery record: <link>")
+    rule = cleanup.index("write the neutral label in place of `<park ID>` and omit")
+    assert rule < template
+
+
+def test_gist_commands_work_for_retries_updates_and_agents(skill):
+    gists = interim_section(skill, "Gists")
+    assert "last path segment" in gists
+    assert gists.index("cleanup-when-finished") < gists.index("**Get approval.**")
+    assert "every file the gist should contain afterwards" in gists
+    assert "If a result has this topic, do not create another" in gists
+    blocks = re.findall(r"```sh\n(.*?)```", gists, re.S)
+    for block in blocks:
+        # A revision check must finish before any edit is run.
+        assert not ("gh api" in block and "gh gist edit" in block)
+        assert block.count("gh gist edit") == 0
+    verify = next(b for b in blocks if "gh gist clone" in b)
+    assert ".history[0].version" in verify and ".public" in verify
+    cleanup = interim_section(skill, "Cleanup when finished")
+    assert 'gh gist delete "$gist" --yes' in cleanup
+    assert cleanup.index("recorded revision") < cleanup.index("gh gist delete")
+
+
+def test_workflow_searches_by_neutral_label_too(skill):
+    assert "search by park ID or neutral label" in (skill / "SKILL.md").read_text()
