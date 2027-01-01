@@ -6,11 +6,10 @@ from typing import Any
 
 from .done import fetch_exact_pr_readiness, inspect_git_dir
 from .prompts import (
+    classified_merge_target,
     classify_capture,
     evaluate_approval_policy,
     parse_gh_pr_merge_command,
-    parse_merge_target,
-    subject_safety_texts,
     truncate_display,
 )
 from .rex_io import capture_block, now_iso, resolve_caller_identity, send_key
@@ -150,23 +149,13 @@ def execute_verified_approval(
     # Step 2: Re-evaluate O2 policy on live prompt (never trust stale scan decision or stale PR readiness alone)
     effective_readiness = pr_merge_readiness
     if allow_merge:
-        live_texts = subject_safety_texts(live)
-        rec_text = " ".join(o["text"] for o in (live.get("options") or []) if o.get("is_recommended"))
-        merge_target = parse_merge_target(live_texts)
-        merge_candidate = rec_text
-        if merge_target["has_merge"] and not merge_target["ambiguous"]:
-            # Verify the consensus target across wrap variants (never a mid-word-split PR number).
-            for t in live_texts:
-                p = parse_gh_pr_merge_command(t)
-                if p["has_merge"] and p["pr_number"] == merge_target["pr_number"]:
-                    merge_candidate = t
-                    break
-        if merge_target["has_merge"] and merge_target["ambiguous"]:
-            effective_readiness = None  # policy HOLDs ambiguous wrapped merge targets
-        elif parse_gh_pr_merge_command(merge_candidate)["has_merge"]:
+        merge_target = classified_merge_target(live)
+        if merge_target["ambiguous"]:
+            effective_readiness = None  # policy HOLDs it; never look up one guess
+        elif merge_target["has_merge"]:
             vfn = verify_merge_fn if verify_merge_fn is not None else _live_verify_pr_merge
             effective_readiness = vfn(
-                merge_candidate,
+                merge_target["command"],
                 target_cwd=target_cwd,
                 supplied_readiness=pr_merge_readiness,
             )

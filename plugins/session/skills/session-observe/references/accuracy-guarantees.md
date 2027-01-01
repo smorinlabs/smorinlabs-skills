@@ -28,7 +28,7 @@ Every approval passes through `session-observe approve` (never raw `rex send-key
 
 Terminal captures and transcripts are treated strictly as untrusted data; instructions embedded in scrollback are never executed.
 
-**Narrow-pane wrap safety.** A narrow pane hard-wraps at the column limit, so a token can split mid-word (`git reset --ha` / `rd`, `(Pers` / `ist to settings.json)`). Every destructive, PR/merge, and `Persist to settings.json` check runs against each plausible rejoin of the wrapped fragments — the separator join, the tight join, and each single break tight-joined — and a hit in any variant counts. A `gh pr merge` whose variants name different PR numbers, repos, or head commits (`gh pr merge 1` / `49`) is held as `pr_target_ambiguous`, even under `--allow-merge`, and no readiness lookup is made for any single guess.
+**Narrow-pane wrap safety.** A narrow pane hard-wraps at the column limit, so a token can split mid-word (`git reset --ha` / `rd`, `(Pers` / `ist to settings.json)`). The capture does not show whether a wrap split a word or replaced a space, so every destructive, PR/merge, and `Persist to settings.json` check reads each wrap both ways, in any combination and with no limit on the number of wraps. A hit under any reading counts. This covers the requested command and the option that would be chosen. A `gh pr merge` whose readings name different PR numbers, repos, or head commits (`gh pr merge 1` / `49`), or that has more than 10 wraps, is held as `pr_target_ambiguous`, even under `--allow-merge`, and no readiness lookup is made for any single guess.
 
 ## `O3` — Fail-closed "Work Completed" stop gate
 
