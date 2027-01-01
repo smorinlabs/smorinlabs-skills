@@ -619,7 +619,9 @@ def parse_merge_target(texts: str | list[str]) -> dict[str, Any]:
         "ambiguous": False, "command": "",
     }
     merges: list[tuple[str, dict[str, Any]]] = []
-    for text in [texts] if isinstance(texts, str) else texts:
+    candidates = [texts] if isinstance(texts, str) else texts
+    # The marked text holds every reading. The display text may add " | ", which cuts a command short.
+    for text in [t for t in candidates if WRAP_MARK in t] or candidates:
         if not text or not _match_patterns_any([text], [p for p in PR_MERGE_PATTERNS if p[0] == "gh pr merge"]):
             continue
         out["has_merge"] = True

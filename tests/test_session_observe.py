@@ -1618,6 +1618,18 @@ def test_t16_mixed_wraps_make_the_merge_target_ambiguous(lines: list[str]) -> No
         assert "pr_target_ambiguous" in pol["risk_flags"]
 
 
+def test_t16_wrapped_merge_in_a_generic_permission_prompt_is_still_verified() -> None:
+    # This prompt style shows its lines joined with " | ", which is not part of the command.
+    cap = "Bash command\n\n  gh pr merge\n  42 --merge\n\nDo you want to proceed?\n> 1. Yes\n  2. No\n"
+    cl = classify_capture(cap)
+    assert " | " in cl["subject"]
+    assert evaluate_approval_policy(cl)["decision"] == "HOLD"
+    pol = evaluate_approval_policy(cl, allow_merge=True, pr_merge_readiness=_ready(42))
+    assert pol["decision"] == "APPROVE", pol
+    pol = evaluate_approval_policy(cl, allow_merge=True, pr_merge_readiness=_ready(43))
+    assert "pr_target_mismatch" in pol["risk_flags"]
+
+
 def test_t16_merge_command_with_too_many_wraps_is_held() -> None:
     lines = ["gh pr merge 42", *["--body", "x"] * 10]
     pol = evaluate_approval_policy(
