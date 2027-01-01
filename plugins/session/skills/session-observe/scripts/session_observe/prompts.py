@@ -609,7 +609,8 @@ def parse_merge_target(texts: str | list[str]) -> dict[str, Any]:
     """Consensus gh pr merge target across every way to rejoin the wrapped text.
 
     ``ambiguous`` is True when two rejoins name different non-empty PR numbers, repos, or head
-    commits (``gh pr merge 1`` / ``49`` could be PR #1 or PR #149), or when there are too many
+    commits (``gh pr merge 1`` / ``49`` could be PR #1 or PR #149), when only some rejoins name a
+    PR number (``42`` / ``--merge`` could be the branch ``42--merge``), or when there are too many
     wraps to try them all. Callers must hold rather than verify or merge an ambiguous target.
     ``command`` is the text to verify a clear target with.
     """
@@ -633,11 +634,11 @@ def parse_merge_target(texts: str | list[str]) -> dict[str, Any]:
                 merges.append((rejoined, parsed))
     fields = ("pr_number", "repo_slug", "match_head_commit")
     for field in fields:
-        values = list(dict.fromkeys(p[field] for _, p in merges if p[field] not in (None, "")))
+        values = list(dict.fromkeys(p[field] for _, p in merges if p[field] != ""))
         if len(values) > 1:
             out["ambiguous"] = True
         if values:
-            out[field] = values[0]
+            out[field] = next((v for v in values if v is not None), values[0])
     if merges and not out["ambiguous"]:
         # No single rejoin has to carry every field, so fall back to spelling the target out.
         out["command"] = next(
@@ -857,8 +858,12 @@ def evaluate_approval_policy(
     # Check destructive patterns across the full subject AND option texts (T2), reading each
     # narrow-pane wrap both ways so a mid-word wrap cannot hide a dangerous token (T16).
     subject_texts = subject_safety_texts(classified)
-    option_texts = [t for o in options for t in option_safety_texts(classified, o)]
-    destructive_hits = _match_patterns_any(subject_texts + option_texts, DESTRUCTIVE_PATTERNS)
+    option_texts = [option_safety_texts(classified, o) for o in options]
+    # A command can also span the question and an option ("... with rm" / "-rf ./cache").
+    combined = "\n".join(texts[-1] for texts in [subject_texts, *option_texts])
+    destructive_hits = _match_patterns_any(
+        [*subject_texts, *(t for texts in option_texts for t in texts), combined], DESTRUCTIVE_PATTERNS
+    )
     if destructive_hits:
         return {
             "decision": "HOLD",

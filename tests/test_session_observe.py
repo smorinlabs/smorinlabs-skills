@@ -1570,6 +1570,14 @@ def test_t16_mixed_wraps_cannot_hide_a_forced_deletion() -> None:
     assert "git worktree remove --force" in pol["risk_flags"]
 
 
+@pytest.mark.parametrize("rec_lines", [["-rf ./cache (Recommended)"], ["-r", "f ./cache (Recommended)"]])
+def test_t16_command_split_between_the_question_and_an_option_is_held(rec_lines: list[str]) -> None:
+    cap = "How should I clear it with rm\n\n> 1. " + "\n     ".join(rec_lines) + "\n  2. Leave it\n"
+    pol = evaluate_approval_policy(classify_capture(cap))
+    assert pol["decision"] == "HOLD"
+    assert "recursive force delete" in pol["risk_flags"]
+
+
 def test_t16_wrap_matching_agrees_with_every_possible_rejoin() -> None:
     commands = [
         "git reset --hard HEAD~1", "rm -rf ./build", "git -C /w push origin x --force-with-lease",
@@ -1599,6 +1607,7 @@ def test_t16_wrap_matching_agrees_with_every_possible_rejoin() -> None:
         ["gh p", "r merge 1", "49", "--merge -R acme/demo"],
         ["gh pr merge 1", "4", "9", "--merge -R acme/demo"],
         ["gh pr merge 42 -R acme/de", "mo", "--merge"],
+        ["gh pr merge 42", "--merge -R acme/demo"],  # or the branch "42--merge"
     ],
 )
 def test_t16_mixed_wraps_make_the_merge_target_ambiguous(lines: list[str]) -> None:
