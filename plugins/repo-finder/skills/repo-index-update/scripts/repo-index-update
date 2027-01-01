@@ -32,7 +32,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 PROG = "repo-index-update"
-VERSION = "0.4.1"
+VERSION = "0.4.2"
 PUSH_ATTEMPTS = 3
 PUSH_LIMIT = 60         # seconds allowed for one push or fetch
 GH_PARALLEL = 8         # GitHub requests at the same time
@@ -102,17 +102,21 @@ def run_git(path: Path, *args: str, timeout: float = 30) -> subprocess.Completed
     return run_cmd(["git", "-C", str(path), *args], timeout, env)
 
 
-LOCKED = re.compile(r"cannot lock ref|unable to (create|lock) .*lock", re.IGNORECASE)
+# Git reads every worktree's record, so it can also trip over one that another
+# process is halfway through adding or removing.
+BUSY = re.compile(r"cannot lock ref|unable to (create|lock) .*lock"
+                  r"|worktrees/[^/'\s]+(/\w+)?'?: (No such file or directory"
+                  r"|Invalid argument|Success|Undefined error: 0)", re.IGNORECASE)
 
 
 def run_git_unlocked(path: Path, *args: str, timeout: float = NETWORK_LIMIT
                      ) -> subprocess.CompletedProcess:
-    """run_git, repeated while another process holds a git lock, up to `timeout`."""
+    """run_git, repeated while another process is in the way, up to `timeout`."""
     deadline = time.monotonic() + timeout
     while True:
         left = max(deadline - time.monotonic(), 0.1)
         r = run_git(path, *args, timeout=left)
-        if r.returncode == 0 or not LOCKED.search(r.stderr) or left < 0.5:
+        if r.returncode == 0 or not BUSY.search(r.stderr) or left < 0.5:
             return r
         time.sleep(random.uniform(0.05, 0.3))
 
@@ -507,18 +511,28 @@ def fetch_base(path: Path, branch: str) -> str:
 @contextmanager
 def temporary_worktree(path: Path, base: str) -> Iterator[Path]:
     """The index at `base`, away from the clone, whose files may be in use."""
-    holder = Path(tempfile.mkdtemp(prefix="repo-index-update-"))
+    # Git records the real path, and cannot match a symlinked one once it is gone.
+    holder = Path(tempfile.mkdtemp(prefix="repo-index-update-")).resolve()
     tree = holder / "index"
+    created = False
     try:
         added = run_git_unlocked(path, "worktree", "add", "--quiet", "--detach",
                                  str(tree), base, timeout=30)
         if added.returncode != 0:
             raise Failure(1, "git_failed", "could not create a temporary "
                           f"worktree: {git_reason(added.stderr)}")
+        created = True
         yield tree
     finally:
-        run_git_unlocked(path, "worktree", "remove", "--force", str(tree), timeout=30)
-        shutil.rmtree(holder, ignore_errors=True)
+        for _ in range(2):  # the second try only has git's record left to remove
+            removed = run_git_unlocked(path, "worktree", "remove", "--force", str(tree),
+                                       timeout=30)
+            shutil.rmtree(holder, ignore_errors=True)
+            if removed.returncode == 0 or not created:
+                break
+        else:
+            warn(f"could not remove a temporary worktree ({tree}) from the index "
+                 f"clone: {git_reason(removed.stderr)}")
 
 
 def read_entries(tree: Path) -> list[dict]:

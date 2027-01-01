@@ -238,7 +238,7 @@ detached worktree there, apply the change, commit only the affected files, and p
 If the remote branch moved, start again, at most three times. If it did not move,
 stop and show git's message: `push_rejected` when the server refused the push, and
 `push_failed` otherwise. The temporary worktree is
-always removed, and the clone is fast-forwarded when it can be.
+removed afterwards, with a warning if git cannot remove it, and the clone is fast-forwarded when it can be.
 
 **Identity.** Entries match on `github.id`, so `add` is a no-op for an indexed
 repo under any name, and `refresh` moves the file of a renamed one. A file whose
