@@ -4,7 +4,7 @@
 
 ### Added
 
-- `session` 0.33.0 adds `session-takeover`, which continues an earlier agent session's work in the current one. It looks in the current Rex session first, then other Rex sessions, then saved ones, and asks when more than one fits. Nothing is needed from the old session, so it works when that one ran out of quota. It can then tell the old session it was taken over and offer to close its tab, without sending or discarding text typed there. Messaging and closing were tested live with Claude Code and Codex only (#168).
+- `session` 0.33.0 adds `session-takeover`, which continues an earlier agent session's work in the current one. Inside Rex it looks in the current Rex session first, then other Rex sessions, then saved ones; outside Rex it searches only saved sessions unless you ask for more. It always confirms which session you mean, even when only one fits. Nothing is needed from the old session, so it works when that one ran out of quota. It can then tell the old session it was taken over and offer to close its tab, without sending or discarding text typed there. Messaging and closing were tested live with Claude Code and Codex only (#168).
 - `session-spinoff` can skip monitoring with `--no-monitor`, watch for a set time with `--monitor-for`, or watch until the work is done with `--monitor-until-done` (#168).
 
 ### Fixed
