@@ -528,7 +528,10 @@ def temporary_worktree(path: Path, base: str) -> Iterator[Path]:
             removed = run_git_unlocked(path, "worktree", "remove", "--force", str(tree),
                                        timeout=30)
             shutil.rmtree(holder, ignore_errors=True)
-            if removed.returncode == 0 or not created:
+            if removed.returncode == 0:
+                break
+            # A failed add can still have registered the worktree.
+            if not created and "is not a working tree" in removed.stderr:
                 break
         else:
             warn(f"could not remove a temporary worktree ({tree}) from the index "

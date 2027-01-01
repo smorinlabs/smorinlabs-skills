@@ -269,6 +269,18 @@ def test_failed_worktree_removal_is_tried_again(world):
     assert calls() == 2 and w.no_leftovers() and "could not remove" not in r.stderr
 
 
+@pytest.mark.parametrize("failures", [1, 99])
+def test_worktree_registered_by_a_failed_add_is_removed_or_reported(world, failures):
+    w = world()
+    add_github_repo(w.gh, ALPHA, 101)
+    w.hook(w.clone / ".git", "post-checkout", "exit 1\n")  # git reports this after adding
+    w.break_git_worktree("remove", "fatal: something else went wrong", times=failures)
+    r = w.run("add", ALPHA, *DRAFT)
+    assert r.returncode == 1 and "could not create a temporary worktree" in r.stderr
+    assert w.no_leftovers() == (failures == 1)
+    assert ("could not remove a temporary worktree" in r.stderr) == (failures == 99)
+
+
 def test_worktree_that_cannot_be_removed_is_reported(world):
     w = world()
     add_github_repo(w.gh, ALPHA, 101)
