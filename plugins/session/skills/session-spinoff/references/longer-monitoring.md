@@ -35,4 +35,6 @@ uv run --script "$PLAN" watch --session <session_id> \
   Then report the work as done and list separately what still needs cleanup.
 - Both stop when the agent exits or its pane closes. Recheck once before
   reporting `gone`, because one failed Rex read looks the same.
+- Both also stop after two `unreadable` results in a row. Never check completion
+  on one: report that the agent's state is unknown, with the jump command.
 - If the user asks to stop watching, end the background command.

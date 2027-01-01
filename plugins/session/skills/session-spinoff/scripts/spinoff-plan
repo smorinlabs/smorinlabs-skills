@@ -29,7 +29,9 @@ Verbs (all print JSON to stdout; refusals print to stderr and exit 2):
       --timeout seconds. Returns immediately on trust/permission/auth blockers,
       wrong directory, exit to shell, or closed pane (exit 3), or when the
       screen stays idle for --idle-threshold seconds / timeout elapses cleanly
-      (exit 0). Read-only: runs `rex block call ... process` and `rex capture`.
+      (exit 0). Returns "unreadable" (exit 3) when the screen cannot be read for
+      --idle-threshold seconds or at the end of the cycle; screen_tail and
+      screen_hash are then the last screen that was read. Read-only: runs `rex block call ... process` and `rex capture`.
   commands [--brief-file PATH]   (plan JSON on stdin)
       Build the worktree, launch, and jump commands. Pure: runs nothing.
       Pass the resolved permission_mode (standard, trust, or yolo).
@@ -594,7 +596,9 @@ def watch_pane(
     Returns immediately when a blocker, wrong directory, agent exit, or closed
     pane is observed, or once idle_threshold / timeout elapses. A screen whose
     hash is since_hash was already reported, so its blocker or idleness is not
-    reported again until the screen changes. Never sends input to the pane.
+    reported again until the screen changes. A failed capture says nothing about
+    the screen: it never counts as a change, as idleness, or as a blank screen,
+    and repeated failures return unreadable. Never sends input to the pane.
     """
     if timeout < 0:
         raise SpinoffArgError("--timeout must be >= 0")
@@ -614,7 +618,10 @@ def watch_pane(
 
     started_at = now()
     last_change_at = started_at
+    last_read_at = started_at
     last_hash: str | None = None
+    last_tail = ""
+    unreadable_since: float | None = None
     screen_changes = 0
     saw_agent = False
 
@@ -625,8 +632,6 @@ def watch_pane(
         launch: dict | None = None,
         blocker_kind: str | None = None,
         matched_lines: list[str] | None = None,
-        screen_tail: str = "",
-        screen_hash: str | None = None,
         last_exit=None,
     ) -> dict:
         cur = now()
@@ -642,10 +647,10 @@ def watch_pane(
             "cwd_ok": launch["cwd_ok"],
             "last_exit": last_exit,
             "elapsed_seconds": round(max(0.0, cur - started_at), 2),
-            "idle_seconds": round(max(0.0, cur - last_change_at), 2),
+            "idle_seconds": round(max(0.0, last_read_at - last_change_at), 2),
             "screen_changes": screen_changes,
-            "screen_hash": screen_hash,
-            "screen_tail": screen_tail,
+            "screen_hash": last_hash,
+            "screen_tail": last_tail,
         }
 
     while True:
@@ -655,50 +660,60 @@ def watch_pane(
 
         launch = check_launch(proc, expect_dir, agent)
         captured = capture_screen()
-        raw = captured or ""
-        tail = tail_lines(raw, SCREEN_TAIL_LINES)
-        screen_hash = hashlib.sha256(tail.encode("utf-8", "replace")).hexdigest()[:16]
         tick_now = now()
-        if last_hash is None:
+        if captured is None:
+            if unreadable_since is None:
+                unreadable_since = tick_now
+        else:
+            unreadable_since = None
+            last_tail = tail_lines(captured, SCREEN_TAIL_LINES)
+            screen_hash = hashlib.sha256(last_tail.encode("utf-8", "replace")).hexdigest()[:16]
+            if last_hash is None:
+                last_change_at = tick_now
+            elif screen_hash != last_hash:
+                screen_changes += 1
+                last_change_at = tick_now
             last_hash = screen_hash
-        elif screen_hash != last_hash:
-            last_hash = screen_hash
-            screen_changes += 1
-            last_change_at = tick_now
+            last_read_at = tick_now
 
         if launch["agent_ok"]:
             saw_agent = True
             if not launch["cwd_ok"]:
-                return _result("wrong_dir", False, launch=launch,
-                               screen_tail=tail, screen_hash=screen_hash)
+                return _result("wrong_dir", False, launch=launch)
         else:
             last_exit = proc.get("last_exit")
             if last_exit is not None or (saw_agent and is_shell(proc)):
-                return _result("exited", False, launch=launch, last_exit=last_exit,
-                               screen_tail=tail, screen_hash=screen_hash)
-
-        reported = screen_hash == since_hash
-        if not reported and captured is not None:
-            since_hash = None  # the same screen appearing again later is a new event
-        cls = classify_screen(tail, ignore_kinds=ignore_kinds)
-        if cls["blocker_kind"] is not None and not reported:
-            return _result("blocker_detected", False, launch=launch,
-                           blocker_kind=cls["blocker_kind"],
-                           matched_lines=cls["matched_lines"],
-                           screen_tail=tail, screen_hash=screen_hash)
+                return _result("exited", False, launch=launch, last_exit=last_exit)
 
         elapsed = tick_now - started_at
-        idle_for = tick_now - last_change_at
-        if saw_agent and not reported and idle_threshold > 0 and idle_for >= idle_threshold:
-            return _result("idle", True, launch=launch,
-                           screen_tail=tail, screen_hash=screen_hash)
-        if elapsed >= timeout:
-            return _result("active" if saw_agent else "starting", saw_agent, launch=launch,
-                           screen_tail=tail, screen_hash=screen_hash)
-
         remaining = timeout - elapsed
-        if saw_agent and not reported and idle_threshold > 0:
-            remaining = min(remaining, max(0.0, idle_threshold - idle_for))
+        if unreadable_since is not None:
+            unreadable_for = tick_now - unreadable_since
+            # One failed read at the end of a cycle is quiet: the screen was read a moment ago.
+            if saw_agent and (
+                0 < idle_threshold <= unreadable_for
+                or (elapsed >= timeout and (unreadable_for > 0 or last_hash is None))
+            ):
+                return _result("unreadable", False, launch=launch)
+            if saw_agent and idle_threshold > 0:
+                remaining = min(remaining, idle_threshold - unreadable_for)
+        else:
+            reported = last_hash == since_hash
+            if not reported:
+                since_hash = None  # the same screen appearing again later is a new event
+                cls = classify_screen(last_tail, ignore_kinds=ignore_kinds)
+                if cls["blocker_kind"] is not None:
+                    return _result("blocker_detected", False, launch=launch,
+                                   blocker_kind=cls["blocker_kind"],
+                                   matched_lines=cls["matched_lines"])
+                if saw_agent and idle_threshold > 0:
+                    idle_for = tick_now - last_change_at
+                    if idle_for >= idle_threshold:
+                        return _result("idle", True, launch=launch)
+                    remaining = min(remaining, idle_threshold - idle_for)
+
+        if elapsed >= timeout:
+            return _result("active" if saw_agent else "starting", saw_agent, launch=launch)
         sleep(min(interval, max(0.0, remaining)))
 
 
