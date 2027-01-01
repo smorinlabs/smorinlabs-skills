@@ -1,5 +1,13 @@
 # Release Notes
 
+## v0.43.1 — 2027-01-01
+
+### Fixed
+
+- `session` 0.33.1: `session-observe` recognizes risky commands that a narrow pane splits across lines, such as a wrapped `git worktree remove --force`. A wrapped `gh pr merge` whose target could be read more than one way is now held for a person. This includes a command that wraps right after its PR number (#150).
+- `session-spinoff` reports `unreadable` when it cannot read the new session's screen, instead of reporting it as idle (#171).
+- `repo-finder` 0.4.2: `repo-index-update` no longer fails when another update is adding or removing its temporary worktree. It also tries a failed worktree removal again, and warns if the worktree stays behind (#172).
+
 ## v0.43.0 — 2026-12-31
 
 ### Added
