@@ -138,3 +138,49 @@ def test_empty_or_linked_source_is_not_a_backup(skill, tmp_path):
     (payload / "notes").write_text("reason for the experiment")
     (payload / "link").symlink_to(skill)
     assert "error" in run(skill, "manifest", payload, status=2)
+
+
+def interim_section(skill, heading):
+    text = (skill / "references/interim-files.md").read_text()
+    return text.split(f"## {heading}\n", 1)[1].split("\n## ", 1)[0]
+
+
+def test_interim_files_reference_is_reachable(skill):
+    assert "references/interim-files.md" in (skill / "SKILL.md").read_text()
+
+
+def test_private_or_uncertain_material_never_goes_in_a_gist(skill):
+    routing = interim_section(skill, "Routing")
+    assert "| No, or unsure | Either | Approved private storage |" in routing
+    assert "unlisted, not private" in routing
+
+
+def test_gist_uploads_are_approved_secret_and_verified(skill):
+    gists = interim_section(skill, "Gists")
+    assert "including updates and runs with `--save`" in gists
+    assert "[session-park] <park ID> <topic>" in gists
+    assert "neutral label" in gists
+    commands = "".join(re.findall(r"```sh\n(.*?)```", gists, re.S))
+    assert "gh gist create" in commands and "--public" not in commands
+    assert gists.index("gh gist list") < gists.index("gh gist create")
+    assert "Stop if the live revision differs from the recorded one" in gists
+
+
+def test_private_repository_is_optional_and_checked(skill):
+    private = interim_section(skill, "Private parking repository")
+    assert "--json visibility" in private
+    assert "before every push" in private
+    assert "**not preserved**" in private
+
+
+def test_lookup_uses_the_record_then_an_exact_park_id(skill):
+    finding = interim_section(skill, "Finding saved material").lower()
+    assert finding.index("recovery record") < finding.index("gh gist list")
+    assert r'--filter "\[session-park\] $escaped_id "' in finding
+
+
+def test_finished_work_prompts_for_approved_cleanup(skill):
+    cleanup = interim_section(skill, "Cleanup when finished")
+    assert "Delete this gist once the work is completed and published" in cleanup
+    assert "unchecked task" in cleanup
+    assert cleanup.index("Ask the user") < cleanup.index("gh gist delete")

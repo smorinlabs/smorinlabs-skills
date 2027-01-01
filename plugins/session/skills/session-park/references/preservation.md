@@ -42,7 +42,8 @@ First decide **who may see each item**, then decide where it belongs. Check exis
 |---|---|
 | Stable existing evidence | Verify access, summarize and link its exact version. |
 | Durable findings fit maintained documentation | Propose a concise update through the normal review path. |
-| Repository readers may see exploratory material | Prefer an unmerged branch such as `research/cache-trials`. Link directly to its commit and files. A separate branch provides no privacy. |
+| Standalone notes are shareable but would clutter the repository | Use a secret gist per topic under the [interim file rules](interim-files.md). |
+| Exploratory material depends on unfinished code or is limited to repository readers | Prefer an unmerged branch such as `research/cache-trials`. Link directly to its commit and files. A separate branch provides no privacy. |
 | Bulky or restricted material, or research outside repository scope | Offer a reviewed ZIP archive in approved access-controlled storage or a suitable private release. ZIP alone adds no confidentiality. |
 | Unclear policy, audience or destination | Ask which destination is acceptable, explaining audience, size, trade-offs and recommendation. Keep originals pending a decision. |
 
