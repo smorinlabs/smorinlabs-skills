@@ -17,13 +17,27 @@ single-file, zero-dependency uv Python CLI inside the skill, conforming to the
 CLI Design Standard v1.4.14 (small-CLI profile, minimal tier — see the
 plugin's `docs/cli-interface.md` and `CONFORMANCE.md`).
 
+**Optional repo index.** With an `[index]` section in the config, the skill can
+also find a repo by what it does. The index is a git repo with one JSON file per
+repo (format: the plugin's `docs/index-format.md`). The agent reads the list with
+`repo-finder index` and judges by meaning; the script refreshes the clone at most
+every 10 minutes. If the index is not downloaded, the skill asks before cloning
+it. Without the section, nothing changes and the index is never mentioned.
+
+```toml
+[index]
+path = "~/c/repo-index"
+repo = "https://github.com/example-org/repo-index.git"
+auto_add_owners = ["example-org"]   # repos to add when a lookup finds a gap
+```
+
 **Triggers on:** a repo referenced by bare name whose location isn't known yet;
 the agent being about to `ls`/`find`/glob directories to locate a repo; "where
-is <repo>", "what repos do I have", "which org owns X", "is this a worktree",
+is <repo>", "which repo does X", "find the repo about X", "what repos do I have", "which org owns X", "is this a worktree",
 "what's the exact name to clone"; pre-`gh repo view`/`gh repo list` identity
 checks.
 **Arguments:** none (the skill wraps the CLI: `find <query>` / `list` / `orgs`
-/ `org <name>` / `init`).
+/ `org <name>` / `index` / `init`).
 
 ## Install
 

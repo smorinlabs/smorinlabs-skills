@@ -39,11 +39,16 @@ dictating a single answer.
    filesystem mtimes are all equal). If a file is untracked
    (rare but possible for a just-created idea), treat it as
    "now". Sort descending.
-4. **Parse dependencies.** For each `[~]` and `[ ]` project, look
-   for `**Depends on:**` lines in the body. If any named dependency
-   is not `[x]` in the trunk, mark the project as
-   *blocked on Pnn*. Multiple dependencies → list the first two
-   plus "+N more".
+4. **Parse dependencies and feature references.** For each `[~]`
+   and `[ ]` project, look for `**Depends on:**` lines in the body.
+   If any named dependency is not `[x]` in the trunk, mark the
+   project as *blocked on Pnn*. Multiple dependencies → list the
+   first two plus "+N more". Also note any plain-text
+   `**Features:**` references (`F<NN>` / `F<NN>-US<MM>`); if
+   `FEATURES.md` exists and contains
+   `<!-- feature-harness:schema=1 -->`, warn inline when a linked
+   feature is `deprecated` / `removed` or a linked story sits in
+   `### Retired user stories`.
 5. **Compose the composite menu** — three short lists, each with
    ≤3 entries:
    - **In progress** — `[~]` projects, with the next unchecked task

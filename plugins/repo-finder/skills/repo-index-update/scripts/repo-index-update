@@ -1,0 +1,963 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
+"""repo-index-update — change the entries of an optional repo index.
+
+Each change is one commit, made in a temporary worktree and pushed to the index
+repo's default branch without force. The interface is in docs/cli-interface.md
+of the repo-finder plugin, and the entry format in docs/index-format.md.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import fcntl
+import json
+import os
+import random
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from pathlib import Path
+
+PROG = "repo-index-update"
+VERSION = "0.4.1"
+PUSH_ATTEMPTS = 3
+PUSH_LIMIT = 60         # seconds allowed for one push or fetch
+GH_PARALLEL = 8         # GitHub requests at the same time
+EXCERPT_LENGTH = 4000   # characters of README shown by `facts`
+KINDS = ("active", "placeholder", "test")
+
+
+# --- shared index block: begin ---
+# Copied unchanged into repo-index-update, because each skill installs on its own
+# and cannot import the other. A test keeps the copies identical.
+
+SCHEMA_VERSION = 1      # of the optional repo index
+REFRESH_INTERVAL = 600  # seconds between automatic index refreshes
+NETWORK_LIMIT = 5       # seconds allowed for an index refresh
+GH_LIMIT = 60           # seconds allowed for one GitHub request
+
+
+def warn(message: str):
+    print(f"{PROG}: {message}", file=sys.stderr)
+
+
+def die(code: int, err_code: str, message: str, as_json: bool = False):
+    if as_json:
+        print(json.dumps({"error": {"code": err_code, "message": message}}),
+              file=sys.stderr)
+    else:
+        warn(message)
+    sys.exit(code)
+
+
+def run_cmd(args: list[str], timeout: float, env: dict | None = None
+            ) -> subprocess.CompletedProcess:
+    """Run a command that cannot prompt, and stop its whole process group at the
+    time limit: git's helpers hold the output pipe open after git itself dies."""
+    try:
+        p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, errors="replace",
+                             env=env, start_new_session=True)
+    except OSError as e:
+        return subprocess.CompletedProcess(args, 127, "", str(e))
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except BaseException as e:
+        for sig in (signal.SIGTERM, signal.SIGKILL):  # git removes locks on SIGTERM
+            try:
+                os.killpg(p.pid, sig)
+            except OSError:
+                break
+            try:
+                p.communicate(timeout=1)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        if not isinstance(e, subprocess.TimeoutExpired):
+            raise
+        return subprocess.CompletedProcess(
+            args, 124, "", f"timed out after {timeout:g} seconds")
+    return subprocess.CompletedProcess(args, p.returncode, out, err)
+
+
+def run_git(path: Path, *args: str, timeout: float = 30) -> subprocess.CompletedProcess:
+    # Inside a git hook these variables point at another repo.
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX",
+                        "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")}
+    env |= {"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
+    return run_cmd(["git", "-C", str(path), *args], timeout, env)
+
+
+LOCKED = re.compile(r"cannot lock ref|unable to (create|lock) .*lock", re.IGNORECASE)
+
+
+def run_git_unlocked(path: Path, *args: str, timeout: float = NETWORK_LIMIT
+                     ) -> subprocess.CompletedProcess:
+    """run_git, repeated while another process holds a git lock, up to `timeout`."""
+    deadline = time.monotonic() + timeout
+    while True:
+        left = max(deadline - time.monotonic(), 0.1)
+        r = run_git(path, *args, timeout=left)
+        if r.returncode == 0 or not LOCKED.search(r.stderr) or left < 0.5:
+            return r
+        time.sleep(random.uniform(0.05, 0.3))
+
+
+def git_reason(text: str) -> str:
+    """The line of git's output that says what went wrong."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    marked = [line for line in lines if line.startswith(("error:", "fatal:", "gh:"))]
+    return (marked or lines[-1:] or ["no details given"])[0]
+
+
+# --- config ---
+
+def config_path(cli_value: str | None) -> Path | None:
+    if cli_value:
+        return Path(cli_value)
+    if env := os.environ.get("REPO_FINDER_CONFIG"):
+        return Path(env)
+    project = Path(".repo-finder/repo-finder_config.toml")
+    if project.is_file():
+        return project
+    xdg = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    user = xdg / "repo-finder" / "repo-finder_config.toml"
+    return user if user.is_file() else None
+
+
+def load_config(cli_value: str | None, as_json: bool = False) -> dict:
+    path = config_path(cli_value)
+    if path is None:
+        default_root = Path.home() / "c"
+        root = default_root if default_root.is_dir() else Path.home()
+        return {"roots": [{"path": str(root)}], "orgs": {}, "remote": {"enabled": True}}
+    try:
+        with open(path, "rb") as f:
+            cfg = tomllib.load(f)
+    except (OSError, tomllib.TOMLDecodeError) as e:
+        die(1, "config_error", f"cannot read config {path}: {e}", as_json)
+    cfg.setdefault("roots", [])
+    cfg.setdefault("orgs", {})
+    cfg.setdefault("remote", {})
+    cfg["remote"].setdefault("enabled", True)
+    cfg["remote"].setdefault("transport", "rest")
+    return cfg
+
+
+# --- index settings and state ---
+
+def index_settings(cfg: dict, as_json: bool = False) -> dict | None:
+    """The optional `[index]` section, validated; None when there is none."""
+    raw = cfg.get("index")
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        die(1, "config_error", "[index] must be a config section", as_json)
+    for key in ("path", "repo"):
+        if not isinstance(raw.get(key), str) or not raw[key].strip():
+            die(1, "config_error", f"[index] needs `{key}` (a string)", as_json)
+    if github_slug(raw["repo"]) is None:
+        die(1, "config_error", "[index] `repo` must be a GitHub repository URL", as_json)
+    owners = raw.get("auto_add_owners", [])
+    if not isinstance(owners, list) or not all(isinstance(o, str) for o in owners):
+        die(1, "config_error", "[index] `auto_add_owners` must be a list of names", as_json)
+    return {"path": Path(raw["path"]).expanduser().absolute(), "repo": raw["repo"],
+            "auto_add_owners": owners}
+
+
+GITHUB_URL = re.compile(
+    r"(?:https?://(?:[^/@]+@)?(?:www\.)?github\.com/|git@github\.com:|ssh://(?:git@)?github\.com/)"
+    r"([^/\s]+)/([^/\s]+?)(?:\.git)?/?", re.IGNORECASE)
+
+
+def github_slug(url: str | None) -> str | None:
+    """Lower-case `owner/name`, so HTTPS and SSH forms of one repo compare equal."""
+    m = GITHUB_URL.fullmatch((url or "").strip())
+    return f"{m[1]}/{m[2]}".lower() if m else None
+
+
+def index_state(settings: dict) -> str:
+    path = settings["path"]
+    if not path.exists():
+        return "absent"
+    # Without the .git check, git would answer for a repo containing `path`.
+    origin = (run_git(path, "config", "--get", "remote.origin.url").stdout
+              if (path / ".git").exists() else None)
+    if github_slug(origin) != github_slug(settings["repo"]):
+        return "mismatch"
+    try:
+        version = json.loads((path / "index.json").read_text("utf-8"))["schema_version"]
+    except (OSError, ValueError, KeyError, TypeError):
+        version = None
+    return "ok" if version == SCHEMA_VERSION else "unsupported"
+
+
+def _entry_problem(item) -> str | None:
+    if not isinstance(item, dict):
+        return "not an object"
+    github, curated = item.get("github"), item.get("curated")
+    if not isinstance(github, dict) or not isinstance(curated, dict):
+        return "needs `github` and `curated` objects"
+    if not isinstance(github.get("id"), int):
+        return "github.id must be a number"
+    if not all(isinstance(github.get(k), str) for k in ("full_name", "url")):
+        return "github.full_name and github.url must be text"
+    if github["full_name"].count("/") != 1:
+        return "github.full_name must be owner/name"
+    if not isinstance(curated.get("summary"), str):
+        return "curated.summary must be text"
+    if not isinstance(github.get("description"), str | None):
+        return "github.description must be text or null"
+    for section in (github, curated):
+        topics = section.get("topics", [])
+        if not isinstance(topics, list) or not all(isinstance(t, str) for t in topics):
+            return "topics must be a list of text"
+    if not isinstance(github.get("languages", {}), dict):
+        return "github.languages must be an object"
+    return None
+
+
+def load_entries(path: Path) -> tuple[list[dict], list[str]]:
+    """Every readable entry, and a reason for each file that was skipped: one bad
+    file must not hide the rest, but a search without it is incomplete."""
+    entries, skipped = [], []
+    for file in sorted(path.glob("repos/*/*.json")):
+        try:
+            item = json.loads(file.read_text("utf-8"))
+            problem = _entry_problem(item)
+            if any(p.is_symlink() for p in (file, file.parent, path / "repos")):
+                problem = "is a symbolic link"
+            elif not problem and item["github"]["full_name"].lower() != (
+                    f"{file.parent.name}/{file.stem}".lower()):
+                problem = f"is the entry of {item['github']['full_name']}"
+        except (OSError, ValueError, RecursionError) as e:
+            problem = str(e)
+        if problem:
+            skipped.append(f"{file}: {problem}")
+        else:
+            entries.append(item)
+    return sorted(entries, key=lambda e: e["github"]["full_name"].lower()), skipped
+
+
+# --- index refresh ---
+
+def refresh_marker(path: Path) -> Path:
+    git_dir = run_git(path, "rev-parse", "--absolute-git-dir").stdout.strip()
+    return Path(git_dir or path / ".git") / "repo-finder-refreshed"
+
+
+def refresh_age(path: Path) -> float | None:
+    """Seconds since the last successful refresh; None if there was none."""
+    try:
+        return time.time() - refresh_marker(path).stat().st_mtime
+    except OSError:
+        return None
+
+
+def default_branch(path: Path) -> str:
+    head = run_git(path, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+    return head.stdout.strip().removeprefix("origin/") or "main"
+
+
+def lock_within(file, timeout: float) -> bool:
+    """Lock an open file, waiting up to `timeout`; closing the file unlocks it."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.05)
+
+
+def refresh_index(settings: dict, mode: str) -> str | None:
+    """Fast-forward the clone; return None on success, else the reason. Never
+    stashes, resets, rebases or switches branches. `mode`: auto, force or skip."""
+    path = settings["path"]
+    if mode == "skip":
+        return None
+    branch = default_branch(path)
+    current = run_git(path, "branch", "--show-current").stdout.strip()
+    if current != branch:
+        where = f"on branch {current}" if current else "not on a branch"
+        return f"the index clone is {where}, not {branch}"
+    age = refresh_age(path)
+    if mode == "auto" and age is not None and 0 <= age < REFRESH_INTERVAL:
+        return None
+    # Without --prune, a branch renamed on the remote would look up to date forever.
+    fetched = run_git_unlocked(path, "fetch", "--quiet", "--prune", "origin")
+    if fetched.returncode != 0:
+        return f"git fetch failed: {git_reason(fetched.stderr)}"
+    # git reads its index before locking it, so a merge that overlaps another one
+    # can take the other's new files for local edits and refuse.
+    try:
+        with open(refresh_marker(path).with_name("repo-finder-refresh.lock"), "w") as lock:
+            if not lock_within(lock, NETWORK_LIMIT):
+                return "another refresh of the index clone is still running"
+            # The user's git config may turn on autostash, which can leave conflicts.
+            merged = run_git_unlocked(path, "-c", "merge.autoStash=false", "merge",
+                                      "--ff-only", "--quiet", f"origin/{branch}")
+    except OSError as e:
+        return f"cannot lock the index clone: {e}"
+    if merged.returncode != 0:
+        return f"the index clone cannot fast-forward: {git_reason(merged.stderr)}"
+    refresh_marker(path).touch()
+    return None
+
+
+def index_problem(settings: dict, state: str) -> str:
+    path, repo = settings["path"], settings["repo"]
+    return {"absent": f"the repo index is not downloaded (repo {repo}, path {path})",
+            "mismatch": f"{path} is not a clone of the repo index {repo}",
+            "unsupported": f"the repo index at {path} has a missing or unsupported "
+                           f"schema_version (this version needs {SCHEMA_VERSION})",
+            }[state]
+
+
+# --- GitHub listing for the index ---
+
+def list_owner_repos(owner: str) -> list[dict] | None:
+    """Every repo of one owner as raw REST objects; None on any failure. Only a
+    404 falls back to users/, which lists just the public repos of an org."""
+    for endpoint in (f"orgs/{owner}/repos", f"users/{owner}/repos"):
+        repos, page = [], 1
+        while True:
+            r = run_cmd(["gh", "api", f"{endpoint}?per_page=100&page={page}"], GH_LIMIT)
+            if r.returncode != 0:
+                break
+            try:
+                batch = json.loads(r.stdout)
+            except ValueError:
+                return None
+            repos.extend(batch)
+            if len(batch) < 100:
+                if endpoint.startswith("users/"):
+                    warn(f"{owner} is a personal account, so its private repos are "
+                         "not listed")
+                return repos
+            page += 1
+        if page > 1 or "HTTP 404" not in r.stderr:
+            return None
+    return None
+
+
+def unindexed_repos(settings: dict, entries: list[dict]) -> list[dict] | None:
+    """Repos of `auto_add_owners` without an entry; None if any listing failed."""
+    known = {e["github"]["id"] for e in entries}
+    missing = []
+    for owner in settings["auto_add_owners"]:
+        repos = list_owner_repos(owner)
+        if repos is None:
+            return None
+        missing += [r for r in repos if r["id"] not in known]
+    return sorted(missing, key=lambda r: r["full_name"].lower())
+
+
+# --- shared index block: end ---
+
+
+class Failure(Exception):
+    """A failure to report with its exit code, after cleaning up."""
+
+    def __init__(self, code: int, err_code: str, message: str):
+        super().__init__(message)
+        self.code, self.err_code = code, err_code
+
+
+# --- GitHub facts -----------------------------------------------------------
+
+def gh_get(path: str) -> dict | None:
+    """One REST object, or None for a 404. Any other failure stops the command:
+    an unanswered question must not be recorded as "there is none"."""
+    r = run_cmd(["gh", "api", path], GH_LIMIT)
+    if r.returncode != 0:
+        if "HTTP 404" in r.stderr:
+            return None
+        raise Failure(1, "remote_lookup_failed",
+                      f"GitHub lookup of {path} failed: {git_reason(r.stderr)}")
+    try:
+        return json.loads(r.stdout)
+    except ValueError:
+        raise Failure(1, "remote_lookup_failed",
+                      f"GitHub gave an unreadable answer for {path}") from None
+
+
+def in_parallel(fn: Callable, items: list) -> list:
+    with ThreadPoolExecutor(GH_PARALLEL) as pool:
+        return list(pool.map(fn, items))
+
+
+def need_github():
+    if run_cmd(["gh", "auth", "status"], GH_LIMIT).returncode != 0:
+        raise Failure(4, "auth_required", "gh is not signed in (gh auth login)")
+
+
+def language_shares(sizes: dict[str, int]) -> dict[str, int]:
+    """Whole percentages of bytes, largest first, without those that round to 0."""
+    total = sum(sizes.values())
+    shares = {name: round(100 * size / total) for name, size in
+              sorted(sizes.items(), key=lambda x: -x[1])} if total else {}
+    return {name: share for name, share in shares.items() if share}
+
+
+def github_facts(raw: dict) -> dict:
+    languages = gh_get(f"repos/{raw['full_name']}/languages") or {}
+    return {"id": raw["id"], "full_name": raw["full_name"], "url": raw["html_url"],
+            "visibility": raw.get("visibility") or (
+                "private" if raw["private"] else "public"),
+            "archived": raw["archived"], "fork": raw["fork"],
+            "default_branch": raw["default_branch"], "description": raw["description"],
+            "topics": raw.get("topics") or [], "languages": language_shares(languages)}
+
+
+def get_readme(full_name: str) -> tuple[str | None, str]:
+    """(blob SHA, excerpt); (None, "") when the repo has no README."""
+    readme = gh_get(f"repos/{full_name}/readme")
+    if readme is None:
+        return None, ""
+    text = base64.b64decode(readme.get("content") or "").decode("utf-8", "replace")
+    return readme["sha"], text[:EXCERPT_LENGTH]
+
+
+def get_facts(full_names: list[str]) -> list[dict]:
+    def one(name: str) -> dict | None:
+        raw = gh_get(f"repos/{name}")
+        if raw is None:
+            return None
+        sha, excerpt = get_readme(raw["full_name"])
+        return {"github": github_facts(raw), "readme_sha": sha, "readme_excerpt": excerpt}
+    facts = in_parallel(one, full_names)
+    missing = [n for n, f in zip(full_names, facts) if f is None]
+    if missing:
+        raise Failure(3, "not_found", "not on GitHub, or not accessible with this "
+                      f"login: {', '.join(missing)}")
+    return facts
+
+
+def guard_privacy(settings: dict, github: list[dict]):
+    """Refuse to put facts about a private repo where others can read them."""
+    hidden = [g["full_name"] for g in github if g["visibility"] != "public"]
+    if not hidden:
+        return
+    try:
+        index = gh_get(f"repos/{github_slug(settings['repo'])}") or {}
+    except Failure:
+        index = {}
+    if index.get("visibility") != "private":
+        raise Failure(1, "private_into_public", "the index repo is not confirmed to be "
+                      f"private, so it must not hold: {', '.join(hidden)}")
+
+
+# --- writing the index ------------------------------------------------------
+
+def open_settings(cfg: dict, as_json: bool) -> dict:
+    settings = index_settings(cfg, as_json)
+    if settings is None:
+        raise Failure(1, "index_unavailable", "no repo index is configured; add an "
+                      "[index] section to repo-finder_config.toml")
+    state = index_state(settings)
+    if state != "ok":
+        raise Failure(1, "index_unavailable", index_problem(settings, state))
+    # Git pushes to every pushurl or, when there is none, to every url.
+    urls = run_git(settings["path"], "config", "--get-regexp", r"^remote\.origin\.(push)?url$")
+    for url in (line.partition(" ")[2] for line in urls.stdout.splitlines()):
+        if github_slug(url) != github_slug(settings["repo"]):
+            raise Failure(1, "index_unavailable", f"{settings['path']} pushes to "
+                          f"{url}, not only to {settings['repo']}")
+    return settings
+
+
+def remote_branch(path: Path) -> str:
+    """The default branch according to the server: the clone's record of it goes
+    stale, and pushing to the old name would create that branch again."""
+    r = run_git_unlocked(path, "ls-remote", "--symref", "origin", "HEAD",
+                         timeout=PUSH_LIMIT)
+    head = re.search(r"^ref: refs/heads/(\S+)\tHEAD$", r.stdout, re.MULTILINE)
+    if r.returncode != 0 or not head:
+        raise Failure(1, "index_unavailable", "could not reach the index: "
+                      f"{git_reason(r.stderr)}")
+    return head[1]
+
+
+def fetch_base(path: Path, branch: str) -> str:
+    fetched = run_git_unlocked(path, "fetch", "--quiet", "origin", timeout=PUSH_LIMIT)
+    head = run_git(path, "rev-parse", "--verify", f"refs/remotes/origin/{branch}")
+    if fetched.returncode != 0 or head.returncode != 0:
+        raise Failure(1, "index_unavailable", "could not fetch the index: "
+                      f"{git_reason(fetched.stderr or head.stderr)}")
+    return head.stdout.strip()
+
+
+@contextmanager
+def temporary_worktree(path: Path, base: str) -> Iterator[Path]:
+    """The index at `base`, away from the clone, whose files may be in use."""
+    holder = Path(tempfile.mkdtemp(prefix="repo-index-update-"))
+    tree = holder / "index"
+    try:
+        added = run_git_unlocked(path, "worktree", "add", "--quiet", "--detach",
+                                 str(tree), base, timeout=30)
+        if added.returncode != 0:
+            raise Failure(1, "git_failed", "could not create a temporary "
+                          f"worktree: {git_reason(added.stderr)}")
+        yield tree
+    finally:
+        run_git_unlocked(path, "worktree", "remove", "--force", str(tree), timeout=30)
+        shutil.rmtree(holder, ignore_errors=True)
+
+
+def read_entries(tree: Path) -> list[dict]:
+    try:
+        version = json.loads((tree / "index.json").read_text("utf-8"))["schema_version"]
+    except (OSError, ValueError, KeyError, TypeError):
+        version = None
+    if version != SCHEMA_VERSION:
+        raise Failure(1, "index_unavailable", "the latest index has a missing or "
+                      f"unsupported schema_version (this version needs {SCHEMA_VERSION})")
+    entries, skipped = load_entries(tree)
+    if skipped:
+        names = ", ".join(s.replace(f"{tree}/", "") for s in skipped)
+        warn(f"unreadable index entries were left alone: {names}")
+    return entries
+
+
+def git_step(tree: Path, *args: str) -> str:
+    r = run_git_unlocked(tree, *args, timeout=30)
+    if r.returncode != 0:
+        raise Failure(1, "git_failed", f"git {args[0]} failed, and nothing was "
+                      f"recorded: {git_reason(r.stderr)}")
+    return r.stdout
+
+
+def commit_paths(tree: Path, paths: list[Path], message: str) -> bool:
+    """Commit only `paths`; False if they do not differ from the base."""
+    names = [str(p.relative_to(tree)) for p in paths]
+    if not names:
+        return False
+    # Unstaging first records a rename that changes only letter case correctly
+    # on file systems that ignore case. The listing gives the real spelling.
+    git_step(tree, "rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", *names)
+    present = [n for n, p in zip(names, paths)
+               if p.parent.is_dir() and p.name in os.listdir(p.parent)]
+    if present:
+        git_step(tree, "add", "--", *present)
+    # A change that git did not stage must not be reported as "unchanged".
+    left = [line for line in git_step(tree, "status", "--porcelain", "--", "repos")
+            .splitlines() if line[1] != " "]
+    if left:
+        raise Failure(1, "git_failed", f"git did not stage {left[0][3:]}, and nothing "
+                      "was recorded")
+    if run_git(tree, "diff", "--cached", "--quiet").returncode == 0:
+        return False
+    git_step(tree, "commit", "--quiet", "-m", message)
+    return True
+
+
+def publish(settings: dict, change: Callable[[Path], list[Path]], message: str) -> str:
+    """Apply `change` to the latest index and push it; "pushed" or "unchanged".
+    `change` may run several times, each time on a newer index."""
+    path = settings["path"]
+    branch = remote_branch(path)
+    for attempt in range(PUSH_ATTEMPTS):
+        if attempt:
+            time.sleep(random.uniform(0.1, 0.8))  # let simultaneous writers spread out
+        base = fetch_base(path, branch)
+        with temporary_worktree(path, base) as tree:
+            if not commit_paths(tree, change(tree), message):
+                return "unchanged"
+            pushed = run_git(tree, "push", "origin", f"HEAD:refs/heads/{branch}",
+                             timeout=PUSH_LIMIT)
+            if pushed.returncode != 0:
+                try:
+                    latest = fetch_base(path, branch)
+                except Failure:
+                    raise Failure(1, "push_failed", "the push failed, and it is not known "
+                                  "whether the change was recorded: "
+                                  f"{git_reason(pushed.stderr)}") from None
+                landed = run_git(tree, "merge-base", "--is-ancestor", "HEAD", latest)
+                if landed.returncode != 0:
+                    if latest == base:
+                        refused = "[remote rejected]" in pushed.stderr
+                        raise Failure(1, "push_rejected" if refused else "push_failed",
+                                      f"the push {'was rejected' if refused else 'failed'}"
+                                      ", and nothing was recorded:\n"
+                                      + pushed.stderr.strip())
+                    continue
+        stale = refresh_index(settings, "force")
+        if not stale and branch != default_branch(path):
+            stale = f"the default branch of the index is now {branch}"
+        if stale:
+            warn(f"the change was pushed, but the local index was not updated: {stale}")
+        return "pushed"
+    raise Failure(1, "push_conflict", "other updates got in first "
+                  f"{PUSH_ATTEMPTS} times; nothing was recorded, so try again")
+
+
+# --- entries ----------------------------------------------------------------
+
+REPO_NAME = re.compile(r"[A-Za-z0-9_-]+/(?!\.{1,2}$)[\w.-]+", re.ASCII)
+TOPIC = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
+
+
+def spelled(folder: Path, name: str) -> str:
+    """`name` as `folder` already spells it, or as given when it is not there.
+    Git distinguishes letter case even where the file system does not."""
+    present = os.listdir(folder) if folder.is_dir() else []
+    return name if name in present else next(
+        (p for p in present if p.lower() == name.lower()), name)
+
+
+def entry_path(tree: Path, full_name: str) -> Path:
+    """Where the entry of `full_name` is, or belongs."""
+    if not REPO_NAME.fullmatch(full_name):
+        raise Failure(1, "remote_lookup_failed", f"unexpected repo name {full_name!r}")
+    owner, name = full_name.split("/")
+    folder = tree / "repos" / spelled(tree / "repos", owner)
+    path = folder / spelled(folder, f"{name}.json")
+    if any(p.is_symlink() for p in (tree / "repos", folder, path)):
+        raise Failure(1, "entry_conflict", f"{path.relative_to(tree)} is behind a "
+                      "symbolic link, which could lead outside the index")
+    return path
+
+
+def write_entry(tree: Path, item: dict) -> Path:
+    path = entry_path(tree, item["github"]["full_name"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(item, indent=2, ensure_ascii=False) + "\n", "utf-8")
+    return path
+
+
+def curated_problem(fields: dict) -> str | None:
+    """What is wrong with the given curated fields; a missing field is fine."""
+    if "summary" in fields:
+        summary = fields["summary"]
+        if (not isinstance(summary, str) or not 1 <= len(summary.strip()) <= 200
+                or not summary.isprintable()):
+            return "summary must be one line of 1 to 200 characters"
+    if "topics" in fields:
+        topics = fields["topics"]
+        if (not isinstance(topics, list) or not 1 <= len(topics) <= 8
+                or not all(isinstance(t, str) and TOPIC.fullmatch(t) for t in topics)):
+            return "topics must be 1 to 8 values like `eye-gaze` (a-z, 0-9, hyphens)"
+    if "kind" in fields and fields["kind"] not in KINDS:
+        return f"kind must be one of {', '.join(KINDS)}"
+    return None
+
+
+def select(entries: list[dict], names: list[str]) -> list[dict]:
+    known = {e["github"]["full_name"].lower(): e for e in entries}
+    missing = [n for n in names if n.lower() not in known]
+    if missing:
+        raise Failure(3, "not_found", f"not in the index: {', '.join(missing)}")
+    return [known[n] for n in dict.fromkeys(n.lower() for n in names)]
+
+
+# --- commands ---------------------------------------------------------------
+
+def cmd_facts(ns, settings) -> int:
+    need_github()
+    print(json.dumps(get_facts(ns.repos), indent=2, ensure_ascii=False))
+    return 0
+
+
+def cmd_add(ns, settings) -> int:
+    drafts = ns.drafts
+    need_github()
+    facts = get_facts([d["full_name"] for d in drafts])
+    guard_privacy(settings, [f["github"] for f in facts])
+    result: dict[str, list[str]] = {}
+
+    def change(tree: Path) -> list[Path]:
+        ids = {e["github"]["id"] for e in read_entries(tree)}
+        result.update(added=[], already_indexed=[])
+        paths = []
+        for draft, fact in zip(drafts, facts):
+            github = fact["github"]
+            if github["id"] in ids:
+                result["already_indexed"].append(github["full_name"])
+                continue
+            path = entry_path(tree, github["full_name"])
+            if path.exists():
+                raise Failure(1, "entry_conflict", f"{path.relative_to(tree)} already "
+                              "describes another repo of that name, or cannot be read")
+            ids.add(github["id"])
+            result["added"].append(github["full_name"])
+            paths.append(write_entry(tree, {"github": github, "curated": {
+                "summary": draft["summary"].strip(), "topics": draft["topics"],
+                "kind": draft["kind"], "status": "draft",
+                "readme_sha": fact["readme_sha"]}}))
+        return paths
+
+    what = drafts[0]["full_name"] if len(drafts) == 1 else f"{len(drafts)} repos"
+    publish(settings, change, f"chore(index): add {what}")
+    report(ns, result)
+    return 0
+
+
+def cmd_edit(ns, settings) -> int:
+    need_github()
+
+    def change(tree: Path) -> list[Path]:
+        [item] = select(read_entries(tree), [ns.repo])
+        name, curated = item["github"]["full_name"], item["curated"]
+        if curated.get("status") == "reviewed" and not ns.override_reviewed:
+            raise Failure(5, "entry_reviewed", f"{name} is reviewed, so its text is "
+                          "locked; change it only when its owner asks, with "
+                          "--override-reviewed")
+        raw = gh_get(f"repositories/{item['github']['id']}")
+        if raw:
+            guard_privacy(settings, [github_facts(raw)])
+            if "summary" in ns.fields:
+                curated["readme_sha"] = get_readme(raw["full_name"])[0]
+        curated.update(ns.fields)
+        return [write_entry(tree, item)]
+
+    outcome = publish(settings, change, f"chore(index): edit {ns.repo}")
+    report(ns, {"edited" if outcome == "pushed" else "unchanged": [ns.repo]})
+    return 0
+
+
+def cmd_review(ns, settings) -> int:
+    locked: dict[str, dict] = {}
+
+    def change(tree: Path) -> list[Path]:
+        items = select(read_entries(tree), ns.repos)
+        locked.clear()
+        for item in items:
+            locked[item["github"]["full_name"]] = {
+                key: item["curated"].get(key) for key in ("summary", "topics", "kind")}
+            item["curated"]["status"] = "reviewed"
+        return [write_entry(tree, item) for item in items]
+
+    what = ns.repos[0] if len(ns.repos) == 1 else f"{len(ns.repos)} repos"
+    publish(settings, change, f"chore(index): mark {what} reviewed")
+    # Another session may have changed the text since the owner read it.
+    print(json.dumps({"reviewed": locked}, ensure_ascii=False) if ns.output == "json"
+          else "\n".join(f"{name}: reviewed: {c['summary']} [{c['kind']}] "
+                         f"({', '.join(c['topics'] or [])})" for name, c in locked.items()))
+    return 0
+
+
+def snapshot(settings: dict) -> list[dict]:
+    """The latest entries, whatever the clone has checked out."""
+    path = settings["path"]
+    with temporary_worktree(path, fetch_base(path, remote_branch(path))) as tree:
+        return read_entries(tree)
+
+
+def cmd_refresh(ns, settings) -> int:
+    need_github()
+    entries = snapshot(settings)
+    if ns.repos:
+        entries = select(entries, ns.repos)
+
+    def one(item: dict) -> dict | None:
+        raw = gh_get(f"repositories/{item['github']['id']}")
+        return github_facts(raw) if raw else None
+    fresh = in_parallel(one, entries)
+    gone = [e["github"]["full_name"] for e, f in zip(entries, fresh) if f is None]
+    if gone:
+        warn(f"no longer accessible, so left as they are: {', '.join(gone)}")
+    facts = {f["id"]: f for f in fresh if f}
+    guard_privacy(settings, list(facts.values()))
+    updated: list[str] = []
+
+    def change(tree: Path) -> list[Path]:
+        updated.clear()
+        changed, old_paths = [], []
+        for item in read_entries(tree):
+            new = facts.get(item["github"]["id"])
+            if new and new != item["github"]:
+                old_paths.append(entry_path(tree, item["github"]["full_name"]))
+                changed.append({**item, "github": new})
+        # Remove every old file before writing: one repo may take another's name.
+        for path in old_paths:
+            path.unlink(missing_ok=True)
+            if not os.listdir(path.parent):
+                path.parent.rmdir()  # so that a new spelling of the owner takes effect
+        new_paths = []
+        for item in changed:
+            path = entry_path(tree, item["github"]["full_name"])
+            if path.exists():
+                raise Failure(1, "entry_conflict", f"{path.relative_to(tree)} is already "
+                              "used by another entry; refresh all entries together")
+            new_paths.append(write_entry(tree, item))
+            updated.append(item["github"]["full_name"])
+        return list(dict.fromkeys(old_paths + new_paths))
+
+    publish(settings, change, "chore(index): refresh GitHub facts")
+    report(ns, {"updated": updated})
+    return 0
+
+
+def cmd_check(ns, settings) -> int:
+    need_github()
+    entries = snapshot(settings)
+
+    def one(item: dict) -> tuple[str, str | None] | None:
+        raw = gh_get(f"repositories/{item['github']['id']}")
+        return (raw["full_name"], get_readme(raw["full_name"])[0]) if raw else None
+    result: dict[str, list] = {
+        "unindexed": [], "renamed": [], "outdated": [], "inaccessible": []}
+    for item, now in zip(entries, in_parallel(one, entries)):
+        name = item["github"]["full_name"]
+        if now is None:
+            result["inaccessible"].append(name)
+            continue
+        if now[0] != name:
+            result["renamed"].append({"from": name, "to": now[0]})
+        if now[1] != item["curated"].get("readme_sha"):
+            result["outdated"].append(
+                {"full_name": name, "status": item["curated"].get("status")})
+    missing = unindexed_repos(settings, entries)
+    if missing is None:
+        raise Failure(1, "remote_lookup_failed", "could not list every repo of "
+                      f"{', '.join(settings['auto_add_owners'])} on GitHub")
+    result["unindexed"] = [{"full_name": r["full_name"], "description": r["description"],
+                            "url": r["html_url"]} for r in missing]
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    return 0
+
+
+def report(ns, result: dict[str, list[str]]):
+    if ns.output == "json":
+        print(json.dumps(result))
+        return
+    lines = [f"{name}: {what.replace('_', ' ')}"
+             for what, names in result.items() for name in names]
+    print("\n".join(lines) or "nothing to change")
+
+
+# --- entry ------------------------------------------------------------------
+
+def repo_name(value: str) -> str:
+    if not REPO_NAME.fullmatch(value):
+        raise argparse.ArgumentTypeError(f"{value!r} is not owner/name")
+    return value
+
+
+def topic_list(value: str) -> list[str]:
+    return [t.strip() for t in value.split(",")]
+
+
+def read_drafts(path: str) -> list[dict]:
+    """The drafts in a --from file; ValueError says what is wrong with it."""
+    try:
+        drafts = json.loads(Path(path).read_text("utf-8"))
+    except (OSError, ValueError) as e:
+        raise ValueError(f"cannot read {path}: {e}") from None
+    if not isinstance(drafts, list) or not drafts:
+        raise ValueError(f"{path} must hold a JSON array of drafts")
+    for n, draft in enumerate(drafts, 1):
+        keys = {"full_name", "summary", "topics", "kind"}
+        if not isinstance(draft, dict) or set(draft) != keys:
+            raise ValueError(f"draft {n} must have exactly: {', '.join(sorted(keys))}")
+        if not isinstance(draft["full_name"], str) or not REPO_NAME.fullmatch(
+                draft["full_name"]):
+            raise ValueError(f"draft {n}: full_name must be owner/name")
+        if problem := curated_problem(draft):
+            raise ValueError(f"draft {n} ({draft['full_name']}): {problem}")
+    return drafts
+
+
+def build_parser() -> argparse.ArgumentParser:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--config", default=argparse.SUPPRESS)
+    common.add_argument("-o", "--output", choices=["text", "json"],
+                        default=argparse.SUPPRESS)
+    common.add_argument("--json", action="store_const", const="json",
+                        dest="output", default=argparse.SUPPRESS)
+    curated = argparse.ArgumentParser(add_help=False)
+    curated.add_argument("--summary", help="one line of at most 200 characters")
+    curated.add_argument("--topics", type=topic_list, help="1 to 8, separated by commas")
+    curated.add_argument("--kind", choices=KINDS)
+
+    p = argparse.ArgumentParser(prog=PROG, parents=[common],
+                                description="Change the entries of an optional repo index.")
+    p.add_argument("-V", "--version", action="version", version=f"{PROG} {VERSION}")
+    sub = p.add_subparsers(dest="command", metavar="command", required=True)
+
+    def command(name, fn, text, *parents):
+        c = sub.add_parser(name, parents=[common, *parents], help=text)
+        c.set_defaults(fn=fn, parser=c)
+        return c
+    c = command("facts", cmd_facts, "print GitHub facts and a README excerpt as JSON")
+    c.add_argument("repos", nargs="+", type=repo_name, metavar="owner/name")
+    c = command("add", cmd_add, "add one entry, or several in one commit", curated)
+    c.add_argument("repo", nargs="?", type=repo_name, metavar="owner/name")
+    c.add_argument("--from", dest="source", metavar="FILE", help="JSON array of drafts")
+    c = command("edit", cmd_edit, "change the summary, topics or kind of an entry", curated)
+    c.add_argument("repo", type=repo_name, metavar="owner/name")
+    c.add_argument("--override-reviewed", action="store_true",
+                   help="change a reviewed entry, because its owner asked")
+    c = command("review", cmd_review, "mark entries as approved by their owner")
+    c.add_argument("repos", nargs="+", type=repo_name, metavar="owner/name")
+    command("check", cmd_check, "report gaps and outdated entries as JSON; change nothing")
+    c = command("refresh", cmd_refresh, "update the GitHub facts of entries")
+    c.add_argument("repos", nargs="*", type=repo_name, metavar="owner/name")
+    return p
+
+
+def check_usage(ns):
+    """What argparse cannot express."""
+    if ns.command not in ("add", "edit"):
+        return
+    ns.fields = {k: getattr(ns, k) for k in ("summary", "topics", "kind")
+                 if getattr(ns, k) is not None}
+    if problem := curated_problem(ns.fields):
+        ns.parser.error(problem)
+    if "summary" in ns.fields:
+        ns.fields["summary"] = ns.fields["summary"].strip()
+    if ns.command == "edit":
+        if not ns.fields:
+            ns.parser.error("give at least one of --summary, --topics and --kind")
+    elif ns.source:
+        if ns.repo or ns.fields:
+            ns.parser.error("--from cannot be combined with one repo's fields")
+        try:
+            ns.drafts = read_drafts(ns.source)
+        except ValueError as e:
+            ns.parser.error(str(e))
+    elif not ns.repo or len(ns.fields) != 3:
+        ns.parser.error("give owner/name with --summary, --topics and --kind, or --from")
+    else:
+        ns.drafts = [{"full_name": ns.repo, **ns.fields}]
+
+
+def main() -> int:
+    ns = build_parser().parse_args()
+    ns.output = getattr(ns, "output", "text")
+    check_usage(ns)
+    as_json = ns.output == "json"
+    # Exit through the cleanup code, so that no temporary worktree stays behind.
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, lambda number, _: sys.exit(128 + number))
+    try:
+        # `facts` needs no index: it only asks GitHub.
+        settings = None if ns.command == "facts" else open_settings(
+            load_config(getattr(ns, "config", None), as_json), as_json)
+        return ns.fn(ns, settings)
+    except Failure as e:
+        die(e.code, e.err_code, str(e), as_json)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)

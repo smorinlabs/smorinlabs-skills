@@ -3,7 +3,8 @@
 Runs 11 drift checks against `PROJECTS.md` and `projects/` (trunk/file
 consistency, filename-vs-slug, idea-state hygiene, references-block format,
 trunk-row link format, TDD task ordering, unique task IDs, cross-reference
-resolution) by dispatching one read-only `project-auditor` subagent per
+resolution including schema-gated plain-text `**Features:**` references against
+`FEATURES.md` / `features/`) by dispatching one read-only `project-auditor` subagent per
 check in parallel, then walks every finding one at a time and asks before
 fixing — never batch-applying. By default it runs in focus mode,
 restricting to the projects most likely to hold drift (out-of-order

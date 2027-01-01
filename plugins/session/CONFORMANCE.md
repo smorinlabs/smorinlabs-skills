@@ -8,8 +8,8 @@ This record covers the internal skill helper CLIs shipped inside
 3. **`session-observe`** (`skills/session-observe/scripts/session-observe`)
 4. **`session-sweep`** (`skills/session-sweep/scripts/session-sweep`)
 
-*(Other helper scripts in this plugin — `spinoff-plan`, `session-move`,
-`transcript_digest.py`, and `session-map` scripts — are scoped per-skill.)*
+*(Other helper scripts in this plugin — `spinoff-plan`, `session-move`, `session-takeover`,
+`transcript_digest.py`, `session-park`'s read-only `park_check.py`, and `session-map` scripts — are scoped per-skill.)*
 
 ---
 
@@ -65,7 +65,7 @@ Interface specification: [skills/session-chain/references/cli-interface.md](skil
 | | |
 |---|---|
 | **Standard** | CLI Design Standard v1.4.14 |
-| **Profile** | Verb-first internal controller (19 verbs, single-noun chain domain) |
+| **Profile** | Verb-first internal controller (21 verbs, single-noun chain domain) |
 | **Tier** | minimal |
 | **Owner** | Steve Morin |
 
@@ -75,7 +75,7 @@ Interface specification: [skills/session-chain/references/cli-interface.md](skil
 |---|---|---|
 | Config (§5) | yes | Precedence on all verbs (including `init`): `--dir <path>` > `SESSION_CHAIN_DIR` > XDG default `${XDG_DATA_HOME:-$HOME/.local/share}/session-chain/<repo-slug>-<hash8>/<chain-slug>/`; authoritative JSON in `<chain-dir>/chain.json` |
 | Networked (§10) | yes | Bounded multiplexed stdin/stdout/stderr runner with monotonic finite deadlines and full process-group `SIGTERM` → grace → `SIGKILL` on `git ls-remote`/`fetch`, `gh api`, and read-only reviewer CLIs (`claude`, `codex`); explicit exit codes (`1` runtime/preflight, `3` proof/observation) and fail-closed on truncated output |
-| Destructive ops (§8) | yes | `prune` removes only verified recorded worktrees (`git worktree remove <wt>`, never global `git worktree prune`) after checking caller CWD, attempt exit marker, fail-closed CWD occupancy (`lsof -a` or Linux `/proc`), unchanged tip, untruncated `git status -z`, and unexpected ignored files; local branch deletion uses atomic `git update-ref -d <ref> <old-sha>`; `complete --delete-remote-branch` runs strictly after commit using `--force-with-lease`; `closeout --close-tabs` enforces caller identity, exit marker, fallback CWD, single-pane check, and verified post-close disappearance |
+| Destructive ops (§8) | yes | `prune` removes only verified recorded worktrees (`git worktree remove <wt>`, never global `git worktree prune`) after checking caller CWD, attempt exit marker, fail-closed CWD occupancy (`lsof -a` or Linux `/proc`), unchanged tip, untruncated `git status -z`, and unexpected ignored files; local branch deletion uses atomic `git update-ref -d <ref> <old-sha>`; `complete --delete-remote-branch` runs strictly after commit using `--force-with-lease`; with `cleanup_finished` (default for new chains, `--keep-finished` opts out), `prune` and `closeout` save a finished link's tab history, then quit its idle agent through `/exit`, submitted only when the input box holds exactly that text; tab closure enforces caller identity, exit marker, fallback CWD, single-pane check, and verified post-close disappearance |
 | Scripted consumers (R7.2/R7.8) | yes | `allow_abbrev=False` across all parsers; JSON default on stdout (`-o json` / `--json`), `-o text` on `status` preserved across root/subparser; structured `{"ok": false, "error": {"code", "message", "details"}}` error object including argument parse errors; terse redacted diagnostics on stderr |
 | Async / long-running | yes | Bounded observational kickoff watch (`--watch-timeout`), bounded startup barrier wait inside Rex shell wrapper, and `run_bounded()` process-group termination |
 | Streaming / watch | yes | Bounded poll in `next`/`resume` kickoff watch; read-only snapshot in `status`; single-registration `watchdog` metadata verb |
@@ -87,7 +87,7 @@ Interface specification: [skills/session-chain/references/cli-interface.md](skil
 
 | Rule | Deviation | Rationale | Owner / date |
 |---|---|---|---|
-| R1.1 | Verb-first (`chain-ctl <verb>`) across 19 verbs instead of noun-verb | All verbs act on one domain entity (a chain); flat verbs keep agent command lines and link briefs short and unambiguous | Steve Morin / 2026-12-17 |
+| R1.1 | Verb-first (`chain-ctl <verb>`) across 21 verbs instead of noun-verb | All verbs act on one domain entity (a chain); flat verbs keep agent command lines and link briefs short and unambiguous | Steve Morin / 2026-12-17 |
 | R4.4 | No `-v/-q/--debug` ladder | Minimal tier internal skill helper; structured JSON carries full details and stderr stays terse | Steve Morin / 2026-12-17 |
 
 ### Audit history
@@ -95,6 +95,10 @@ Interface specification: [skills/session-chain/references/cli-interface.md](skil
 | Date | Standard version | Mode | Result |
 |---|---|---|---|
 | 2026-12-17 | 1.4.14 | plan + review | Interface spec (`references/cli-interface.md`), two-pass adversarial design review, post-build adversarial review (all Critical/Important findings resolved), and isolated offline + contract-faithful Rex regression suite in `tests/test_session_chain.py` |
+| 2026-12-22 | 1.4.14 | review | P84 phase 1: `target/` reclaim for finished links with live agents, `low_disk_space` launch refusal, `operator_recovery` commands, and rename-aware split review patches; covered by `tests/test_session_chain_sturdiness.py` |
+| 2026-12-22 | 1.4.14 | review | P84 phase 2: opt-in `review_rules: "pilot"` per link and `review-budget --review-rules`; covered by `tests/test_session_chain_judgment.py` |
+| 2026-12-27 | 1.4.14 | change review | Added `cleanup_finished` (on for new chains, `--keep-finished` opts out): `prune` and `closeout` end finished idle agents and close their tabs. Tests in `tests/test_session_chain_cleanup.py`, plus a throwaway chain on real Rex with an idle agent, one holding a draft, and a busy one |
+| 2026-12-27 | 1.4.14 | change review | Added `pre_command` (`init --pre-command`, off by default): runs a command in the worker's shell before its agent. Refuses inline keys, discards the command's output, writes no values, and removes those variables from reviewers, except basic ones such as `PATH` and `HOME`. Tests in `tests/test_session_chain_pre_command.py`, plus a throwaway chain on real Rex |
 
 ---
 

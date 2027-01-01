@@ -1,5 +1,63 @@
 # Release Notes
 
+## v0.43.0 — 2026-12-31
+
+### Added
+
+- `session` 0.33.0 adds `session-takeover`, which continues an earlier agent session's work in the current one. Inside Rex it looks in the current Rex session first, then other Rex sessions, then saved ones; outside Rex it searches only saved sessions unless you ask for more. It always confirms which session you mean, even when only one fits. Nothing is needed from the old session, so it works when that one ran out of quota. It can then tell the old session it was taken over and offer to close its tab, without sending or discarding text typed there. Messaging and closing were tested live with Claude Code and Codex only (#168).
+- `session-spinoff` can skip monitoring with `--no-monitor`, watch for a set time with `--monitor-for`, or watch until the work is done with `--monitor-until-done` (#168).
+
+### Fixed
+
+- `repo-finder` 0.4.1 no longer reports an incomplete search when several agents refresh the repo index at the same time. An unusable lock file is reported instead of stopping the lookup (#169).
+
+## v0.42.0 — 2026-12-31
+
+### Added
+
+- `repo-finder` 0.4.0 can find a repo by what it does, not only by name. Point the optional `[index]` setting at a GitHub repo that holds your index, and the agent searches its summaries and topics. It asks before downloading the index, then keeps the copy current. Without that setting, repos are still found by name as before (#162).
+- `repo-finder` also adds `repo-index-update`, an optional skill that adds, corrects, checks and reviews index entries. Reviewed wording is locked, and updates are pushed without force (#165).
+
+### Fixed
+
+- `repo-finder` recognizes local checkouts whose origin uses `www.github.com`, and warns that a personal account's private repos are not listed (#165).
+
+## v0.41.0 — 2026-12-30
+
+### Added
+
+- `session` 0.32.0 adds `session-park` to preserve unfinished code, research and decision materials. One recovery record explains why the work matters, what failed and which decision or manual step comes next. The skill verifies saved copies before optional cleanup and keeps its reporting tab open through the final check (#163).
+
+### Changed
+
+- `session-loose-ends` directs requests for a recoverable project snapshot to `session-park` (#163).
+
+## v0.40.0 — 2026-12-30
+
+### Added
+
+- `explain` 0.4.0 adds `video-explain` for planning and producing narrated
+  explainers. Follow a worked example from the viewer's question to visible
+  evidence. Reuse local Kokoro voices and check the exported narration,
+  captions and key frames (#160).
+- `feature-harness` 0.1.0 adds four skills to catalog, add, refine and audit
+  product features and user stories in `FEATURES.md` (#142).
+- `session` adds `session-sweep` to inventory agent sessions and verify
+  their cleanup status (#147).
+
+### Changed
+
+- `project-harness` 0.4.0 connects project planning and audits to feature
+  references when a repository uses `FEATURES.md` (#142).
+- `muse-github` 0.7.0 defaults to `muse-ember-1.1` and preserves the ability
+  to replay older audit runs when changing models (#148).
+- `repo-hygiene` 0.19.0 routes cleanup of tracked pull request branches and
+  worktrees through Brot, including previews of ignored files (#152).
+- `session` 0.31.0 improves menu recognition, limits repeated reviews and
+  adds recovery for stalled chains. It also adds optional per-link review
+  rules, cleanup of completed links, launch permissions, Brot handoffs and
+  setup commands before worker startup (#149, #151 through #159).
+
 ## v0.39.0 — 2026-12-19
 
 ### Added

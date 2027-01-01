@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "Public cross-platform (Claude Code + Codex + Antigravity) plugin marketplace for smorinlabs",
-    "version": "0.39.0"
+    "version": "0.43.0"
   },
   "plugins": [
     {
@@ -87,8 +87,8 @@
     {
       "name": "explain",
       "source": "./plugins/explain",
-      "description": "Concrete-anchored explanation shorthand \u2014 /explain answers in a fixed anatomy: what it is, just-enough context, a real before/after example, and the payoff \u2014 with options/deeper/steps modes inferred from the target, and follow-up aware: a bare explain after an explanation diagnoses what's blocking action (step back to the bigger picture, clearer language, sharper example) and rewrites rather than repeats.",
-      "version": "0.3.3",
+      "description": "Explain a topic in chat with a worked example, or produce a narrated video. The explain skill adapts to follow-up questions. The video-explain skill selects a visual demonstration, checks claims against sources and reviews the finished video and captions.",
+      "version": "0.4.0",
       "author": {
         "name": "Steve Morin"
       },
@@ -98,7 +98,10 @@
         "before-after",
         "examples",
         "communication",
-        "decision-support"
+        "decision-support",
+        "video",
+        "storyboard",
+        "captions"
       ]
     },
     {
@@ -116,6 +119,24 @@
         "dedup",
         "bug-hunting",
         "quality"
+      ]
+    },
+    {
+      "name": "feature-harness",
+      "source": "./plugins/feature-harness",
+      "description": "Living FEATURES.md product functional contract \u2014 track what users can do, why each capability exists, user stories, deprecations, and sunsets without coupling to implementation details.",
+      "version": "0.1.0",
+      "author": {
+        "name": "Steve Morin"
+      },
+      "keywords": [
+        "features",
+        "product-contract",
+        "user-stories",
+        "sunset",
+        "deprecation",
+        "audit",
+        "workflow"
       ]
     },
     {
@@ -175,7 +196,7 @@
       "name": "project-harness",
       "source": "./plugins/project-harness",
       "description": "Lightweight PROJECTS.md project management \u2014 capture, scope, decompose, triage, and drift-audit projects as auto-triggering skills that hand execution off to Superpowers.",
-      "version": "0.3.0",
+      "version": "0.4.0",
       "author": {
         "name": "Steve Morin"
       },
@@ -228,8 +249,8 @@
     {
       "name": "repo-finder",
       "source": "./plugins/repo-finder",
-      "description": "One-command repo resolution for agents: resolve a repo name to every local copy with orientation facts (path, origin, default branch, checkout-vs-worktree kind, branch, dirty state, build tooling) via a config-bounded multi-root scan \u2014 falling back to the user's configured GitHub orgs over gh REST-first (GraphQL only as configured fallback) for exact clone names. Deterministic ranking (checkouts, then worktrees labeled with their main repo, then nested copies); recency displayed, not ranked, so the consuming LLM decides. Single-file zero-dependency uv Python script inside the skill; conforms to the CLI Design Standard (small-CLI profile, minimal tier). Replaces token-expensive ls/find cascades and repeated gh repo view identity checks.",
-      "version": "0.2.2",
+      "description": "One-command repo resolution for agents: resolve a repo name to every local copy with orientation facts (path, origin, default branch, checkout-vs-worktree kind, branch, dirty state, build tooling) via a config-bounded multi-root scan \u2014 falling back to the user's configured GitHub orgs over gh REST-first (GraphQL only as configured fallback) for exact clone names. Deterministic ranking (checkouts, then worktrees labeled with their main repo, then nested copies); recency displayed, not ranked, so the consuming LLM decides. Reads an optional repo index, so an agent can also find a repo by what it does; the optional repo-index-update skill maintains that index. Single-file zero-dependency uv Python script inside the skill; conforms to the CLI Design Standard (small-CLI profile, minimal tier). Replaces token-expensive ls/find cascades and repeated gh repo view identity checks.",
+      "version": "0.4.1",
       "author": {
         "name": "Steve Morin"
       },
@@ -248,7 +269,7 @@
       "name": "repo-hygiene",
       "source": "./plugins/repo-hygiene",
       "description": "Repo & release-readiness checks \u2014 CI fix and audit (measured, targeted, escalating), version drift, README sync, manual test guides, a PR merge flow that resolves every review thread before merging, and a Dependabot sweep that clears open dependency PRs across configured orgs.",
-      "version": "0.18.1",
+      "version": "0.19.0",
       "author": {
         "name": "Steve Morin"
       },
@@ -272,8 +293,8 @@
     {
       "name": "session",
       "source": "./plugins/session",
-      "description": "Eleven session tools for coding sessions: session-recap orients when returning to one (arc, done/open, git/PR/worktree state, ranked next steps, close-or-continue verdict \u2014 strictly read-only); session-loose-ends is its acting sibling \u2014 sweeps working-state artifacts, processes, unfulfilled promises, and tracking drift, reports each with evidence and a keep-or-clean recommendation both ways, then executes and verifies only what was confirmed item by item; session-handoff faces forward \u2014 it packages the current session into a self-contained, machine-portable handoff (outcome, repo identity, resume state, and the tacit context that dies on compaction) for a fresh zero-context session to pick up cold; session-status is the mid-flight glance \u2014 a manually-triggered, plain-language progress map of the active stream (done rolled up, what's left fine-grained where you stand), probe-free and read-only, with an ASCII kanban board of what's left when work runs in parallel or much remains; session-agent-list finds and lists Claude Code, Codex, Muse, OpenCode, Antigravity (agy), and borg1 sessions across the machine as action-ready cards \u2014 end-state triage (open / handed off / closed clean / loose ends), each tool's session name, what is running now, lineage, and copy-paste resume or transcript commands, filterable by tool; session-spinoff takes a side idea out of the current session and launches it in a fresh Claude Code, Codex, Muse, Antigravity, or borg1 agent in a Rex tab, on a new worktree from origin, with a self-contained brief as its first prompt \u2014 placement ranked by which Rex sessions already work in that repo, optional --yolo (permission+sandbox bypass on claude/codex/muse, permission auto-approval on agy, and approval-prompt bypass on borg1, implying --trust) and --trust (per-run CLI folder trust where supported), and kickoff monitored in Rex for 5\u201310 minutes to clear early trust and permission blockers (or surface them with --monitor-only); session-move relocates a running agent conversation from one Rex session to another on the same computer \u2014 the same agent, conversation, working directory, and window name, with the old window closed before the new one resumes so two copies never write one transcript; session-map maintains a saved project and session inventory with evidence-based ownership, progress, closure recommendations, incremental updates, and a standalone HTML dashboard; session-chain creates, runs, monitors, pauses, resumes, and closes out a multi-link serial chain of coding-agent sessions in Rex \u2014 each non-closeout link (implement, ci-audit, adversarial-review, validate, hardening, or custom) in its own worktree and closeout in the chain directory, with external private state, bounded locking, startup-barrier launch, verifiable check/review/merge receipts, cross-model read-only review fallback, deferred worktree pruning, and verified single-pane tab closeout; session-observe continuously watches already-running coding-agent panes in Rex (current session sibling windows by default, a subset, all sessions, or pending sessions), clears routine permission prompts and obvious defaults with pre-send fingerprint verification and a hybrid policy (Option 1 for shell commands, Option 2 conversation-scoped for narrow bookkeeping tools; opt-in verified PR/merge approvals), prints exact receipts on every approval and objective completion evidence on every finished window, and stops automatically once all watched work is verified complete and cleaned up; session-sweep audits all open Rex sessions, windows, and hosted coding-agent panes across the machine in one deterministic read-only pass (Rex RPCs, process/socket anomalies, transcript bindings, git/worktree state, batched GitHub GraphQL PRs, and global brot.db objects), enforces six fail-closed accuracy guarantees over lightweight repo-clustered semantic auditors, renders globally numbered 6-bucket action tables (splitting merges into ready-now vs rebase/review-fix), and executes user-selected closes, cleanups, or merges after live freshness verification.",
-      "version": "0.25.0",
+      "description": "Thirteen session tools for coding sessions. session-takeover finds an earlier session in Rex or in saved transcripts, works out where it stopped, continues its work here, tells the old session it was taken over, and offers to close it. session-park preserves unfinished work, verifies remote code and assets, captures the rationale and pending actions in one recovery record, and optionally cleans files and closes tabs. session-recap orients when returning to one (arc, done/open, git/PR/worktree state, ranked next steps, close-or-continue verdict \u2014 strictly read-only); session-loose-ends is its acting sibling \u2014 sweeps working-state artifacts, processes, unfulfilled promises, and tracking drift, reports each with evidence and a keep-or-clean recommendation both ways, then executes and verifies only what was confirmed item by item; session-handoff faces forward \u2014 it packages the current session into a self-contained, machine-portable handoff (outcome, repo identity, resume state, and the tacit context that dies on compaction) for a fresh zero-context session to pick up cold; session-status is the mid-flight glance \u2014 a manually-triggered, plain-language progress map of the active stream (done rolled up, what's left fine-grained where you stand), probe-free and read-only, with an ASCII kanban board of what's left when work runs in parallel or much remains; session-agent-list finds and lists Claude Code, Codex, Muse, OpenCode, Antigravity (agy), and borg1 sessions across the machine as action-ready cards \u2014 end-state triage (open / handed off / closed clean / loose ends), each tool's session name, what is running now, lineage, and copy-paste resume or transcript commands, filterable by tool; session-spinoff takes a side idea out of the current session and launches it in a fresh Claude Code, Codex, Muse, Antigravity, or borg1 agent in a Rex tab, on a new worktree from origin, with a self-contained brief as its first prompt \u2014 it ranks Rex sessions by repository activity and asks about placement, agent, launch directory and permissions in one dialog. Choose Standard (--no-yolo), Trust workspace (--trust) or YOLO (--yolo). The startup monitor watches for 5\u201310 minutes and can approve early prompts in any mode unless you pass --monitor-only. session-move relocates a running agent conversation from one Rex session to another on the same computer \u2014 the same agent, conversation, working directory, and window name, with the old window closed before the new one resumes so two copies never write one transcript; session-map maintains a saved project and session inventory with evidence-based ownership, progress, closure recommendations, incremental updates, and a standalone HTML dashboard; session-chain creates, runs, monitors, pauses, resumes, and closes out a multi-link serial chain of coding-agent sessions in Rex \u2014 each non-closeout link (implement, ci-audit, adversarial-review, validate, hardening, or custom) in its own worktree and closeout in the chain directory, with external private state, bounded locking, startup-barrier launch, verifiable check/review/merge receipts, cross-model read-only review fallback, deferred worktree pruning, and verified single-pane tab closeout; session-observe continuously watches already-running coding-agent panes in Rex (current session sibling windows by default, a subset, all sessions, or pending sessions), clears routine permission prompts and obvious defaults with pre-send fingerprint verification and a hybrid policy (Option 1 for shell commands, Option 2 conversation-scoped for narrow bookkeeping tools; opt-in verified PR/merge approvals), prints exact receipts on every approval and objective completion evidence on every finished window, and stops automatically once all watched work is verified complete and cleaned up; session-sweep audits all open Rex sessions, windows, and hosted coding-agent panes across the machine in one deterministic read-only pass (Rex RPCs, process/socket anomalies, transcript bindings, git/worktree state, batched GitHub GraphQL PRs, and global brot.db objects), enforces six fail-closed accuracy guarantees over lightweight repo-clustered semantic auditors, renders globally numbered 6-bucket action tables (splitting merges into ready-now vs rebase/review-fix), and executes user-selected closes, cleanups, or merges after live freshness verification.",
+      "version": "0.33.0",
       "author": {
         "name": "Steve Morin"
       },
@@ -321,7 +342,12 @@
         "approvals",
         "hybrid",
         "sweep",
-        "triage"
+        "triage",
+        "park",
+        "recovery",
+        "takeover",
+        "continue",
+        "quota"
       ]
     },
     {

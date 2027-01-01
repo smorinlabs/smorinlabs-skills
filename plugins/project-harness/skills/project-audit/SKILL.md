@@ -123,7 +123,10 @@ P-number), so the most suspicious drift is walked first.
    - For focus mode, a `### Candidate set` block listing the
      candidate IDs and their matched tags so the auditor can
      correlate findings to the rule that surfaced the project.
-   - All needed file contents, pasted inline. **Do not have the
+   - All needed file contents, pasted inline. When `FEATURES.md`
+     exists and contains `<!-- feature-harness:schema=1 -->`, also
+     paste `FEATURES.md` and any referenced `features/F<NN>-*.md`
+     files inline for `cross-refs-resolve`. **Do not have the
      subagent read from disk** — that's the
      `subagent-driven-development:255` anti-pattern.
 4. **Aggregate findings.** Each subagent returns either
@@ -156,6 +159,14 @@ P-number), so the most suspicious drift is walked first.
    P21-configuration-profiles.md`. This keeps every accepted fix
    discretely revertable and makes the audit trail readable.
 
+   **`feature-harness` handoff exception:** when a finding's fix
+   belongs to `feature-harness` (editing `FEATURES.md` or
+   `features/`), do **not** offer `y` to edit or commit it in steps
+   6–8. Instead, present the finding as an **unresolved handoff**
+   pointing to `feature-refine` or `feature-audit`, skip editing
+   and committing it, and exclude it from the fixed count in step
+   10.
+
    **`references-block` exception:** when the finding is a
    `references-block` violation (missing block, malformed
    bullets, broken paths, out-of-order labels), the proposed fix
@@ -179,7 +190,10 @@ P-number), so the most suspicious drift is walked first.
    the user knows it wasn't a real skip.
 10. **Final summary:** *"Fixed 3 findings. 1 skipped (P15 trunk
     glyph — you said it was intentional). 1 redundant after
-    earlier fix. 0 errors."*
+    earlier fix. 0 unresolved handoffs. 0 errors."* Any finding
+    whose fix belongs to `feature-harness` (editing `FEATURES.md`
+    or `features/`) is reported as an **unresolved handoff** to
+    `feature-refine` or `feature-audit` — never counted as fixed.
 
 ## What it deliberately does not do
 

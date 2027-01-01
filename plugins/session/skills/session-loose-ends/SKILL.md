@@ -1,6 +1,6 @@
 ---
 name: session-loose-ends
-description: Sweep the session for loose ends such as uncommitted or unpushed work, stale worktrees, zombie background jobs, unkept promises, and tracking drift. Reports each with a recommendation and cleans up only what the user approves. Use when the user asks "any loose ends?", "anything to clean up?", or "tie this off". Not for auditing all open Rex sessions and windows across the machine into numbered close/clean/merge buckets (session-sweep), a full recap (session-recap), or cleaning up objects registered in brot (brot).
+description: Sweep the session for loose ends such as uncommitted or unpushed work, stale worktrees, zombie background jobs, unkept promises, and tracking drift. Reports each with a recommendation and cleans up only what the user approves. Use when the user asks "any loose ends?", "anything to clean up?", or "tie this off". For preserving an unfinished project with a verified recovery record use session-park. Not for auditing all open Rex sessions and windows across the machine into numbered close/clean/merge buckets (session-sweep), a full recap (session-recap), or cleaning up objects registered in brot (brot).
 ---
 
 # session-loose-ends
@@ -34,6 +34,10 @@ axis that matters: did anyone agree to it, and who has to move next.
      ahead/behind), `git stash list`, `git log @{upstream}..HEAD --oneline`
      (unpushed), `git worktree list` (stale/orphaned), scratch files created
      during recent work.
+     - Run `command -v brot >/dev/null 2>&1` once. Only on success read
+       `references/_shared/brot-handoff.md` for discovery, handoffs, and
+       cleanup. Otherwise skip silently. Keep known tracked items when
+       their registry cannot be checked. Surveying never writes a receipt.
    - **Default-branch freshness** — for repos in the touched set only (see
      below). `git status` reports the **current** branch, so a repo parked on
      a feature branch says nothing about `main`. Ask the default branch
@@ -132,9 +136,15 @@ axis that matters: did anyone agree to it, and who has to move next.
    still overrule with their own verification when the item comes up in the
    per-item confirm.
 
-   **Order is load-bearing, not cosmetic:** worktree → local branch → remote
-   branch. A worktree holding a branch makes `git branch -d` refuse, so
-   removing it first is what makes the next step possible.
+   **Preserve tracking and ownership.** For tracked items, use the optional
+   reference loaded in step 1 throughout classification, confirmation, and
+   execution. Keep uncertain items. Report completion separately from any
+   cleanup that still needs review.
+
+   **Order matters.** Clear the worktree before its local branch, then the
+   remote branch. A checked-out branch waits until its worktree is cleared.
+   Recheck each release condition before proceeding. The raw Git commands
+   below apply only to untracked items.
 
    **`git branch -d` is HEAD-relative.** It tests merge-into-**HEAD**, not
    into the default branch, so in a repo parked on a feature branch it reports
@@ -174,6 +184,8 @@ axis that matters: did anyone agree to it, and who has to move next.
    directions. Recommending *keep* is a first-class outcome — unpushed
    commits ahead of a broken remote, a dirty tree mid-experiment, or a
    worktree another session owns are loose ends to *report*, not to remove.
+   For shared work, offer only the exact handoff or recovery action supported
+   by the evidence. Keep the artifact until its release conditions hold.
 
    **Never fence real sweep output.** The skeleton below is shown inside a
    code fence so its raw structure stays legible for documentation; live
@@ -234,8 +246,11 @@ axis that matters: did anyone agree to it, and who has to move next.
    just at survey time — a PR can be reverted and a worktree can be re-created
    between the two. Execute git artifacts in dependency order (worktree →
    local branch → remote branch) regardless of the order the user selected
-   them in; selection is consent, not a sequence. Close out with **every ID
-   accounted for** — cleaned, kept, skipped, or handed off:
+   them in. For tracked items, follow the optional tracking reference loaded
+   in step 1. Recheck after each dependency clears. A changed plan goes back
+   to the user. Verify the registry and Git separately. Never fall back to
+   raw deletion when a tracking check fails. Close out with
+   **every ID accounted for** — cleaned, kept, skipped, or handed off:
 
    | ID | Finding | Decision | Result |
    |----|---------|----------|--------|
@@ -276,6 +291,7 @@ axis that matters: did anyone agree to it, and who has to move next.
 
 ```harness-kit-shared-references
 close-verdict.md
+brot-handoff.md
 ```
 
 ## Red Flags
@@ -286,7 +302,7 @@ close-verdict.md
 | "`git status` came back clean, so the repo is current" | It reports the *current* branch. A repo sitting on a feature branch says nothing about `main` — ask the default branch directly. |
 | "It's behind, so `--ff-only` will fix it" | Only when `ahead=0`. Test divergence before naming the remedy; on a diverged branch `--ff-only` refuses and `reset --hard` destroys commits. |
 | "I merged it, so my local default branch is current" | A merge lands on the remote. The local branch is a separate fact, and it is the one that bites next session. |
-| "This worktree looks stale, remove it" | It belongs to session X — parallel work. Report it as 🔒 Keep, never offer it for cleanup. |
+| "This worktree looks stale, remove it" | Keep another session's work unless a verified handoff or approved orphan recovery covers this exact item. |
 | "It's just a temp file, deleting it is free" | A patch or scratch file backing an unmerged PR may be the only copy of that work. Free only once the PR is verified merged. |
 | "The PR is merged, so the branch and its files are disposable" | *Verified* merged — read back via `gh api` per the merge-verification probe above, never assumed. A merge you believe in but never confirmed is the failure this gate exists to catch. |
 | "`git branch -d` refused, so it has unmerged commits" | `-d` tests merge-into-HEAD. On a repo parked on a feature branch it refuses for fully-merged branches. Ask `git merge-base --is-ancestor <branch> origin/<default>` instead — after `git fetch`. |
@@ -301,6 +317,9 @@ close-verdict.md
 | "The sweep found four classes, so report four classes" | Sweep classes are where you looked. The report is sorted by what's owed. |
 
 ## See also
+
+- `session-park` — save work for later, verify code and assets, and capture
+  the next decision or manual step before optional cleanup.
 
 - `session-recap` — the read-only orienter ("where was I?"); use it when the
   user needs the story, not the broom. It reports the same four owed classes
