@@ -376,6 +376,11 @@ Handle each result:
   - The agent is thinking or waiting on a quiet command → keep watching.
 - **`status: "active"`:** the agent is running in `launch_dir` with live output.
   Continue watching until kickoff is solid.
+- **`status: "unreadable"`** (exit 3): the screen could not be read, so the
+  agent's state is unknown. Never report it as idle, working, or finished, and
+  send no input: `screen_tail` is the last screen that was read, which may be out
+  of date. Run one more `watch`. If that is unreadable too, tell the user, print
+  the jump command, and stop monitoring.
 - **`status: "exited"`, `"wrong_dir"`, `"gone"`, or `"starting"` (after startup
   grace):** stop monitoring and report the failure with `screen_tail` and
   `last_exit` or paths. Never relaunch on top of it.

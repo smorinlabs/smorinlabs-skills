@@ -1110,11 +1110,13 @@ def _watch(screens, since_hash, **kw):
         return last["s"]
 
     def sleep(s):
+        assert s > 0, "the watch must not spin"
         clock["t"] += s
     return sp.watch_pane(
-        "s", "b", "/w", "claude", timeout=60, interval=1, idle_threshold=5, since_hash=since_hash,
+        "s", "b", "/w", "claude", since_hash=since_hash,
         get_process=lambda: {"foreground": {"argv0": "claude", "cwd": "/w"}},
-        capture_screen=capture, now=lambda: clock["t"], sleep=sleep, **kw)
+        capture_screen=capture, now=lambda: clock["t"], sleep=sleep,
+        **{"timeout": 60, "interval": 1, "idle_threshold": 5, **kw})
 
 
 def test_watch_does_not_report_an_already_reported_screen_again():
@@ -1137,4 +1139,63 @@ def test_watch_reports_a_blocker_that_returns_after_the_screen_changed():
 def test_a_failed_capture_is_not_a_screen_change():
     blocked = "Do you want to proceed?"
     first = _watch([blocked], None)
-    assert _watch([blocked, None, blocked], first["screen_hash"])["status"] == "active"
+    got = _watch([blocked, None, blocked], first["screen_hash"])
+    assert got["status"] == "active" and got["screen_changes"] == 0
+
+
+def test_repeated_failed_captures_are_reported_as_unreadable_not_idle():
+    got = _watch([None], None)
+    assert got["status"] == "unreadable" and got["ok"] is False
+    assert got["elapsed_seconds"] == 5 and got["idle_seconds"] == 0
+    assert got["screen_tail"] == "" and got["screen_hash"] is None
+
+
+def test_an_unreadable_screen_returns_the_last_one_that_was_read():
+    got = _watch(["working", None], None)
+    assert got["status"] == "unreadable"
+    assert got["screen_tail"] == "working" and got["screen_hash"]
+    assert got["idle_seconds"] == 0  # nothing was seen after the first look
+
+
+def test_an_already_reported_screen_does_not_hide_an_unreadable_one():
+    first = _watch(["Do you want to proceed?"], None)
+    got = _watch(["Do you want to proceed?", None], first["screen_hash"])
+    assert got["status"] == "unreadable"
+
+
+def test_occasional_failed_captures_do_not_reset_the_idle_clock():
+    got = _watch(["done", None, "done", None, "done", None, "done"], None)
+    assert got["status"] == "idle"
+    assert got["idle_seconds"] == 6 and got["screen_changes"] == 0  # second 5 was unreadable
+
+
+def test_a_capture_that_recovers_is_not_unreadable():
+    got = _watch([None, None, "Do you want to proceed?"], None)
+    assert got["status"] == "blocker_detected"
+
+
+def test_a_blank_screen_is_readable():
+    got = _watch([""], None)
+    assert got["status"] == "idle"
+
+
+@pytest.mark.parametrize(("failed_at_the_end", "status"), [(1, "active"), (2, "unreadable")])
+def test_only_repeated_failures_at_the_end_of_a_cycle_are_unreadable(failed_at_the_end, status):
+    frames = ["working"] * (61 - failed_at_the_end) + [None] * failed_at_the_end
+    got = _watch(frames, None, idle_threshold=0)
+    assert got["elapsed_seconds"] == 60 and got["status"] == status
+    assert got["screen_tail"] == "working"
+
+
+def test_a_single_look_that_fails_is_unreadable():
+    assert _watch([None], None, timeout=0)["status"] == "unreadable"
+
+
+def test_the_real_capture_command_failing_is_unreadable(monkeypatch):
+    clock = {"t": 0.0}
+    monkeypatch.setattr(sp.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 1, "", "no"))
+    got = sp.watch_pane(
+        "s", "b", "/w", "claude", timeout=60, interval=1, idle_threshold=5,
+        get_process=lambda: {"foreground": {"argv0": "claude", "cwd": "/w"}},
+        now=lambda: clock["t"], sleep=lambda s: clock.update(t=clock["t"] + max(s, 0.01)))
+    assert got["status"] == "unreadable"
