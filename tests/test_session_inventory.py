@@ -11,6 +11,9 @@ stdout/stderr split R7.1, JSON contract R7.2/R7.8).
 import json
 import os
 import socket
+import shutil
+import shlex
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -360,9 +363,26 @@ def world(home):
     }
 
 
+def own_processes_ps(home: Path) -> Path:
+    """A directory whose `ps` lists only processes this test run started, so that real
+    sessions and other runs of this suite cannot look like the fixture's sessions."""
+    bindir = home.parent / "ps-bin"
+    if not bindir.exists():
+        bindir.mkdir()
+        ps, real = bindir / "ps", shlex.quote(shutil.which("ps"))
+        ps.write_text(
+            "#!/bin/sh\n"
+            f'[ "$*" = "-axo pid=,command=" ] || exec {real} "$@"\n'
+            f"{real} -axo ppid=,pid=,command= |\n"
+            f"  awk '$1 == {os.getpid()} {{ sub(/^ *[0-9]+ +/, \"\"); print }}'\n")
+        ps.chmod(0o755)
+    return bindir
+
+
 def run(home: Path, *args, env_extra=None):
     env = {k: v for k, v in os.environ.items() if k not in ("CODEX_HOME", "XDG_DATA_HOME")}
-    env.update({"HOME": str(home), **(env_extra or {})})
+    env.update({"HOME": str(home), "PATH": f"{own_processes_ps(home)}{os.pathsep}{env['PATH']}",
+                **(env_extra or {})})
     return subprocess.run([str(SCRIPT), *args], capture_output=True, text=True, env=env, timeout=60)
 
 
@@ -828,6 +848,24 @@ def test_nothing_running_means_live_no(home, world):
     doc = inventory(home)
     assert {s["live"] for s in doc["sessions"]} <= {"no", "unknown"}
     assert inventory(home, "--live")["sessions"] == []
+
+
+def test_stand_ins_of_another_test_run_are_ignored(home, world):
+    """Another copy of this suite starts stand-ins with the same session ids."""
+    ids, exe = world["agy"], fake_tool(home / "bin", "agy")
+    ready = home / "other-run.ready"
+    # The shell exits at once, so the stand-in is not a child of this test run.
+    pid = int(subprocess.run(
+        ["sh", "-c", '"$0" "$@" >/dev/null 2>&1 & echo $!', str(exe), "--conversation", ids["main"]],
+        capture_output=True, text=True, check=True, env={**os.environ, "READY_FILE": str(ready)}).stdout)
+    try:
+        deadline = time.time() + 15
+        while not ready.exists():
+            assert time.time() < deadline, "stand-in never became ready"
+            time.sleep(0.05)
+        assert inventory(home, "--live")["sessions"] == []
+    finally:
+        os.kill(pid, signal.SIGKILL)
 
 
 def test_claude_registry_live_and_blocks_resume(home, world, procs):
