@@ -243,6 +243,44 @@ not instantiate its GitHub CI MCP server outside PR contexts. Read-only tools
 remain permitted, including native WebSearch with the existing documented Meta
 compatibility limitation. Runtime permissions are not an OS sandbox.
 
+## Large pull request reviews, version 0.8.0
+
+Recorded January 2, 2027. Source
+[PR #177](https://github.com/smorinlabs/smorinlabs-skills/pull/177) merged as
+`64e6e89`. Bitrot [PR #42](https://github.com/smorinlabs/bitrot-sanitation-skill/pull/42)
+installed it, changing only the helper script and the policy file, and merged as
+`4bb0bd6`. Two trial PRs then reverted earlier work to produce large diffs. Both
+were **closed without merging**.
+
+| | [PR #43](https://github.com/smorinlabs/bitrot-sanitation-skill/pull/43) | [PR #44](https://github.com/smorinlabs/bitrot-sanitation-skill/pull/44) |
+|---|---|---|
+| Diff | 171,226 bytes in 11 parts | 195,460 bytes in 14 parts |
+| Review run | [53321215286](https://github.com/smorinlabs/bitrot-sanitation-skill/actions/runs/53321215286), succeeded | [53321221750](https://github.com/smorinlabs/bitrot-sanitation-skill/actions/runs/53321221750), succeeded |
+| Diff coverage | Complete, all 6 changed files | Complete, all 6 changed files |
+| Turns, limit 48 | 36 | 38 |
+| Job time, limit 10 minutes | 1 minute 42 seconds | 1 minute 28 seconds |
+| Inline findings | 11 | 1 |
+| Permission denials | 0 | 0 |
+
+Both met the target of full coverage in at most 40 turns and 8 minutes. Turns,
+not time, are the tighter limit for a large diff.
+
+**Planted bug:** PR #43 swapped two arguments of `trimToolInput` and left a caller
+in another part unchanged. Muse did not report it; the repository's own
+`corpus-replay` check did. Coverage proves that Muse read the
+whole diff, not the unchanged parts of each file or that it finds every defect, and `muse-ember-1.1` is a lightweight model. Keep the
+project's tests as required checks.
+
+**Cost:** the run logs report `total_cost_usd` of 1.35 and 1.36. Do not use those
+figures. Claude Code 2.1.325 has no price for `muse-ember-1.1` and applies a
+default of $5 input and $25 output per million tokens. At
+[Meta's published prices](https://dev.meta.ai/resources/blog/build-with-muse-ember-1-1)
+of $0.07 input, $0.35 output, and $0.002 cached input, each review cost an
+estimated $0.005 to $0.019. This is a range because the logs omit token counts.
+
+**Not exercised live:** a review that misses a file, and a diff over the
+200,000-byte limit. Offline tests cover both.
+
 ## Rollback
 
 Follow the existing [legacy cutover and rollback procedure](../../plugins/muse-github/skills/muse-github-setup/references/acceptance.md#legacy-cutover-and-rollback).
