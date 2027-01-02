@@ -3097,3 +3097,22 @@ old one, and let `session-spinoff` skip or extend its startup watch.
 - [x] [P91-T02] Add `--no-monitor`, `--monitor-for` and `--monitor-until-done` to `session-spinoff`.
 - [x] [P91-T03] Put every flag of both skills in `argument-hint`, and test that none is missing.
 - [x] [P91-TS03] In a real Rex tab, message a disposable Claude Code agent, confirm it acknowledged, confirm closing is refused after new input, then close it.
+
+---
+
+## [~] Project P92: Review large pull requests with Muse (muse-github 0.7.1 → 0.8.0)
+
+**Goal** — Review diffs from 60,000 to 200,000 bytes in one Muse run that reads
+the diff from files, and state which changed files it read.
+Plan: `docs/superpowers/plans/2027-01-01-muse-large-pr-review.md`.
+
+### Tests & Tasks
+
+- [x] [P92-TS01] Test splitting, size limits, coverage and failure reporting in `tests/test_muse_large_diff.py`.
+- [x] [P92-T01] Split the diff into bounded parts.
+      Every diff of 107 real pull requests rejoins exactly; the 22 between 60,000 and 200,000 bytes need at most 13 parts.
+- [x] [P92-T02] Give Muse the parts, and raise the policy limit to 200,000 bytes.
+- [x] [P92-TS02] Read 13 worst-case parts to their end with Claude Code 2.1.325, the version the Action pins.
+- [x] [P92-T03] Report coverage, and fail the check when it is incomplete.
+- [x] [P92-T04] Let unmodified 0.7.1 installations update.
+- [ ] [P92-TS03] After merging, try two large pull requests in `bitrot-sanitation-skill`, one with a planted bug that spans two parts.

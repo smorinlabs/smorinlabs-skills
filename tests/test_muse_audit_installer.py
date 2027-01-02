@@ -102,14 +102,15 @@ def test_managed_060_audit_triage_upgrades_cleanly(tmp_path, old_model, explicit
 
 
 @pytest.mark.parametrize("model", installer.MODELS)
-def test_managed_070_audit_triage_updates_only_the_runtime(tmp_path, model):
+@pytest.mark.parametrize("blob", ["2a60568628ead8eab046c6a3c104c0b5e695e5af",
+                                  "7d61b67f9657449f29e4d131e808e775638c999c"], ids=["0.7.0", "0.7.1"])
+def test_earlier_audit_triage_updates_only_the_runtime(tmp_path, model, blob):
     runtime = ".github/muse-audit-triage/runtime.py"
     seed(tmp_path, model=model)
     installer.apply(tmp_path, installer.triage_plan(tmp_path, "example-org", migrate_opencode=True))
-    previous = json.loads(installer.TRIAGE_MANAGED.read_text())[runtime][-1]
-    # The exact file 0.7.0 installed, by Git blob ID.
-    assert hashlib.sha1(b"blob %d\0" % len(previous.encode()) + previous.encode()).hexdigest() == (
-        "2a60568628ead8eab046c6a3c104c0b5e695e5af")
+    # The exact file each version installed, by Git blob ID.
+    previous, = [body for body in json.loads(installer.TRIAGE_MANAGED.read_text())[runtime]
+                 if hashlib.sha1(b"blob %d\0" % len(body.encode()) + body.encode()).hexdigest() == blob]
     (tmp_path / runtime).write_text(installer.render(previous, "example-org", model))
     changes = installer.triage_plan(tmp_path, "example-org")
     assert set(changes) == {runtime}

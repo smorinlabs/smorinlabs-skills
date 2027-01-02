@@ -65,6 +65,12 @@ The pilot must prove this temporary progress behavior. Tests do not run in the
 credential-bearing model step. Manual fixes use local file edits, then the helper
 validates and creates a separate branch/PR for human review.
 
+Diffs up to 60,000 bytes go in the prompt. Larger diffs, up to 200,000 bytes, are
+split into files that Muse reads, and the review states which changed files it
+fully read. If it missed any, the review is still published but the check fails. The
+[security reference](../../plugins/muse-github/skills/muse-github-setup/references/security.md#large-pull-requests)
+explains the limits and how to restore the old one.
+
 Inline follow-ups stay in their existing discussion and cannot create a second
 review thread. A top-level `@muse` request can ask for new inline findings.
 
