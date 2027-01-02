@@ -152,14 +152,14 @@ When the user does not control the project's repository, or there is none, propo
 ## Finding saved material
 
 1. **Start with the recovery record.** Follow the links beside each topic.
-2. **Fall back to the label.** If a link is missing, set `label` to the park ID or neutral label and search. This ignores case, matches the whole label so `P9` never finds `P92`, and also finds a gist whose topic is missing. It reads descriptions, not contents, and prints each ID, whether it is public, and its description.
+2. **Fall back to the label.** If a link is missing, set `label` to the park ID or neutral label and search. This ignores case, matches the whole label so `P9` never finds `P92`, and also finds a gist whose topic is missing. It reads descriptions, not contents, and prints each ID, whether it is public, its description and its file names.
 
    ```sh
    label="${label:?}" gh api --paginate 'gists?per_page=100' --jq '
      ("[session-park] " + env.label | ascii_downcase) as $want
      | .[] | (.description // "" | ascii_downcase) as $have
      | select($have == $want or ($have | startswith($want + " ")))
-     | [.id, .public, .description] | @tsv'
+     | [.id, .public, .description, (.files | keys | join(","))] | @tsv'
    ```
 
 3. **Find a private folder by path.** Set `owner` to the account that holds the parking repository and locate the repository by its description.

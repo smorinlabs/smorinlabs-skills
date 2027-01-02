@@ -243,7 +243,8 @@ GISTS = "gists?per_page=100"
 
 
 def listed(description, gist="a1", public=False):
-    return {"id": gist, "public": public, "description": description}
+    files = {"00-session-park.md": {}, "cache.md": {}}
+    return {"id": gist, "public": public, "description": description, "files": files}
 
 
 @pytest.mark.parametrize("label, description, found", [
@@ -261,7 +262,7 @@ def test_gist_search_matches_only_the_exact_label(offline, label, description, f
     result = offline("Finding saved material", GISTS,
                      {GISTS: [[], [listed(description)]]}, label=label)
     assert result.returncode == 0, result.stderr
-    assert result.stdout == (f"a1\tfalse\t{description}\n" if found else "")
+    assert result.stdout == (f"a1\tfalse\t{description}\t00-session-park.md,cache.md\n" if found else "")
 
 
 def test_gist_search_shows_exposure_and_never_hides_a_failure(offline):

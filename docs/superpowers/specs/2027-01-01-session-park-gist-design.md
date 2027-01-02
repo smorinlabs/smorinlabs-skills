@@ -76,7 +76,8 @@ only the repository's readers may see. Gists take standalone text notes.
    link stays valid.
 4. **Verify.** Clone it to a new directory, compare the files with the approved
    originals, and compare the commit with the latest revision GitHub reports.
-   `--verify` makes only the revision check, because that mode avoids downloads.
+   `--verify` checks only the revision and that the gist is still secret, using
+   metadata requests, because that mode avoids downloads.
 5. **Link.** Record each gist's URL and exact revision beside the question,
    decision or experiment it supports. No separate list of gists is kept.
 
