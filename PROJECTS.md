@@ -3142,5 +3142,9 @@ project's repository or losing track of either.
 - [x] [P92-TS07] Check the follow-ups live with one temporary secret gist.
       Passed on 2027-01-01 with a neutral label: finding an interrupted upload,
       adding and removing one file, detecting an unexpected revision and showing
-      the change. The gist was deleted and returned 404. Private parking was not
-      run live.
+      the change. The gist was deleted and returned 404.
+- [x] [P92-TS08] Check private parking live with one temporary private repository.
+      Passed on 2027-01-01: the privacy check, an empty repository, finding the
+      repository and folder, pushing, and restoring a matching copy. The
+      repository was deleted and returned 404.
+- [x] [P92-T10] Fix the review bot findings: a missing topic, a failed temporary folder, a record kept in the private folder, and private links in public records.

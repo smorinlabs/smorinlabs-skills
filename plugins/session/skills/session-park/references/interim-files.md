@@ -47,16 +47,16 @@ Create one gist per topic, such as a decision or an experiment. A project can ha
 3. **Prepare.** Keep every temporary copy from this run in one new private folder, including any checkout of a private parking repository. Note its full path, because later commands may run in a new shell.
 
    ```sh
-   work=$(mktemp -d "${TMPDIR:-/tmp}/session-park.XXXXXX")
-   upload="$work/upload" clone="$work/clone" restored="$work/restored" manifest="$work/manifest.json"
-   mkdir "$upload"
+   work=$(mktemp -d "${TMPDIR:-/tmp}/session-park.XXXXXX") &&
+   upload="$work/upload" clone="$work/clone" restored="$work/restored" manifest="$work/manifest.json" &&
+   mkdir "$upload" &&
    printf '%s\n' "$work"
    ```
 
-   Use a separate set of subfolders for each gist. Put only the approved files in `upload`. Gists have no folders, so give every file a unique name. Rename any file whose name would start with a dot, because the upload command skips those. For an update, `upload` holds every file the gist should contain afterwards, including unchanged ones, because verification reports any other file as extra.
+   If this prints no path, stop. Nothing was prepared. Use a separate set of subfolders for each gist. Put only the approved files in `upload`. Gists have no folders, so give every file a unique name. Rename any file whose name would start with a dot, because the upload command skips those. For an update, `upload` holds every file the gist should contain afterwards, including unchanged ones, because verification reports any other file as extra.
 4. **Search before creating.** An interrupted run may have uploaded already. Run the [label search](#finding-saved-material) and read its result table. Create nothing until the search succeeds under the right account.
 
-   If a result has this topic, do not create another. Ignore case when comparing topics, and identify a result with no topic by its file names. Verify it against `upload` and link it. If it has no recorded revision, show the user its live revision and files before editing it. If a result is public, it was made public after saving. Report that first.
+   If a result has this topic, do not create another. Ignore case when comparing topics, and identify a result with no topic by its file names. With approval, add the missing topic using the command in step 5, because verification compares the description. Verify it against `upload` and link it. If it has no recorded revision, show the user its live revision and files before editing it. If a result is public, it was made public after saving. Report that first.
 
 5. **Save.** The description is always `[session-park] <park ID> <topic>`, with the neutral label in place of the park ID where required. Gists are secret by default. Never make one public.
 
@@ -79,6 +79,7 @@ Create one gist per topic, such as a decision or an experiment. A project can ha
    | Replace a file | `gh gist edit "${gist:?}" --filename "${name:?}" "${upload:?}/$name"` |
    | Add a file | `gh gist edit "${gist:?}" --add "${upload:?}/${name:?}"` |
    | Remove a file | `gh gist edit "${gist:?}" --remove "${name:?}"` |
+   | Correct the description | `gh gist edit "${gist:?}" --desc "[session-park] ${label:?} ${topic:?}"` |
 
 6. **Verify.** Download into new directories and export without `.git`. The commit from `rev-parse` must equal the live revision, `.public` must be `false`, and the description must be the one from step 5. Then compare `restored` with a manifest of `upload` using the [artifact check](preservation.md#verification).
 
@@ -207,7 +208,7 @@ conclusions worth keeping are in the project's permanent docs.
 
 Add a matching unchecked task to the recovery record, because whoever finishes the work may never open the gist.
 
-When the work is finished, confirm it is merged or released, as the project defines published. Confirm lasting conclusions are in the repository. Compare each gist's live revision with the recorded revision, using the [check without downloading](#checking-a-gist-without-downloading-it). If they differ, show the user the change before anything is deleted. Ask the user to approve the exact gists or folders, and only then remove them. Treat abandoned work the same way once the user says it is abandoned.
+When the work is finished, confirm it is merged or released, as the project defines published. Confirm lasting conclusions are in the repository. Compare each gist's live revision with the recorded revision, using the [check without downloading](#checking-a-gist-without-downloading-it). If they differ, show the user the change before anything is deleted. Ask the user to approve the exact gists or folders, and only then remove them. If a private folder's `README.md` is the recovery record, keep it and remove only the supporting notes. Treat abandoned work the same way once the user says it is abandoned.
 
 ```sh
 gh gist delete "${gist:?}" --yes &&

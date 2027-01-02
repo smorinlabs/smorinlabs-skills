@@ -340,7 +340,7 @@ def test_commands_refuse_to_run_when_a_variable_was_lost(skill, tmp_path):
     text = (skill / "references/interim-files.md").read_text()
     blocks = [b for b in re.findall(r"```sh\n(.*?)```", text, re.S) if "gh " in b]
     rows = re.findall(r"^\s*\| .* \| `(gh gist edit .*)` \|$", text, re.M)
-    assert len(blocks) >= 8 and len(rows) == 3
+    assert len(blocks) >= 8 and len(rows) == 4
     for command in blocks + rows:
         result = subprocess.run(
             ["sh", "-c", command], text=True, capture_output=True, cwd=tmp_path,
@@ -359,6 +359,36 @@ def test_privacy_check_names_the_repository_it_checked(skill):
 def test_new_parking_repository_and_hidden_files_are_covered(skill):
     assert "`HTTP 409`" in interim_section(skill, "Finding saved material")
     assert "start with a dot" in interim_section(skill, "Gists")
+
+
+def test_failed_temporary_folder_stops_the_setup(skill, tmp_path):
+    blocks = re.findall(r"```sh\n(.*?)```", interim_section(skill, "Gists"), re.S)
+    create = next(b for b in blocks if "mktemp -d" in b)
+    result = subprocess.run(
+        ["sh", "-c", create + '\nstatus=$?; printf "%s" "$upload"; exit $status'],
+        text=True, capture_output=True,
+        env={"PATH": "/usr/bin:/bin", "TMPDIR": str(tmp_path / "missing")},
+    )
+    assert result.returncode != 0 and not result.stdout
+
+
+def test_gist_without_a_topic_can_be_repaired_before_verification(skill):
+    gists = interim_section(skill, "Gists")
+    repair = '`gh gist edit "${gist:?}" --desc "[session-park] ${label:?} ${topic:?}"`'
+    assert repair in gists
+    assert "add the missing topic" in gists.split("**Save.**", 1)[0]
+
+
+def test_cleanup_keeps_a_record_stored_in_the_private_folder(skill):
+    cleanup = interim_section(skill, "Cleanup when finished")
+    assert "`README.md` is the recovery record, keep it" in cleanup
+    assert cleanup.index("keep it") < cleanup.index("gh gist delete")
+
+
+def test_private_folder_links_stay_out_of_public_records(skill):
+    record = (skill / "references/recovery-record.md").read_text()
+    state = record.split("## State and decisions", 1)[1].split("\n## ", 1)[0]
+    assert "Never link a private folder from a public record" in state
 
 
 def test_an_empty_search_is_not_proof_that_nothing_was_saved(skill):
