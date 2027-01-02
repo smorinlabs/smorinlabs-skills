@@ -3097,3 +3097,54 @@ old one, and let `session-spinoff` skip or extend its startup watch.
 - [x] [P91-T02] Add `--no-monitor`, `--monitor-for` and `--monitor-until-done` to `session-spinoff`.
 - [x] [P91-T03] Put every flag of both skills in `argument-hint`, and test that none is missing.
 - [x] [P91-TS03] In a real Rex tab, message a disposable Claude Code agent, confirm it acknowledged, confirm closing is refused after new input, then close it.
+
+---
+
+## [x] Project P92: Gists and private storage for parked interim files (session 0.33.1 → 0.34.0)
+
+**Goal** — Let `session-park` keep shareable interim notes in secret gists and
+private material in an optional private repository, without cluttering the
+project's repository or losing track of either.
+
+**Out of Scope**
+- A new script or registry of park IDs.
+- Creating a private repository during the live check.
+
+### Tests & Tasks
+
+- [x] [P92-TS01] Test the routing, upload approval, lookup, private storage and cleanup rules in `tests/test_session_park.py`.
+- [x] [P92-T01] Add `references/interim-files.md` and connect it to the workflow.
+- [x] [P92-T02] Document the destinations and release as session 0.34.0.
+- [x] [P92-TS02] Park, re-park, recover and clean up a disposable project with two temporary secret gists.
+      Passed on 2027-01-01 with fresh agents. Both gists were secret and matched
+      their originals. One was updated in place and kept its URL. The other was
+      found by park ID with its link and Git history removed. Both returned 404
+      after approved deletion.
+      Not run live: writing to a private parking repository, neutral labels,
+      adding or removing a single gist file, reusing a gist after an interrupted
+      upload, stopping on an unexpected revision, showing drift before deletion,
+      and reporting a gist that was made public.
+- [x] [P92-TS03] Test that declining warns of loss, that declined contents stay out of the record, and that temporary copies are removed.
+- [x] [P92-T03] State that declined information is lost, and keep its contents out of everything saved.
+- [x] [P92-T04] Remove temporary copies once an upload is verified and linked.
+- [x] [P92-TS04] Check both changes live with one approved and one declined note.
+      Passed on 2027-01-01. The plan stated each loss, the agent asked for
+      acceptance, and nothing from the declined note reached the record or Git
+      history. The temporary folder was removed and the originals kept. The test
+      gist was deleted. Declining private storage was not repeated live.
+- [x] [P92-TS05] Run the documented lookup and check commands offline against a stand-in `gh` that rejects any call returning gist contents.
+- [x] [P92-T05] Check a gist's revision and secrecy in `--verify` without downloading its contents.
+- [x] [P92-T06] Make label search ignore case and a missing topic, and say what an empty or failed search means.
+- [x] [P92-T07] Add commands for generating a neutral label and finding a private folder.
+- [x] [P92-T08] Say in the user guide that credentials are never saved.
+- [x] [P92-TS06] Run every documented `gh` command with its variables missing and expect it to stop before calling `gh`.
+- [x] [P92-T09] Fix the pre-merge review findings: lost variables, unconfirmed deletion, unlabeled gists, an empty parking repository and hidden files.
+- [x] [P92-TS07] Check the follow-ups live with one temporary secret gist.
+      Passed on 2027-01-01 with a neutral label: finding an interrupted upload,
+      adding and removing one file, detecting an unexpected revision and showing
+      the change. The gist was deleted and returned 404.
+- [x] [P92-TS08] Check private parking live with one temporary private repository.
+      Passed on 2027-01-01: the privacy check, an empty repository, finding the
+      repository and folder, pushing, and restoring a matching copy. The
+      repository was deleted and returned 404.
+- [x] [P92-T10] Fix the review bot findings: a missing topic, a failed temporary folder, a record kept in the private folder, and private links in public records.
