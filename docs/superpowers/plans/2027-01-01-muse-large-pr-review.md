@@ -338,7 +338,7 @@ Append the exact `origin/main` text of `muse_ci.py` and `policy.json` to `snapsh
 
 - [ ] **Step 4: Update the docs, version and project entry**
 
-State the 200,000-byte limit, what the coverage line means, why the check fails on an incomplete review, and how to restore the 60,000 limit. In `security.md`, say that the log folder now also holds diff parts. Add project P92 to `PROJECTS.md` with this plan's tasks. Run `just gen`.
+State the 200,000-byte limit, what the coverage line means, why the check fails on an incomplete review, and how to restore the 60,000 limit. In `security.md`, say that the log folder now also holds diff parts. Add project P93 to `PROJECTS.md` with this plan's tasks. Run `just gen`.
 
 - [ ] **Step 5: Run every check**
 

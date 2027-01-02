@@ -3100,7 +3100,58 @@ old one, and let `session-spinoff` skip or extend its startup watch.
 
 ---
 
-## [~] Project P92: Review large pull requests with Muse (muse-github 0.7.1 → 0.8.0)
+## [x] Project P92: Gists and private storage for parked interim files (session 0.33.1 → 0.34.0)
+
+**Goal** — Let `session-park` keep shareable interim notes in secret gists and
+private material in an optional private repository, without cluttering the
+project's repository or losing track of either.
+
+**Out of Scope**
+- A new script or registry of park IDs.
+- Creating a private repository during the live check.
+
+### Tests & Tasks
+
+- [x] [P92-TS01] Test the routing, upload approval, lookup, private storage and cleanup rules in `tests/test_session_park.py`.
+- [x] [P92-T01] Add `references/interim-files.md` and connect it to the workflow.
+- [x] [P92-T02] Document the destinations and release as session 0.34.0.
+- [x] [P92-TS02] Park, re-park, recover and clean up a disposable project with two temporary secret gists.
+      Passed on 2027-01-01 with fresh agents. Both gists were secret and matched
+      their originals. One was updated in place and kept its URL. The other was
+      found by park ID with its link and Git history removed. Both returned 404
+      after approved deletion.
+      Not run live: writing to a private parking repository, neutral labels,
+      adding or removing a single gist file, reusing a gist after an interrupted
+      upload, stopping on an unexpected revision, showing drift before deletion,
+      and reporting a gist that was made public.
+- [x] [P92-TS03] Test that declining warns of loss, that declined contents stay out of the record, and that temporary copies are removed.
+- [x] [P92-T03] State that declined information is lost, and keep its contents out of everything saved.
+- [x] [P92-T04] Remove temporary copies once an upload is verified and linked.
+- [x] [P92-TS04] Check both changes live with one approved and one declined note.
+      Passed on 2027-01-01. The plan stated each loss, the agent asked for
+      acceptance, and nothing from the declined note reached the record or Git
+      history. The temporary folder was removed and the originals kept. The test
+      gist was deleted. Declining private storage was not repeated live.
+- [x] [P92-TS05] Run the documented lookup and check commands offline against a stand-in `gh` that rejects any call returning gist contents.
+- [x] [P92-T05] Check a gist's revision and secrecy in `--verify` without downloading its contents.
+- [x] [P92-T06] Make label search ignore case and a missing topic, and say what an empty or failed search means.
+- [x] [P92-T07] Add commands for generating a neutral label and finding a private folder.
+- [x] [P92-T08] Say in the user guide that credentials are never saved.
+- [x] [P92-TS06] Run every documented `gh` command with its variables missing and expect it to stop before calling `gh`.
+- [x] [P92-T09] Fix the pre-merge review findings: lost variables, unconfirmed deletion, unlabeled gists, an empty parking repository and hidden files.
+- [x] [P92-TS07] Check the follow-ups live with one temporary secret gist.
+      Passed on 2027-01-01 with a neutral label: finding an interrupted upload,
+      adding and removing one file, detecting an unexpected revision and showing
+      the change. The gist was deleted and returned 404.
+- [x] [P92-TS08] Check private parking live with one temporary private repository.
+      Passed on 2027-01-01: the privacy check, an empty repository, finding the
+      repository and folder, pushing, and restoring a matching copy. The
+      repository was deleted and returned 404.
+- [x] [P92-T10] Fix the review bot findings: a missing topic, a failed temporary folder, a record kept in the private folder, and private links in public records.
+
+---
+
+## [~] Project P93: Review large pull requests with Muse (muse-github 0.7.1 → 0.8.0)
 
 **Goal** — Review diffs from 60,000 to 200,000 bytes in one Muse run that reads
 the diff from files, and state which changed files it read.
@@ -3108,11 +3159,11 @@ Plan: `docs/superpowers/plans/2027-01-01-muse-large-pr-review.md`.
 
 ### Tests & Tasks
 
-- [x] [P92-TS01] Test splitting, size limits, coverage and failure reporting in `tests/test_muse_large_diff.py`.
-- [x] [P92-T01] Split the diff into bounded parts.
+- [x] [P93-TS01] Test splitting, size limits, coverage and failure reporting in `tests/test_muse_large_diff.py`.
+- [x] [P93-T01] Split the diff into bounded parts.
       Every diff of 107 real pull requests rejoins exactly; the 22 between 60,000 and 200,000 bytes need at most 13 parts.
-- [x] [P92-T02] Give Muse the parts, and raise the policy limit to 200,000 bytes.
-- [x] [P92-TS02] Read 13 worst-case parts to their end with Claude Code 2.1.325, the version the Action pins.
-- [x] [P92-T03] Report coverage, and fail the check when it is incomplete.
-- [x] [P92-T04] Let unmodified 0.7.1 installations update.
-- [ ] [P92-TS03] After merging, try two large pull requests in `bitrot-sanitation-skill`, one with a planted bug that spans two parts.
+- [x] [P93-T02] Give Muse the parts, and raise the policy limit to 200,000 bytes.
+- [x] [P93-TS02] Read 13 worst-case parts to their end with Claude Code 2.1.325, the version the Action pins.
+- [x] [P93-T03] Report coverage, and fail the check when it is incomplete.
+- [x] [P93-T04] Let unmodified 0.7.1 installations update.
+- [ ] [P93-TS03] After merging, try two large pull requests in `bitrot-sanitation-skill`, one with a planted bug that spans two parts.

@@ -23,7 +23,7 @@ Accept a repository, project, session or tab. Default to the current work. Follo
 | `--save` | Preserve scoped work and the record to authorized destinations. Ask about unresolved choices. |
 | `--clean` or `--close` | Add the requested optional step after verified preservation. If already parked, revalidate first. |
 
-Honor equivalent natural language. If a read-only mode is mixed with mutations, stay read-only and explain the conflict. During inspection, audit and verification, avoid writes, fetches, builds, downloads, tracker updates and input to panes. Inspect existing verification results. Propose any test needing scratch space as a separate action.
+Honor equivalent natural language. If a read-only mode is mixed with mutations, stay read-only and explain the conflict. During inspection, audit and verification, avoid writes, fetches, builds, downloads, tracker updates and input to panes. Check saved gists [without downloading them](references/interim-files.md#checking-a-gist-without-downloading-it). Inspect existing verification results. Propose any test needing scratch space as a separate action.
 
 ## Workflow
 
@@ -36,9 +36,11 @@ Honor equivalent natural language. If a read-only mode is mixed with mutations, 
 
 ### 2. Find one home and propose the plan
 
-Look for the existing project entry on the default branch, including `PROJECTS.md` and linked project files, Linear, GitHub Issues, planning documents and research indexes. Check actual use, issue references and repository instructions. Reuse the authoritative record. For several repositories choose one home and cross-link from each appropriate index. Prefer a project file linked from `PROJECTS.md` when no tracker exists. A secret gist is readable by anyone with its URL. Use gists only for explicitly approved, shareable material.
+Look for the existing project entry on the default branch, including `PROJECTS.md` and linked project files, Linear, GitHub Issues, planning documents and research indexes. Check actual use, issue references and repository instructions. Reuse the authoritative record. For several repositories choose one home and cross-link from each appropriate index. Prefer a project file linked from `PROJECTS.md` when no tracker exists. For each item outside the record ask whether it could acceptably become public and whether it belongs in the repository long term. When it is private or does not belong there, follow [interim file rules](references/interim-files.md). Shareable notes can go in one secret gist per topic. Anyone with the URL can read a secret gist, so private or uncertain material never goes in one.
 
 Lead with what could be lost. For each repository report owner, visibility, remote, branch, unsaved changes, verification and tracker. Classify each relevant item as **verified saved**, **local only**, **at risk**, **reproducible** or **unknown**. Include evidence, gaps, proposed destination, audience and reason. Show exact cleanup paths with estimated sizes and restoration costs.
+
+**Make the cost of “no” obvious.** For every item you propose to save, state in the plan exactly what will be lost if declined, whatever the destination. When the user declines one, follow [the rules for declined items](references/interim-files.md#when-an-item-is-declined): say plainly that the information will be lost, get their acceptance, and keep its contents out of the recovery record and everything else you save.
 
 Use stable action IDs, for example `P1` for preservation, `C1` for cleanup and `T1` for tab closure. Separate recommendations from approvals. Propose a precise batch and honor existing authorization. Ask about one unresolved decision at a time. When a choice is needed, lead with the recommended option and explain what each alternative changes. In particular, decide separately whether research may enter the repository and whether it belongs on the default branch. Do not infer approval to publish, merge, delete or close from a request to save.
 
@@ -51,6 +53,7 @@ Example plan for a partially committed project
 | P1 | Two source files are edited on an unpublished feature branch. Review, commit and push that branch to the existing private repository. |
 | P2 | A model comparison survives only as a local preview. Archive both designs and the scoring sheet in approved private storage. |
 | P3 | Update the existing issue with the exact commit, archive link and pending choice. Link it from the project index if authorized. |
+| P4 | Notes comparing two caching options are shareable but would clutter the repository. Save `cache-options.md` in a secret gist and link it beside that decision. If declined, the comparison and its results are lost. |
 | C1 | Rebuildable dependencies occupy 400 MB in `node_modules`. Remove only after checking the lockfile and recording the restore command. |
 | T1 | Close the named tab after the preview and the decision are recoverable and no jobs remain. |
 
@@ -58,7 +61,7 @@ Example plan for a partially committed project
 
 1. Recheck scope before each write. Use [the recovery record](references/recovery-record.md) in the chosen tracker. Mark preservation in progress before long operations. Keep the previous verified snapshot and separate pending changes. Reuse the same record, branches, uploads and item IDs on retry.
 2. Apply [the destination rules](references/preservation.md). Save meaningful unfinished work even when tests fail. Prefer an existing suitable feature branch. On the default branch preserve local commits and edits on a named branch first. Keep unfinished code unmerged. Seek an approved private remote if missing and an appropriate controlled destination for third-party work.
-3. Preserve the evidence behind choices and failures. Route raw research separately. Use [asset verification](references/preservation.md#research-and-assets) for archives, releases and other large files. Leave original assets intact. Record gaps immediately.
+3. Preserve the evidence behind choices and failures. Route raw research separately. For gists and private folders, search by park ID or neutral label before creating anything, and save each reference in the recovery record before calling the item preserved. Use [asset verification](references/preservation.md#research-and-assets) for archives, releases and other large files. Leave original assets intact. Record gaps immediately.
 4. Update the recovery record with exact commits, decision materials, verification and restore instructions. Make it discoverable, including a short pointer on the default branch when authorized, using normal documentation review. Never merge code to publish a pointer. Check visibility before cross-linking.
 
 ### 4. Prove recoverability
@@ -77,9 +80,9 @@ Before any removal or closure, read back **Resume here** and account for everyth
 
 ### 6. Reconcile the stopping point
 
-Before the final report, compare every remaining question, manual action and decision **including those raised during parking** with **Resume here**. In an authorized save, record missing items, outcome of cleanup, changes to restore steps and remaining gaps. Read the final version back. In read-only modes, list discrepancies only. If the record cannot be saved, retain the source and report the gap.
+Before the final report, compare every remaining question, manual action and decision **including those raised during parking** with **Resume here**. In an authorized save, record missing items, the task to remove temporary gists and private folders once the work is published, outcome of cleanup, changes to restore steps and remaining gaps. Read the final version back. In read-only modes, list discrepancies only. If the record cannot be saved, retain the source and report the gap.
 
-Give separate outcomes for **preservation**, **cleanup** and **closure**, the direct recovery link, outstanding risks, actual space reclaimed if measured, and the first thing to do on return. Say whether a step was skipped, blocked, partial or verified. Never imply project completion from preservation.
+Give separate outcomes for **preservation**, **cleanup** and **closure**, the direct recovery link, outstanding risks, actual space reclaimed if measured, and the first thing to do on return. Say whether a step was skipped, blocked, partial or verified. List each item the user accepted losing, and any temporary folder that remains. Never imply project completion from preservation.
 
 ```harness-kit-shared-references
 brot-handoff.md
