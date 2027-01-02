@@ -112,6 +112,7 @@ Use small reversible PRs and clearly identified test comments.
 | Two member follow-ups overlap | Both bounded runs retain their own correlated responses; neither pending request is replaced by the other |
 | Member's new inline `@muse` reply | Actual completed reply in the intended discussion with no additional answer thread; new-inline-comment tool denied only for this event; temporary upstream progress fallback is permitted only when helper relocation succeeds and the fallback is removed |
 | Progress and repeat review | Visible progress updates; final marked summary reused on another eligible trigger; no unintended leftover duplicate |
+| Large PR (diff over 60,000 bytes) | Coverage line in the summary says that all changed files were read, or names the files Git showed without content; an incomplete review is published and its check fails; the run stays within 48 turns and 10 minutes |
 | PR advances during run | Cancellation or explicit stale failure; old/current SHA recorded; existing findings acknowledged as possibly stale |
 | Ineligible actor/event | Rejected before Meta credentials are used; prefer offline fixtures for dangerous cases |
 | Web tools | Read-only permission/exposure verified locally; actual WebFetch/WebSearch provider/network behavior recorded separately in authorized live acceptance |

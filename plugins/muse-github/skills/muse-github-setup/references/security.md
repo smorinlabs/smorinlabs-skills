@@ -135,6 +135,7 @@ writes `job-<numeric-job-id>.log` files there. The model may inspect those logs;
 the rest of runner temp remains outside its working directories. The helper's
 own runtime directory retains explicit Read/Edit denials. Model inspection of
 CI logs does not authorize running the commands printed inside them.
+The folder also holds the diff parts of a [large pull request](#large-pull-requests).
 Source: [CI server](https://github.com/anthropics/claude-code-action/blob/f3b070c88125d33dbae5653df5f143101d4ea9dc/src/mcp/github-actions-server.ts).
 
 Native Read denials apply to Grep/Glob on a best-effort basis. Do not describe
@@ -227,6 +228,36 @@ advanced head before refusing publication. A hard cancellation can prevent the
 finalizer from running; no stale diagnostic is guaranteed in that case.
 The recorded run summary is the authoritative input record. Never claim atomic
 publication against the latest commit or automatic retraction of stale findings.
+
+## Large pull requests
+
+| Diff size | What the helper does |
+|---|---|
+| Up to 60,000 bytes | Puts the diff in the prompt, unless the whole prompt would exceed 100,000 bytes |
+| Above that, up to 200,000 bytes | Writes the diff as parts that Muse reads with `Read` |
+| Above 200,000 bytes | Refuses the run before the model starts |
+
+Parts are `part-NN.diff` files in `RUNNER_TEMP/github-ci-logs/muse-diff-<id>/`,
+ordered code, tests, then docs. Each is at most 20,000 bytes and 1,500 lines,
+because `Read` returns only the start of a longer file without reporting an
+error. Each part ends with `MUSE-PART-END` and a random token. The prompt does
+not contain the tokens, so a token in a successful `Read` result shows that the
+result reached the end of the part. It does not show that Muse understood it.
+
+For an automatic review that used parts, the summary comment states coverage,
+for example `Coverage: all 12 changed files read.` If a part was not read, the
+helper still publishes the review, lists up to 20 files that were not fully read,
+and then fails the check. Git shows no content for binary files, or for files that
+`.gitattributes` marks `-diff`, and a PR can add such a rule. The coverage line names
+up to 20 of these files, but they do not fail the check, so review them yourself. If the
+action itself fails, for example at the turn limit, coverage goes only to the job
+summary. Follow-ups can use parts but have no coverage check, because they answer
+one question.
+
+To keep the old limit, set `max_diff_bytes` to 60000 in `.github/muse-ci/policy.json`
+on the default branch. Any value from 1 to 200000 is accepted. A later installer
+update treats exactly 60000 as the unmodified 0.7.1 policy and raises it again; it
+refuses other changed values as local modifications.
 
 ## Fix and dependency limits
 

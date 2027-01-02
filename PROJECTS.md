@@ -3148,3 +3148,22 @@ project's repository or losing track of either.
       repository and folder, pushing, and restoring a matching copy. The
       repository was deleted and returned 404.
 - [x] [P92-T10] Fix the review bot findings: a missing topic, a failed temporary folder, a record kept in the private folder, and private links in public records.
+
+---
+
+## [~] Project P93: Review large pull requests with Muse (muse-github 0.7.1 → 0.8.0)
+
+**Goal** — Review diffs from 60,000 to 200,000 bytes in one Muse run that reads
+the diff from files, and state which changed files it read.
+Plan: `docs/superpowers/plans/2027-01-01-muse-large-pr-review.md`.
+
+### Tests & Tasks
+
+- [x] [P93-TS01] Test splitting, size limits, coverage and failure reporting in `tests/test_muse_large_diff.py`.
+- [x] [P93-T01] Split the diff into bounded parts.
+      Every diff of 107 real pull requests rejoins exactly; the 22 between 60,000 and 200,000 bytes need at most 13 parts.
+- [x] [P93-T02] Give Muse the parts, and raise the policy limit to 200,000 bytes.
+- [x] [P93-TS02] Read 13 worst-case parts to their end with Claude Code 2.1.325, the version the Action pins.
+- [x] [P93-T03] Report coverage, and fail the check when it is incomplete.
+- [x] [P93-T04] Let unmodified 0.7.1 installations update.
+- [ ] [P93-TS03] After merging, try two large pull requests in `bitrot-sanitation-skill`, one with a planted bug that spans two parts.

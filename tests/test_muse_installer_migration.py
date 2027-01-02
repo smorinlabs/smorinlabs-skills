@@ -237,20 +237,55 @@ def test_retired_contributor_claude_install_migrates_to_active_model(tmp_path, t
     assert installer.plan(tmp_path, "example-org") == {}
 
 
+def recorded(name, blob):
+    """Return the recorded file with this exact Git blob ID."""
+    matches = [body for body in json.loads(installer.MANAGED.read_text())[name]
+               if hashlib.sha1(b"blob %d\0" % len(body.encode()) + body.encode()).hexdigest() == blob]
+    assert len(matches) == 1, f"{name} {blob} is not recorded once"
+    return matches[0]
+
+
 @pytest.mark.parametrize("fixes", [False, True])
 def test_real_0_7_0_install_updates_only_the_helper(tmp_path, fixes):
     helper = ".github/scripts/muse_ci.py"
     installer.apply(tmp_path, installer.plan(tmp_path, "example-org", with_fixes=fixes))
-    previous = json.loads(installer.MANAGED.read_text())[helper][-1]
-    (tmp_path / helper).write_text(installer.render(previous, "example-org", installer.DEFAULT_MODEL))
     # The exact file 0.7.0 installed, by Git blob ID.
-    assert hashlib.sha1(b"blob %d\0" % len(previous.encode()) + previous.encode()).hexdigest() == (
-        "2a60568628ead8eab046c6a3c104c0b5e695e5af")
+    previous = recorded(helper, "2a60568628ead8eab046c6a3c104c0b5e695e5af")
+    (tmp_path / helper).write_text(installer.render(previous, "example-org", installer.DEFAULT_MODEL))
     changes = installer.plan(tmp_path, "example-org")
     assert set(changes) == {helper}
     assert "staged_paths" in changes[helper]
     installer.apply(tmp_path, changes)
     assert installer.plan(tmp_path, "example-org") == {}
+
+
+POLICY = ".github/muse-ci/policy.json"
+
+
+def install_0_7_1(root, fixes):
+    installer.apply(root, installer.plan(root, "example-org", with_fixes=fixes))
+    for name, blob in ((".github/scripts/muse_ci.py", "7d61b67f9657449f29e4d131e808e775638c999c"),
+                       (POLICY, "d26ad9eaadc1c0760887652db9a612d334c2b16e")):
+        (root / name).write_text(installer.render(recorded(name, blob), "example-org", installer.DEFAULT_MODEL))
+
+
+@pytest.mark.parametrize("fixes", [False, True])
+def test_real_0_7_1_install_updates_the_helper_and_policy(tmp_path, fixes):
+    install_0_7_1(tmp_path, fixes)
+    changes = installer.plan(tmp_path, "example-org")
+    assert set(changes) == {".github/scripts/muse_ci.py", POLICY}
+    installer.apply(tmp_path, changes)
+    assert json.loads((tmp_path / POLICY).read_text())["max_diff_bytes"] == 200_000
+    assert installer.plan(tmp_path, "example-org") == {}
+
+
+def test_hand_changed_diff_limit_is_refused_not_overwritten(tmp_path):
+    install_0_7_1(tmp_path, False)
+    policy = tmp_path / POLICY
+    policy.write_text(policy.read_text().replace("60000", "50000"))
+    with pytest.raises(installer.Conflict, match="differs"):
+        installer.plan(tmp_path, "example-org")
+    assert json.loads(policy.read_text())["max_diff_bytes"] == 50_000
 
 
 @pytest.mark.parametrize("name", [".github/scripts/muse_ci.py", ".github/workflows/muse-followup.yml", "AGENTS.md"])

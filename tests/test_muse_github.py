@@ -471,13 +471,13 @@ def test_fix_rules_cover_mixed_case_sensitive_paths_and_preserve_normal_edits(tm
     assert "Edit(.github/**)" in config["permissions"]["deny"]
 
 
-@pytest.mark.parametrize("kind", ["large", "encoded_large", "credential"])
+@pytest.mark.parametrize("kind", ["large", "credential"])
 def test_unsafe_review_input_never_publishes_model_prompt(repo_pair, tmp_path, monkeypatch, kind):
     author, runner, base, _ = repo_pair
     filename = "config/prod.EnV" if kind == "credential" else "app.py"
     target = author / filename
     target.parent.mkdir(exist_ok=True)
-    target.write_text("private fixture" if kind == "credential" else ("x" * 61000 if kind == "large" else "\x01" * 50000))
+    target.write_text("private fixture" if kind == "credential" else "x" * 201_000)
     git(author, "add", ".")
     git(author, "commit", "-m", "negative control")
     git(author, "push", "origin", "feature/review")
@@ -494,7 +494,7 @@ def test_unsafe_review_input_never_publishes_model_prompt(repo_pair, tmp_path, m
         "RUNNER_TEMP": str(tmp_path), "GITHUB_ENV": str(tmp_path / "env"), "GITHUB_OUTPUT": str(tmp_path / "output"),
         "GITHUB_RUN_ID": "123",
     }
-    message = {"large": "diff limit", "encoded_large": "Encoded prompt", "credential": "credential-like"}[kind]
+    message = {"large": "diff limit", "credential": "credential-like"}[kind]
     with pytest.raises(ci.Refusal, match=message):
         ci.prepare("review", environ)
     assert not (tmp_path / "env").exists()

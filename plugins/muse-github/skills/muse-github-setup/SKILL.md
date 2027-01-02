@@ -126,6 +126,11 @@ comment-update tool result and publication readback. If the upstream action fall
 back to top-level progress for an inline reply, the helper relocates its completed
 answer to the validated discussion root before declaring success.
 
+PR diffs up to 60,000 bytes go in the prompt. Larger diffs, up to 200,000 bytes,
+are written as part files that Muse reads, code first. The review then states
+whether Muse read the whole diff and names files it missed; the check fails if it missed any. Diffs over the
+limit are refused. See [large pull requests](references/security.md#large-pull-requests).
+
 Do not enable issue triage, bot triggers, new automatic repair jobs, approvals,
 merges, unrestricted tools, or unrelated automation. The explicitly requested
 audit-triage migration preserves an existing documentation repair job under its
