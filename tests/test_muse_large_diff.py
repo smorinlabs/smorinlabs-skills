@@ -469,3 +469,21 @@ def test_small_reviews_and_followups_have_no_coverage_check(tmp_path, monkeypatc
     run = Prepared(tmp_path, monkeypatch, files, mode).run()
     finish(run, skip=len(run.state.get("parts", [])))
     assert "Coverage" not in json.dumps(run.api.writes) + (tmp_path / "summary").read_text()
+
+
+def test_files_git_shows_without_content_are_not_claimed_as_read(tmp_path, monkeypatch):
+    # A PR can hide a file from its own diff through .gitattributes.
+    run = Prepared(tmp_path, monkeypatch, {
+        ".gitattributes": "*.py -diff\n", "src/hidden.py": text_of(5_000),
+        "docs/big.md": "Binary files are only mentioned here\n" + text_of(70_000)}).run()
+    finish(run)
+    body = run.api.writes[0][2]["body"]
+    assert "files read." not in body
+    assert ("Coverage: Muse read the whole diff, but Git showed no content for 1 of 3 files: `src/hidden.py`\n") in body
+
+
+def test_incomplete_coverage_also_names_files_without_content():
+    text, complete = ci.coverage([{"files": ["a.py", "`x`.png"]}, {"files": ["b.py"]}], {0}, ["`x`.png"])
+    assert not complete
+    assert text == ("Coverage: incomplete. Muse read 2 of 3 files. Not fully read: `b.py`. "
+                    "Git showed no content for 1 of 3 files: `?x?.png`")

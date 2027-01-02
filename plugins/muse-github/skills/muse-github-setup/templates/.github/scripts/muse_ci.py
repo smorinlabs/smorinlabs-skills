@@ -639,8 +639,10 @@ def prepare(mode: str, environ=os.environ) -> None:
         prompt = request + json.dumps({"reviewed_head": state["head"], "diff": diff}, ensure_ascii=False)
         if len(diff.encode()) > INLINE_DIFF_BYTES or len((prompt + guidance_note).encode()) > MAX_PROMPT_BYTES:
             # The log folder is already readable by the Action, so parts need no workflow change.
-            state["parts"] = write_parts(ci_logs.resolve() / ("muse-diff-" + uuid.uuid4().hex),
-                                         split_diff(diff_sections(root, base, state["head"])))
+            sections = diff_sections(root, base, state["head"])
+            state["parts"] = write_parts(ci_logs.resolve() / ("muse-diff-" + uuid.uuid4().hex), split_diff(sections))
+            # Git prints this line for binary files and for any file the PR's .gitattributes marks "-diff".
+            state["hidden"] = [name for name, text in sections if "\nBinary files " in text]
             request += (
                 "The diff is too large to include here. It is split into the files listed in diff_parts, with the changed "
                 f"files each one contains. Each part ends with a line that starts with {PART_END}. Read parts with the "
@@ -869,17 +871,23 @@ def parts_read(messages: list, parts: list[dict]) -> set[int]:
     return read
 
 
-def coverage(parts: list[dict], read: set[int]) -> tuple[str, bool]:
+def listed(names) -> str:
+    """List up to 20 file names. They come from the PR, so remove anything GitHub could act on."""
+    names = list(names)
+    shown = ", ".join("`" + re.sub(r"[^A-Za-z0-9._/+ -]", "?", name) + "`" for name in names[:20])
+    return shown + (f", and {len(names) - 20} more" if len(names) > 20 else "")
+
+
+def coverage(parts: list[dict], read: set[int], hidden: list[str] | tuple = ()) -> tuple[str, bool]:
     """Describe which changed files were fully read; a file counts only if all its parts were."""
     names = dict.fromkeys(name for part in parts for name in part["files"])
     unread = dict.fromkeys(name for number, part in enumerate(parts) if number not in read for name in part["files"])
+    without = f"Git showed no content for {len(hidden)} of {len(names)} files: {listed(hidden)}" if hidden else ""
     if not unread:
-        return f"Coverage: all {len(names)} changed files read.", True
-    # File names come from the PR, so remove anything Markdown or GitHub could act on.
-    listed = ", ".join("`" + re.sub(r"[^A-Za-z0-9._/+ -]", "?", name) + "`" for name in list(unread)[:20])
-    more = f", and {len(unread) - 20} more" if len(unread) > 20 else ""
+        return (f"Coverage: Muse read the whole diff, but {without}" if hidden else
+                f"Coverage: all {len(names)} changed files read."), True
     return (f"Coverage: incomplete. Muse read {len(names) - len(unread)} of {len(names)} files. "
-            f"Not fully read: {listed}{more}"), False
+            f"Not fully read: {listed(unread)}" + (f". {without}" if hidden else "")), False
 
 
 def emit_tool_evidence(path: str) -> None:
@@ -1145,7 +1153,7 @@ def finish(mode: str, environ=os.environ) -> None:
             if parts:
                 try:
                     summary(environ, coverage(parts, parts_read(
-                        execution_messages(environ.get("MUSE_EXECUTION_FILE", "")), parts))[0])
+                        execution_messages(environ.get("MUSE_EXECUTION_FILE", "")), parts), state["hidden"])[0])
                 except (Refusal, OSError, ValueError, RecursionError):
                     pass  # Without a run record there is nothing to report; keep the original failure.
             raise Refusal("Action failed or mode mismatched; no publication attempted")
@@ -1155,7 +1163,7 @@ def finish(mode: str, environ=os.environ) -> None:
         comment, inline = published_response(api, state, environ.get("MUSE_EXECUTION_FILE", ""))
         if mode == "review":
             note, complete = coverage(parts, parts_read(
-                execution_messages(environ["MUSE_EXECUTION_FILE"]), parts)) if parts else ("", True)
+                execution_messages(environ["MUSE_EXECUTION_FILE"]), parts), state["hidden"]) if parts else ("", True)
             consolidate(api, state, comment, note)
             if note:
                 summary(environ, note)

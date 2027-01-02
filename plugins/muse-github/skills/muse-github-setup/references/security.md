@@ -247,7 +247,9 @@ result reached the end of the part. It does not show that Muse understood it.
 For an automatic review that used parts, the summary comment states coverage,
 for example `Coverage: all 12 changed files read.` If a part was not read, the
 helper still publishes the review, lists up to 20 files that were not fully read,
-and then fails the check. A green check therefore never hides an unread file. If the
+and then fails the check. Git shows no content for binary files, or for files that
+`.gitattributes` marks `-diff`, and a PR can add such a rule. The coverage line names
+up to 20 of these files, but they do not fail the check, so review them yourself. If the
 action itself fails, for example at the turn limit, coverage goes only to the job
 summary. Follow-ups can use parts but have no coverage check, because they answer
 one question.
