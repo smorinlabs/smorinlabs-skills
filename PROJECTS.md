@@ -3151,7 +3151,7 @@ project's repository or losing track of either.
 
 ---
 
-## [~] Project P93: Review large pull requests with Muse (muse-github 0.7.1 → 0.8.0)
+## [x] Project P93: Review large pull requests with Muse (muse-github 0.7.1 → 0.8.0)
 
 **Goal** — Review diffs from 60,000 to 200,000 bytes in one Muse run that reads
 the diff from files, and state which changed files it read.
@@ -3166,4 +3166,6 @@ Plan: `docs/superpowers/plans/2027-01-01-muse-large-pr-review.md`.
 - [x] [P93-TS02] Read 13 worst-case parts to their end with Claude Code 2.1.325, the version the Action pins.
 - [x] [P93-T03] Report coverage, and fail the check when it is incomplete.
 - [x] [P93-T04] Let unmodified 0.7.1 installations update.
-- [ ] [P93-TS03] After merging, try two large pull requests in `bitrot-sanitation-skill`, one with a planted bug that spans two parts.
+- [x] [P93-TS03] After merging, try two large pull requests in `bitrot-sanitation-skill`, one with a planted bug that spans two parts.
+      Both reviews read every file, in 36 and 38 of 48 turns. Muse missed the planted bug, which the owner accepted for a lightweight model.
+      Results: `docs/skills/muse-github-setup-validation.md`.

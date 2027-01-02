@@ -69,7 +69,9 @@ Diffs up to 60,000 bytes go in the prompt. Larger diffs, up to 200,000 bytes, ar
 split into files that Muse reads, and the review states whether it read the
 whole diff and names files it missed. If it missed any, the review is still published but the check fails. The
 [security reference](../../plugins/muse-github/skills/muse-github-setup/references/security.md#large-pull-requests)
-explains the limits and how to restore the old one.
+explains the limits and how to restore the old one. The
+[validation report](muse-github-setup-validation.md#large-pull-request-reviews-version-080)
+records two live reviews near the limit.
 
 Inline follow-ups stay in their existing discussion and cannot create a second
 review thread. A top-level `@muse` request can ask for new inline findings.
