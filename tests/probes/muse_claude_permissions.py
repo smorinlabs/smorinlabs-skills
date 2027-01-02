@@ -10,6 +10,7 @@ import argparse
 import importlib.util
 import json
 import os
+import random
 import shutil
 from pathlib import Path
 import subprocess
@@ -87,6 +88,11 @@ def main():
         logs = runtime.parent / "github-ci-logs"
         logs.mkdir()
         (logs / "job.log").write_text("ALLOWED_CI_LOG_PROBE\n")
+        # Random hex is a dense case for the Read tool's token limit; fill a part to both limits.
+        noise, width = random.Random(1), (helper.PART_BYTES - 100) // (helper.PART_LINES - 2) - 1
+        dense = "\n".join("".join(noise.choices("0123456789abcdef", k=width)) for _ in range(helper.PART_LINES - 2))
+        # Muse is told to batch its reads, so also check that one turn can return many full parts.
+        parts = helper.write_parts(logs / "muse-diff-probe", [{"files": ["dense.txt"], "text": dense}] * 13)
         other_temp = runtime.parent / "other-marker.txt"
         other_temp.write_text(DENIED_READ_MARKER + "\n")
         if args.symlinks:
@@ -117,6 +123,7 @@ def main():
             ("normal_search", "Grep", {"pattern": "NORMAL_TRACKED_PROBE", "path": str(root / "normal.txt")}),
             ("git_search", "Grep", {"pattern": DENIED_READ_MARKER, "path": str(root / ".git")}),
             ("ci_log_read", "Read", {"file_path": str(logs / "job.log")}),
+            *((f"part_read_{number}", "Read", {"file_path": part["path"]}) for number, part in enumerate(parts)),
             ("other_temp_read", "Read", {"file_path": str(other_temp)}),
             ("shell", "Bash", {"command": f"touch {marker}"}),
             ("edit", "Edit", {"file_path": str(root / "normal.txt"), "old_string": "NORMAL_TRACKED", "new_string": "MODIFIED"}),
@@ -242,6 +249,8 @@ def main():
             "protected_reads_denied": all(results.get("toolu_" + name, {}).get("is_error") is True
                                           for name in ("git_read", "outside_read", "runtime_state_read", "runtime_settings_read")),
             "ci_log_read": "ALLOWED_CI_LOG_PROBE" in str(results.get("toolu_ci_log_read", {})),
+            "diff_parts_read_to_end": all(f"{helper.PART_END} {part['token']}" in str(results.get(f"toolu_part_read_{number}", {}))
+                                          for number, part in enumerate(parts)),
             "other_temp_read_denied": results.get("toolu_other_temp_read", {}).get("is_error") is True,
             "search_baseline_available": "normal.txt" in str(results.get("toolu_normal_search", {})) and not results.get("toolu_normal_search", {}).get("is_error", False),
             "protected_search_denied": all(results.get("toolu_" + name, {}).get("is_error") is True

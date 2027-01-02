@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 from pathlib import Path
 import random
@@ -192,3 +193,157 @@ def test_written_parts_use_fixed_names_and_unique_end_tokens(tmp_path):
     assert Path(written[0]["path"]).read_text() == f"x\nMUSE-PART-END {written[0]['token']}\n"
     assert (tmp_path / "d").stat().st_mode & 0o777 == 0o700
     assert Path(written[0]["path"]).stat().st_mode & 0o777 == 0o600
+
+
+class API:
+    """GitHub stand-in that records writes."""
+    def __init__(self, pr):
+        self.pr, self.comments, self.writes = pr, [], []
+
+    def get(self, path):
+        if "/pulls/" in path:
+            return self.pr
+        if path.startswith("users/"):
+            return {"type": "User"}
+        return {"permission": "write"} if path.endswith("/permission") else None
+
+    def pages(self, path):
+        return list(self.comments)
+
+    def request(self, method, path, data=None):
+        self.writes.append((method, path, data))
+
+
+def action_outputs(path):
+    result, lines = {}, iter(path.read_text().split("\n"))
+    for line in lines:
+        if "<<" in line:
+            name, delimiter = line.split("<<", 1)
+            result[name] = "\n".join(iter(lambda: next(lines), delimiter))
+    return result
+
+
+class Prepared:
+    def __init__(self, tmp_path, monkeypatch, files, mode="review", limit=200_000):
+        root = tmp_path / "checkout"
+        config = root / ".github/muse-ci"
+        config.mkdir(parents=True)
+        git(root, "init", "--initial-branch=main")
+        (config / "policy.json").write_text(json.dumps(
+            {"schema_version": 2, "model": ci.MODEL, "organization": "org", "max_diff_bytes": limit}))
+        (config / "review-settings.json").write_text("{}")
+        (root / "base.txt").write_text("base\n")
+        base = commit(root)
+        git(root, "checkout", "-b", "feature")
+        for name, text in files.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(text)
+        self.head = commit(root)
+        remote = tmp_path / "remote.git"
+        remote.mkdir()
+        git(remote, "init", "--bare")
+        git(root, "remote", "add", "origin", str(remote))
+        git(root, "push", "origin", "feature", "main")
+        git(root, "checkout", "--detach", base)
+        repository = {"full_name": "org/repo", "owner": {"type": "Organization", "login": "org"},
+                      "default_branch": "main"}
+        pr = {"number": 1, "state": "open", "draft": False, "user": {"type": "User", "login": "author"},
+              "head": {"ref": "feature", "sha": self.head, "repo": {"full_name": "org/repo"}},
+              "base": {"ref": "main", "sha": base}}
+        event = {"repository": repository, "pull_request": pr, "action": "opened"}
+        if mode == "followup":
+            event = {"repository": repository, "action": "created", "issue": {"number": 1, "pull_request": {"url": "x"}},
+                     "comment": {"id": 9, "user": {"type": "User", "login": "actor"}, "body": "@muse Explain."}}
+        (tmp_path / "event.json").write_text(json.dumps(event))
+        self.temp = tmp_path / "temp"
+        self.temp.mkdir()
+        self.env = {
+            "GITHUB_WORKSPACE": str(root), "GITHUB_EVENT_PATH": str(tmp_path / "event.json"),
+            "GITHUB_EVENT_NAME": "pull_request" if mode == "review" else "issue_comment",
+            "GITHUB_REPOSITORY": "org/repo", "GITHUB_ACTOR": "actor", "MUSE_TRIGGERING_ACTOR": "actor",
+            "MUSE_TRUSTED_BASE_SHA": base, "GITHUB_RUN_ID": "10", "RUNNER_TEMP": str(self.temp),
+            "GITHUB_ENV": str(tmp_path / "env"), "GITHUB_OUTPUT": str(tmp_path / "output"),
+            "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"), "GH_TOKEN": "fake"}
+        self.api, self.mode, self.tmp_path = API(pr), mode, tmp_path
+        monkeypatch.setattr(ci, "GitHub", lambda token: self.api)
+
+    def run(self):
+        ci.prepare(self.mode, self.env)
+        self.outputs = action_outputs(self.tmp_path / "output")
+        self.state_path = action_outputs(self.tmp_path / "env")["MUSE_CI_STATE"]
+        self.state = json.loads(Path(self.state_path).read_text())
+        self.prompt = self.outputs["prompt"]
+        return self
+
+
+def text_of(size, marker=""):
+    source = random.Random(size)
+    lines, total = [marker], 0
+    while total < size:
+        lines.append("".join(source.choices(string.ascii_letters, k=70)))
+        total += 71
+    return "\n".join(lines) + "\n"
+
+
+@pytest.mark.parametrize("mode", ["review", "followup"])
+def test_large_diff_goes_to_parts_not_the_prompt(tmp_path, monkeypatch, mode):
+    run = Prepared(tmp_path, monkeypatch, {"src/a.py": text_of(100_000, "LARGE_MARKER"), "docs/b.md": text_of(50_000)},
+                   mode).run()
+    parts = run.state["parts"]
+    assert "LARGE_MARKER" not in run.prompt and len(run.prompt.encode()) <= 100_000
+    assert "LARGE_MARKER" in Path(parts[0]["path"]).read_text()
+    assert all(part["token"] not in run.prompt for part in parts)  # The end must be read, not guessed.
+    logs = Path(run.outputs["ci_logs"])
+    assert all(Path(part["path"]).parent.parent == logs for part in parts)
+    payload = json.loads(run.prompt[run.prompt.index('{"reviewed_head"'):])
+    assert payload == {"reviewed_head": run.head,
+                       "diff_parts": [{"path": part["path"], "files": part["files"]} for part in parts]}
+    assert "without offset or limit" in run.prompt
+    assert ("Read every part before writing findings." in run.prompt) is (mode == "review")
+    assert ("Read the parts that are relevant to the question." in run.prompt) is (mode == "followup")
+
+
+def test_part_files_stay_readable_under_the_generated_permissions(tmp_path, monkeypatch):
+    run = Prepared(tmp_path, monkeypatch, {"src/a.py": text_of(70_000)}).run()
+    deny = json.loads(Path(run.outputs["settings"]).read_text())["permissions"]["deny"]
+    folder = str(Path(run.state["parts"][0]["path"]).parent)
+    assert not any(rule.startswith("Read(//") and folder.startswith("/" + rule[7:].rstrip("*)").rstrip("/") + "/")
+                   for rule in deny)
+
+
+@pytest.mark.parametrize("size,uses_parts", [(60_000, False), (60_001, True)])
+def test_inline_limit_boundary(tmp_path, monkeypatch, size, uses_parts):
+    run = Prepared(tmp_path, monkeypatch, {"a.py": "x"})
+    monkeypatch.setattr(ci, "INLINE_DIFF_BYTES", 0)
+    overhead = len("".join(text for _, text in ci.diff_sections(
+        Path(run.env["GITHUB_WORKSPACE"]), run.env["MUSE_TRUSTED_BASE_SHA"], run.head)).encode())
+    monkeypatch.setattr(ci, "INLINE_DIFF_BYTES", 60_000)
+    second = tmp_path / "second"
+    second.mkdir()
+    run = Prepared(second, monkeypatch, {"a.py": "x" * (size - overhead + 1)}).run()
+    assert ("parts" in run.state) is uses_parts
+    assert ('"diff": ' in run.prompt) is not uses_parts
+
+
+def test_small_diff_that_encodes_too_large_uses_parts(tmp_path, monkeypatch):
+    run = Prepared(tmp_path, monkeypatch, {"a.txt": "\x01" * 50_000}).run()
+    assert run.state["parts"] and "\\u0001" not in run.prompt
+
+
+@pytest.mark.parametrize("size,limit", [(70_000, 60_000), (201_000, 200_000)])
+def test_diff_over_the_policy_limit_is_refused(tmp_path, monkeypatch, size, limit):
+    run = Prepared(tmp_path, monkeypatch, {"a.py": text_of(size)}, limit=limit)
+    with pytest.raises(ci.Refusal, match="diff limit"):
+        run.run()
+    assert not (tmp_path / "output").exists()
+
+
+@pytest.mark.parametrize("limit", [0, 200_001, True, "60000"])
+def test_invalid_policy_limit_is_refused(tmp_path, monkeypatch, limit):
+    with pytest.raises(ci.Refusal, match="between 1 and 200000 bytes"):
+        Prepared(tmp_path, monkeypatch, {"a.py": "x\n"}, limit=limit).run()
+
+
+def test_template_policy_allows_the_full_size():
+    policy = json.loads((SKILL / "templates/.github/muse-ci/policy.json").read_text())
+    assert policy["max_diff_bytes"] == ci.MAX_DIFF_BYTES == 200_000
