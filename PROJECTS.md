@@ -3100,7 +3100,7 @@ old one, and let `session-spinoff` skip or extend its startup watch.
 
 ---
 
-## [~] Project P92: Gists and private storage for parked interim files (session 0.33.1 → 0.34.0)
+## [x] Project P92: Gists and private storage for parked interim files (session 0.33.1 → 0.34.0)
 
 **Goal** — Let `session-park` keep shareable interim notes in secret gists and
 private material in an optional private repository, without cluttering the
@@ -3115,4 +3115,9 @@ project's repository or losing track of either.
 - [x] [P92-TS01] Test the routing, upload approval, lookup, private storage and cleanup rules in `tests/test_session_park.py`.
 - [x] [P92-T01] Add `references/interim-files.md` and connect it to the workflow.
 - [x] [P92-T02] Document the destinations and release as session 0.34.0.
-- [ ] [P92-TS02] Park, re-park, recover and clean up a disposable project with two temporary secret gists.
+- [x] [P92-TS02] Park, re-park, recover and clean up a disposable project with two temporary secret gists.
+      Passed on 2027-01-01 with fresh agents. Both gists were secret, matched their
+      originals and kept their URLs on update. One was found by park ID with its
+      link and Git history removed. Both returned 404 after approved deletion.
+      Not run live: anything that writes to a private parking repository, neutral
+      labels for private sources, and removing or adding a single gist file.
