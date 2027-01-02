@@ -23,7 +23,7 @@ Accept a repository, project, session or tab. Default to the current work. Follo
 | `--save` | Preserve scoped work and the record to authorized destinations. Ask about unresolved choices. |
 | `--clean` or `--close` | Add the requested optional step after verified preservation. If already parked, revalidate first. |
 
-Honor equivalent natural language. If a read-only mode is mixed with mutations, stay read-only and explain the conflict. During inspection, audit and verification, avoid writes, fetches, builds, downloads, tracker updates and input to panes. Inspect existing verification results. Propose any test needing scratch space as a separate action.
+Honor equivalent natural language. If a read-only mode is mixed with mutations, stay read-only and explain the conflict. During inspection, audit and verification, avoid writes, fetches, builds, downloads, tracker updates and input to panes. Check saved gists [without downloading them](references/interim-files.md#checking-a-gist-without-downloading-it). Inspect existing verification results. Propose any test needing scratch space as a separate action.
 
 ## Workflow
 

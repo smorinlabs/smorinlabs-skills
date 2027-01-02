@@ -1,6 +1,7 @@
 """Exercise the shipped standalone skill against disposable local evidence."""
 
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -162,7 +163,7 @@ def test_gist_uploads_are_approved_secret_and_verified(skill):
     assert "neutral label" in gists
     commands = "".join(re.findall(r"```sh\n(.*?)```", gists, re.S))
     assert "gh gist create" in commands and "--public" not in commands
-    assert gists.index("gh gist list") < gists.index("gh gist create")
+    assert gists.index("**Search before creating.**") < gists.index("gh gist create")
     assert "Stop if the live revision differs from the recorded one" in gists
 
 
@@ -175,9 +176,8 @@ def test_private_repository_is_optional_and_checked(skill):
 
 def test_lookup_uses_the_record_then_an_exact_park_id(skill):
     finding = interim_section(skill, "Finding saved material").lower()
-    assert finding.index("recovery record") < finding.index("gh gist list")
-    assert r'--filter "\[session-park\] $escaped_id "' in finding
-    assert "--secret" not in finding and "--visibility private" not in finding
+    assert finding.index("recovery record") < finding.index("gists?per_page=100")
+    assert "--visibility private" not in finding
     assert "made public" in finding
 
 
@@ -188,23 +188,170 @@ def test_finished_work_prompts_for_approved_cleanup(skill):
     assert cleanup.index("Ask the user") < cleanup.index("gh gist delete")
 
 
-def test_gist_search_matches_only_the_exact_label(skill):
-    gists = interim_section(skill, "Gists")
-    assert r'--filter "\[session-park\] $escaped_id "' in gists
-    escape = re.search(r"^\s*(escaped_id=.*)$", gists, re.M).group(1)
+# Answers like the GitHub API from local data, so no test reaches the network.
+# Reading one gist returns its contents even when --jq hides them, so that fails.
+FAKE_GH = """\
+import json, os, re, subprocess, sys
 
-    def matches(label, description):
-        escaped = subprocess.check_output(
-            ["sh", "-c", escape + "; printf %s \"$escaped_id\""],
-            env={"PATH": "/usr/bin:/bin", "label": label}, text=True,
+args = sys.argv[1:]
+if args[:1] != ["api"]:
+    sys.exit(f"not a metadata call: {args}")
+paginate = "--paginate" in args
+query = args[args.index("--jq") + 1]
+(path,) = [a for a in args[1:] if a not in ("--paginate", "--jq", query)]
+if re.fullmatch(r"gists/[^/?]+", path):
+    sys.exit("this call downloads gist contents")
+pages = json.loads(os.environ["FIXTURES"]).get(path, ["HTTP 404"])
+for page in pages if paginate else pages[:1]:
+    if isinstance(page, str):
+        sys.exit(f"gh: {page}")
+    done = subprocess.run(["jq", "-r", query], input=json.dumps(page), text=True)
+    if done.returncode:
+        sys.exit(1)
+"""
+
+
+@pytest.fixture
+def offline(skill, tmp_path):
+    jq = shutil.which("jq")
+    if not jq:
+        assert not os.environ.get("CI"), "CI must run these tests, so install jq"
+        pytest.skip("jq is not installed")
+    fake = tmp_path / "bin/gh"
+    fake.parent.mkdir()
+    fake.write_text(f"#!{sys.executable}\n{FAKE_GH}")
+    fake.chmod(0o755)
+
+    def call(heading, marker, fixtures, **variables):
+        """Run the one documented block containing `marker`."""
+        blocks = re.findall(r"```sh\n(.*?)```", interim_section(skill, heading), re.S)
+        (block,) = [b for b in blocks if marker in b]
+        return subprocess.run(
+            ["sh", "-c", 'eval "$SETUP"; unset SETUP\n' + block],
+            text=True, capture_output=True, timeout=40,
+            env={
+                "PATH": f"{fake.parent}:{Path(jq).parent}:/usr/bin:/bin",
+                "FIXTURES": json.dumps(fixtures),
+                # Plain shell variables, as an agent would set them.
+                "SETUP": "; ".join(f"{k}='{v}'" for k, v in variables.items()),
+            },
         )
-        return bool(re.search(rf"\[session-park\] {escaped} ", description))
+    return call
 
-    assert matches("octo/app.js/P9", "[session-park] octo/app.js/P9 cache")
-    assert not matches("octo/app.js/P9", "[session-park] octo/app.js/P92 cache")
-    assert not matches("octo/app.js/P9", "[session-park] octo/appxjs/P9 cache")
-    assert not matches("labs/app/P1", "[session-park] octolabs/app/P1 cache")
-    assert matches("private-3f9a1c7e", "[session-park] private-3f9a1c7e cache")
+
+GISTS = "gists?per_page=100"
+
+
+def listed(description, gist="a1", public=False):
+    return {"id": gist, "public": public, "description": description}
+
+
+@pytest.mark.parametrize("label, description, found", [
+    ("octo/app.js/P9", "[session-park] octo/app.js/P9 cache", True),
+    ("octo/app.js/P9", "[session-park] octo/app.js/P92 cache", False),
+    ("octo/app.js/P9", "[session-park] octo/appxjs/P9 cache", False),
+    ("labs/app/P1", "[session-park] octolabs/app/P1 cache", False),
+    ("private-3f9a1c7e", "[session-park] private-3f9a1c7e cache", True),
+    ("Octo/App/P9", "[Session-Park] octo/app/p9 cache", True),
+    ("octo/app/P9", "[session-park] octo/app/P9", True),
+    ("octo/app/P9", "about [session-park] octo/app/P9 cache", False),
+    ("octo/app/P9", None, False),
+])
+def test_gist_search_matches_only_the_exact_label(offline, label, description, found):
+    result = offline("Finding saved material", GISTS,
+                     {GISTS: [[], [listed(description)]]}, label=label)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == (f"a1\tfalse\t{description}\n" if found else "")
+
+
+def test_gist_search_shows_exposure_and_never_hides_a_failure(offline):
+    def search(*pages, label="octo/app/P9"):
+        return offline("Finding saved material", GISTS, {GISTS: pages}, label=label)
+
+    exposed = listed("[session-park] octo/app/P9 cache", public=True)
+    assert "a1\ttrue\t" in search([exposed]).stdout
+    assert search([], "HTTP 502").returncode != 0
+    missing_label = search([listed("[session-park] octo/app/P9 cache")], label="")
+    assert missing_label.returncode != 0 and not missing_label.stdout
+
+
+def test_verify_checks_revision_and_secrecy_without_contents(offline):
+    def check(listing, commits=({"version": "abc123"},), gist="a1"):
+        fixtures = {GISTS: listing}
+        if commits:
+            fixtures[f"gists/{gist}/commits?per_page=1"] = [list(commits)]
+        return offline("Checking a gist without downloading it", "/commits?per_page=1",
+                       fixtures, gist=gist)
+
+    other = listed("[session-park] octo/app/P9 cache", gist="b2", public=True)
+    secret, exposed = listed("x"), listed("x", public=True)
+    assert check([[other], [secret]]).stdout.split() == ["abc123", "false"]
+    assert check([[other], [exposed]]).stdout.split() == ["abc123", "true"]
+    # Not in this account's list, so there is no secrecy answer to trust.
+    assert check([[other]]).stdout.split() == ["abc123"]
+    assert check(["HTTP 502"]).returncode != 0
+    assert check([[other]], commits=None).returncode != 0
+    assert check([[secret]], gist="").returncode != 0
+
+
+def test_read_only_modes_never_download_gist_contents(skill):
+    check = interim_section(skill, "Checking a gist without downloading it")
+    for command in ("gh gist view", "gh gist clone", "gh api gists/<id>"):
+        assert command in check.split("```sh", 1)[0]
+    assert "Only `false` means secret" in check and "unknown" in check
+    verify = interim_section(skill, "Gists").split("**Verify.**", 1)[1].split("**Link.**", 1)[0]
+    assert "#checking-a-gist-without-downloading-it" in verify
+    cleanup = interim_section(skill, "Cleanup when finished")
+    assert "#checking-a-gist-without-downloading-it" in cleanup
+    modes = (skill / "SKILL.md").read_text().split("## Workflow", 1)[0]
+    assert "interim-files.md#checking-a-gist-without-downloading-it" in modes
+
+
+def test_private_folder_lookup_lists_paths_only(offline):
+    tree = "repos/me/parked-work/git/trees/HEAD?recursive=1"
+
+    def find(page, **overrides):
+        names = {"parking": "me/parked-work", "park_id": "octo/App/P9", **overrides}
+        return offline("Finding saved material", "git/trees", {tree: [page]}, **names)
+
+    def listing(*paths, kind="tree", truncated=False):
+        entries = [{"path": p, "type": kind} for p in paths]
+        return {"truncated": truncated, "tree": entries}
+
+    assert find(listing("octo/app/P92", "octo/app/p9", "octo/app/P9/x")).stdout == "octo/app/p9\n"
+    for absent in (listing("octo/app/P92"), listing("octo/app/P9", kind="blob")):
+        result = find(absent)
+        assert result.returncode == 0 and not result.stdout
+    for unknown in (listing("octo/app/P9", truncated=True), "HTTP 404"):
+        result = find(unknown)
+        assert result.returncode != 0 and not result.stdout
+    assert find(listing("octo/app/P9"), park_id="").returncode != 0
+
+
+def test_an_empty_search_is_not_proof_that_nothing_was_saved(skill):
+    finding = interim_section(skill, "Finding saved material")
+    assert "| The command failed | Unknown." in finding
+    assert "gh api user --jq .login" in finding
+    assert "never that nothing was saved" in finding
+
+
+def test_neutral_label_is_generated_once_and_reused(skill):
+    park_id = interim_section(skill, "Park ID")
+    (command,) = re.findall(r"```sh\n(.*?)```", park_id, re.S)
+    made = {
+        subprocess.check_output(["sh", "-c", command], env={"PATH": "/usr/bin:/bin"}, text=True)
+        for _ in range(3)
+    }
+    assert len(made) == 3
+    assert all(re.fullmatch(r"private-[0-9a-f]{8}\n", label) for label in made)
+    assert "Reuse a label the record already has" in park_id
+
+
+def test_user_guide_says_credentials_are_never_saved():
+    guide = (PACKAGE.parents[3] / "docs/skills/session-park.md").read_text()
+    survives = guide.split("## What survives", 1)[1].split("\n## ", 1)[0]
+    assert "**Credentials are never saved.**" in survives
+    assert "how to retrieve" in survives
 
 
 def test_private_source_is_not_named_in_the_cleanup_notice(skill):

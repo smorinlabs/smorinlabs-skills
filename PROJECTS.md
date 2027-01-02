@@ -3132,3 +3132,8 @@ project's repository or losing track of either.
       acceptance, and nothing from the declined note reached the record or Git
       history. The temporary folder was removed and the originals kept. The test
       gist was deleted. Declining private storage was not repeated live.
+- [x] [P92-TS05] Run the documented lookup and check commands offline against a stand-in `gh` that rejects any call returning gist contents.
+- [x] [P92-T05] Check a gist's revision and secrecy in `--verify` without downloading its contents.
+- [x] [P92-T06] Make label search ignore case and a missing topic, and say what an empty or failed search means.
+- [x] [P92-T07] Add commands for generating a neutral label and finding a private folder.
+- [x] [P92-T08] Say in the user guide that credentials are never saved.
