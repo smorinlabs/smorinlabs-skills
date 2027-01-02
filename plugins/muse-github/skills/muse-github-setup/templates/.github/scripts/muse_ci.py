@@ -22,6 +22,12 @@ MODEL = "muse-ember-1.1"
 # assigned to a secret- or key-named variable as sensitive, so this name avoids both.
 PROVIDER_ENV = "META_MUSE_CI_API_KEY"
 MAX_DIFF_BYTES = 60_000  # Also stays below Linux's per-environment-string limit.
+# The Read tool silently cuts a result at 25,000 tokens; dense text is about one token a byte.
+PART_BYTES = 20_000
+PART_LINES = 1_500
+PART_END = "MUSE-PART-END"
+FILE_NOTE = "# continued: previous part ends inside this file"
+LINE_NOTE = "# continued: previous part ends inside this line"
 MAX_SYMLINK_NODES = 10_000
 MAX_SYMLINK_HOPS = 40
 READ_TOOLS = (
@@ -432,6 +438,103 @@ def configuration(root: Path, mode: str, runtime: Path, *, source=None, fixture_
     # custom denials after generated exceptions so their restrictions still win.
     permissions["deny"] = deny + custom_denies
     return config
+
+
+def diff_sections(root: Path, base: str, head: str) -> list[tuple[str, str]]:
+    """Split the diff into Git's own sections, each with its exact changed path."""
+    flags = ("--no-ext-diff", "--no-textconv", "--no-color", "--unified=5", f"{base}...{head}", "--")
+    sections = []
+    # Every content line starts with a space, "+", "-" or "\\", so only real headers match.
+    for line in git(root, "diff", *flags).split("\n"):
+        if line.startswith("diff --git "):
+            sections.append([line])
+        elif sections:
+            sections[-1].append(line)
+    names = []
+    fields = iter(git(root, "diff", "--raw", "-z", *flags[:3], flags[4], "--").split("\0"))
+    for entry in fields:
+        if not entry:
+            continue
+        status, name = entry.rsplit(" ", 1)[1], next(fields, "")
+        if status[0] in "RC":
+            name = next(fields, "")
+        # A changed file type, such as file to symlink, is one entry but two sections.
+        names.extend([name] * (2 if status == "T" else 1))
+    if len(names) != len(sections) or not all(names):
+        raise Refusal("Diff sections do not match the changed files")
+    return [(name, "\n".join(lines)) for name, lines in zip(names, sections)]
+
+
+def diff_group(path: str) -> int:
+    """Order parts by review value: 0 code, 1 tests, 2 docs."""
+    *folders, name = PurePosixPath(path.lower()).parts
+    if ({"test", "tests", "evals"} & set(folders) or name.startswith("test_")
+            or any(mark in name for mark in (".test.", "_test.", ".spec."))):
+        return 1
+    return 2 if "docs" in folders or name.endswith((".md", ".rst", ".txt")) else 0
+
+
+def split_section(text: str, limit: int, line_limit: int) -> list[str]:
+    """Cut one oversized section at a hunk, else at a line, else inside a line."""
+    chunks, current, size = [], [], 0
+    for line in text.split("\n"):
+        while True:
+            need = len(line.encode()) + 1
+            if size + need <= limit and len(current) < line_limit:
+                current.append(line)
+                size += need
+                break
+            if need > limit - len(LINE_NOTE) - 1:
+                # No part could hold this line, so fill this one and carry the rest.
+                room = limit - size - 1
+                head = line.encode()[:max(room, 0)].decode("utf-8", errors="ignore")
+                if head and len(current) < line_limit:
+                    chunks.append("\n".join([*current, head]))
+                    line, current = line[len(head):], [LINE_NOTE]
+                else:
+                    chunks.append("\n".join(current))
+                    current = [FILE_NOTE]
+            else:
+                # Prefer the last hunk boundary, unless that would leave a mostly empty part.
+                cut, seen = len(current), 0
+                for index, earlier in enumerate(current):
+                    if earlier.startswith("@@ ") and seen >= limit // 2:
+                        cut = index
+                    seen += len(earlier.encode()) + 1
+                chunks.append("\n".join(current[:cut]))
+                current = [FILE_NOTE, *current[cut:]]
+            size = sum(len(kept.encode()) + 1 for kept in current)
+    return [*chunks, "\n".join(current)]
+
+
+def split_diff(sections: list[tuple[str, str]]) -> list[dict]:
+    """Pack sections into bounded parts, code first, cutting a file only when it must."""
+    limit, line_limit = PART_BYTES - 100, PART_LINES - 2  # Leave room for the end line.
+    parts, size, lines = [], 0, 0
+    for name, text in sorted(sections, key=lambda item: diff_group(item[0])):
+        for chunk in split_section(text, limit, line_limit):
+            need, count = len(chunk.encode()) + 1, chunk.count("\n") + 1
+            if not parts or size + need > limit or lines + count > line_limit:
+                parts.append({"files": [], "text": chunk})
+                size, lines = need, count
+            else:
+                parts[-1]["text"] += "\n" + chunk
+                size, lines = size + need, lines + count
+            if name not in parts[-1]["files"]:
+                parts[-1]["files"].append(name)
+    return parts
+
+
+def write_parts(folder: Path, parts: list[dict]) -> list[dict]:
+    """Write parts under fixed names; each ends with a token that only a full read reveals."""
+    folder.mkdir(mode=0o700)
+    written = []
+    for number, part in enumerate(parts, 1):
+        path, token = folder / f"part-{number:02}.diff", uuid.uuid4().hex
+        path.touch(mode=0o600)
+        path.write_text(f"{part['text']}\n{PART_END} {token}\n", encoding="utf-8", newline="")
+        written.append({"path": str(path), "files": part["files"], "token": token})
+    return written
 
 
 def prepare(mode: str, environ=os.environ) -> None:
