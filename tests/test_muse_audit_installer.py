@@ -101,6 +101,21 @@ def test_managed_060_audit_triage_upgrades_cleanly(tmp_path, old_model, explicit
         installer.triage_plan(tmp_path, "example-org", model="muse-spark-1.3")
 
 
+@pytest.mark.parametrize("model", installer.MODELS)
+def test_managed_070_audit_triage_updates_only_the_runtime(tmp_path, model):
+    runtime = ".github/muse-audit-triage/runtime.py"
+    seed(tmp_path, model=model)
+    installer.apply(tmp_path, installer.triage_plan(tmp_path, "example-org", migrate_opencode=True))
+    previous = json.loads(installer.MANAGED.read_text())[".github/scripts/muse_ci.py"][-1]
+    assert "staged_paths" not in previous
+    (tmp_path / runtime).write_text(installer.render(previous, "example-org", model))
+    changes = installer.triage_plan(tmp_path, "example-org")
+    assert set(changes) == {runtime}
+    assert "staged_paths" in changes[runtime]
+    installer.apply(tmp_path, changes)
+    assert installer.triage_plan(tmp_path, "example-org") == {}
+
+
 @pytest.mark.parametrize("path", list(json.loads(installer.TRIAGE_LEGACY.read_text())))
 def test_modified_legacy_refused_without_writes(tmp_path, path):
     seed(tmp_path)
