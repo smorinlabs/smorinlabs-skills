@@ -40,6 +40,8 @@ Look for the existing project entry on the default branch, including `PROJECTS.m
 
 Lead with what could be lost. For each repository report owner, visibility, remote, branch, unsaved changes, verification and tracker. Classify each relevant item as **verified saved**, **local only**, **at risk**, **reproducible** or **unknown**. Include evidence, gaps, proposed destination, audience and reason. Show exact cleanup paths with estimated sizes and restoration costs.
 
+**Make the cost of “no” obvious.** For every item you propose to save, state in the plan exactly what will be lost if declined, whatever the destination. When the user declines one, follow [the rules for declined items](references/interim-files.md#when-an-item-is-declined): say plainly that the information will be lost, get their acceptance, and keep its contents out of the recovery record and everything else you save.
+
 Use stable action IDs, for example `P1` for preservation, `C1` for cleanup and `T1` for tab closure. Separate recommendations from approvals. Propose a precise batch and honor existing authorization. Ask about one unresolved decision at a time. When a choice is needed, lead with the recommended option and explain what each alternative changes. In particular, decide separately whether research may enter the repository and whether it belongs on the default branch. Do not infer approval to publish, merge, delete or close from a request to save.
 
 **Stop here for audit.** For verification, use step 4 without changing anything and report through step 6. If the record is missing, report the gap. Never create one in a read-only run.
@@ -51,7 +53,7 @@ Example plan for a partially committed project
 | P1 | Two source files are edited on an unpublished feature branch. Review, commit and push that branch to the existing private repository. |
 | P2 | A model comparison survives only as a local preview. Archive both designs and the scoring sheet in approved private storage. |
 | P3 | Update the existing issue with the exact commit, archive link and pending choice. Link it from the project index if authorized. |
-| P4 | Notes comparing two caching options are shareable but would clutter the repository. Save `cache-options.md` in a secret gist and link it beside that decision. |
+| P4 | Notes comparing two caching options are shareable but would clutter the repository. Save `cache-options.md` in a secret gist and link it beside that decision. If declined, the comparison and its results are lost. |
 | C1 | Rebuildable dependencies occupy 400 MB in `node_modules`. Remove only after checking the lockfile and recording the restore command. |
 | T1 | Close the named tab after the preview and the decision are recoverable and no jobs remain. |
 
@@ -80,7 +82,7 @@ Before any removal or closure, read back **Resume here** and account for everyth
 
 Before the final report, compare every remaining question, manual action and decision **including those raised during parking** with **Resume here**. In an authorized save, record missing items, the task to remove temporary gists and private folders once the work is published, outcome of cleanup, changes to restore steps and remaining gaps. Read the final version back. In read-only modes, list discrepancies only. If the record cannot be saved, retain the source and report the gap.
 
-Give separate outcomes for **preservation**, **cleanup** and **closure**, the direct recovery link, outstanding risks, actual space reclaimed if measured, and the first thing to do on return. Say whether a step was skipped, blocked, partial or verified. Never imply project completion from preservation.
+Give separate outcomes for **preservation**, **cleanup** and **closure**, the direct recovery link, outstanding risks, actual space reclaimed if measured, and the first thing to do on return. Say whether a step was skipped, blocked, partial or verified. List each item the user accepted losing, and any temporary folder that remains. Never imply project completion from preservation.
 
 ```harness-kit-shared-references
 brot-handoff.md

@@ -1,6 +1,6 @@
 # Interim files: gists and private storage
 
-Use this when saved material does not belong in the project's repository. The recovery record stays in the project's tracker and always holds the next action, each decision's outcome and its reason. Everything here is supporting detail.
+Use this when saved material does not belong in the project's repository. The recovery record stays in the project's tracker and holds the next action, each decision's outcome and its reason, except for anything the user [declined to save](#when-an-item-is-declined). Everything here is supporting detail.
 
 ## Routing
 
@@ -36,9 +36,18 @@ If the repository or Linear workspace is private, its name must not appear in a 
 
 Create one gist per topic, such as a decision or an experiment. A project can have several. A new topic gets a new gist. A changed topic updates its existing gist so the link stays valid.
 
-1. **Propose.** Review the contents for private data. Give each gist its own action ID and list its exact files, audience and topic. The list includes the [cleanup notice](#cleanup-when-finished), saved as `00-session-park.md`.
+1. **Propose.** Review the contents for private data. Give each gist its own action ID and list its exact files, audience and topic. The list includes the [cleanup notice](#cleanup-when-finished), saved as `00-session-park.md`. Say that approval includes removing the temporary copies made for the upload.
 2. **Get approval.** Every upload needs approval of its file list, including updates and runs with `--save`. Copies and old revisions can outlive a deletion.
-3. **Prepare.** Put only the approved files in a new private directory, `upload`. Gists have no folders, so give every file a unique name. For an update, `upload` holds every file the gist should contain afterwards, including unchanged ones, because verification reports any other file as extra.
+3. **Prepare.** Keep every temporary copy from this run in one new private folder, including any checkout of a private parking repository. Note its full path, because later commands may run in a new shell.
+
+   ```sh
+   work=$(mktemp -d "${TMPDIR:-/tmp}/session-park.XXXXXX")
+   upload="$work/upload" clone="$work/clone" restored="$work/restored" manifest="$work/manifest.json"
+   mkdir "$upload"
+   printf '%s\n' "$work"
+   ```
+
+   Use a separate set of subfolders for each gist. Put only the approved files in `upload`. Gists have no folders, so give every file a unique name. For an update, `upload` holds every file the gist should contain afterwards, including unchanged ones, because verification reports any other file as extra.
 4. **Search before creating.** An interrupted run may have uploaded already. Set `label` to the park ID or neutral label. A failed search means unknown, so do not create anything until it succeeds.
 
    ```sh
@@ -84,7 +93,30 @@ Create one gist per topic, such as a decision or an experiment. A project can ha
 
 7. **Link.** Put the URL and exact revision beside the question, decision or experiment it supports. The item counts as preserved only after that reference is saved and read back.
 
+8. **Remove the temporary copies.** Do this only after every item in the folder is verified and its link is read back. List the folder noted in step 3 and confirm it holds only copies this run made. Then remove it by writing out its full path. Do not use a variable, because an empty one could point the command at something else. Never remove the user's original files in this step.
+
+   ```sh
+   rm -rf -- /tmp/session-park.Ab12Cd
+   ```
+
+   Confirm the folder is gone. If a check failed, or removal was not approved or was blocked, keep the folder and report its path and contents.
+
 If `gh` is missing or lacks the `gist` permission, report the gap and offer a research branch.
+
+## When an item is declined
+
+This applies to every destination: a gist, private storage, a branch, an archive, a release or the record itself. Declining means the information is lost, and the user must know that before deciding.
+
+1. **Warn in the plan.** Beside each item write what will be lost if declined, in plain words.
+2. **Confirm the loss.** When the user declines, name the item and ask once:
+
+   > If you decline this, the information in `caching.md` will be lost. I will not save it anywhere, and the recovery record will not say what it contained. The only copy is the one on this computer, and nothing protects it. Do you accept losing it?
+
+   Offer another suitable destination if there is one. Silence or approval of other items is not acceptance. Until the user accepts, leave the item undecided, continue with unrelated approved actions, and report preservation as incomplete.
+3. **Keep it out of everything saved.** From the moment the user declines, leave out the item's topic, filename, figures, conclusions and any tasks drawn from it. Check the record, commit messages and other uploads. After acceptance the record says only: “One item was not saved, by the owner's choice. Its information is lost.”
+4. **Offer a summary separately.** If a short summary in the record would help, propose it under its own action ID with the exact text and who could read it. Approval of the general record update does not cover it.
+
+Information the user already approved for the record stays there. Accepting the loss never authorizes deleting the original.
 
 ## Private parking repository
 
@@ -98,7 +130,7 @@ gh repo view "$parking" --json visibility --jq .visibility
 
 After pushing, verify the remote commit with the [branch check](preservation.md#verification). In a public recovery record say only that private context exists in the owner's private parking repository. Never name the repository or describe the contents.
 
-When the user does not control the project's repository, or there is none, propose the folder's `README.md` as the recovery record. If the user declines private storage, keep the item local and report it as **not preserved**.
+When the user does not control the project's repository, or there is none, propose the folder's `README.md` as the recovery record. If the user declines private storage, follow [the rules for declined items](#when-an-item-is-declined) and report the item as **not preserved**.
 
 ## Finding saved material
 
@@ -121,7 +153,7 @@ These searches include public results on purpose. If one was made public, report
 
 ## Cleanup when finished
 
-Every gist and private folder starts with this notice. Say “folder” instead of “gist” where that applies. In a gist for a private source, write the neutral label in place of `<park ID>` and omit the `Recovery record:` line.
+This section covers the saved gists and folders. Temporary local copies are removed during the save. Every gist and private folder starts with this notice. Say “folder” instead of “gist” where that applies. In a gist for a private source, write the neutral label in place of `<park ID>` and omit the `Recovery record:` line.
 
 ```text
 Temporary session-park notes for <park ID>.

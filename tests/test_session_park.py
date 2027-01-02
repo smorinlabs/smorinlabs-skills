@@ -234,3 +234,56 @@ def test_gist_commands_work_for_retries_updates_and_agents(skill):
 
 def test_workflow_searches_by_neutral_label_too(skill):
     assert "search by park ID or neutral label" in (skill / "SKILL.md").read_text()
+
+
+def test_declining_any_destination_warns_of_loss_and_needs_acceptance(skill):
+    proposal = (skill / "SKILL.md").read_text().split("### 2.", 1)[1].split("### 3.", 1)[0]
+    assert "will be lost if declined" in proposal
+    assert "interim-files.md#when-an-item-is-declined" in proposal
+    declined = interim_section(skill, "When an item is declined")
+    assert "every destination" in declined
+    assert "will be lost" in declined and "Do you accept losing it?" in declined
+    assert "Silence or approval of other items is not acceptance" in declined
+    assert "never authorizes deleting the original" in declined
+
+
+def test_declined_contents_stay_out_of_the_record(skill):
+    declined = interim_section(skill, "When an item is declined")
+    for detail in ("topic", "filename", "figures", "conclusions", "tasks"):
+        assert detail in declined
+    assert "From the moment the user declines" in declined
+    assert "its own action ID" in declined and "exact text" in declined
+    record = (skill / "references/recovery-record.md").read_text()
+    assert "interim-files.md#when-an-item-is-declined" in record
+    report = (skill / "SKILL.md").read_text().split("### 6.", 1)[1]
+    assert "accepted losing" in report
+
+
+def test_temporary_copies_are_removed_only_after_the_link_is_saved(skill, tmp_path):
+    gists = interim_section(skill, "Gists")
+    removal = gists.index("**Remove the temporary copies.**")
+    assert gists.index("**Verify.**") < gists.index("**Link.**") < removal
+    assert "keep the folder and report its path" in gists[removal:]
+    assert "includes removing" in gists[:gists.index("**Get approval.**")]
+
+    blocks = re.findall(r"```sh\n(.*?)```", gists, re.S)
+    create = next(b for b in blocks if "mktemp -d" in b)
+    remove = next(b for b in blocks if "rm -r" in b)
+    # A literal path cannot expand to nothing in a shell that lost the variable.
+    assert "$" not in remove and "session-park." in remove
+    original = tmp_path / "note.md"
+    original.write_text("keep me")
+    script = (
+        f'set -e\n{create}\ncp "{original}" "$upload/"\n'
+        'for p in "$upload" "$clone" "$restored" "$manifest"; do\n'
+        '  test "${p%/*}" = "$work"\ndone\n'
+    )
+    subprocess.run(
+        ["sh", "-c", script], check=True,
+        env={"PATH": "/usr/bin:/bin", "TMPDIR": str(tmp_path)},
+    )
+    (made,) = tmp_path.glob("session-park.*")
+    subprocess.run(
+        ["sh", "-c", re.sub(r"\S*session-park\.\S+", f"'{made}'", remove)], check=True,
+    )
+    assert not made.exists() and original.read_text() == "keep me"

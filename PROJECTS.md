@@ -3100,7 +3100,7 @@ old one, and let `session-spinoff` skip or extend its startup watch.
 
 ---
 
-## [x] Project P92: Gists and private storage for parked interim files (session 0.33.1 → 0.34.0)
+## [~] Project P92: Gists and private storage for parked interim files (session 0.33.1 → 0.34.0)
 
 **Goal** — Let `session-park` keep shareable interim notes in secret gists and
 private material in an optional private repository, without cluttering the
@@ -3124,3 +3124,7 @@ project's repository or losing track of either.
       adding or removing a single gist file, reusing a gist after an interrupted
       upload, stopping on an unexpected revision, showing drift before deletion,
       and reporting a gist that was made public.
+- [x] [P92-TS03] Test that declining warns of loss, that declined contents stay out of the record, and that temporary copies are removed.
+- [x] [P92-T03] State that declined information is lost, and keep its contents out of everything saved.
+- [x] [P92-T04] Remove temporary copies once an upload is verified and linked.
+- [ ] [P92-TS04] Check both changes live with one approved and one declined note.
