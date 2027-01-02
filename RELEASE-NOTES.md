@@ -1,5 +1,17 @@
 # Release Notes
 
+## v0.44.0 — 2027-01-01
+
+### Added
+
+- `session` 0.34.0: `session-park` can save interim notes, such as decisions and research, without cluttering the repository. Notes that are fine to publish go in secret gists, one per topic, and you approve the exact files before every upload. Private notes go in approved private storage, with an optional private repository for parked work. Secret gists are unlisted, not private. Credentials are never saved (#175).
+- If you decline to save something, `session-park` warns that its information will be lost and asks you to accept that. It then keeps the contents out of everything it saves. Your original file is not deleted (#175).
+- A park ID such as `octo-org/octo-app/P92` finds saved notes when a link is missing. `--verify` checks that each gist is unchanged and still secret without downloading it (#175).
+
+### Fixed
+
+- `muse-github` 0.7.1: Muse's fix publisher and review check refuse unexpected changes staged in Git's index, which could otherwise be included in a commit unseen. No way to reach this in the shipped workflows is known. Repositories that already use these workflows keep their current copy until you run the installer there again (#135).
+
 ## v0.43.1 — 2027-01-01
 
 ### Fixed
