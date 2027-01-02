@@ -339,7 +339,7 @@ def test_commands_refuse_to_run_when_a_variable_was_lost(skill, tmp_path):
     (bin_dir / "gh").chmod(0o755)
     text = (skill / "references/interim-files.md").read_text()
     blocks = [b for b in re.findall(r"```sh\n(.*?)```", text, re.S) if "gh " in b]
-    rows = re.findall(r"^\s*\| .* \| `(gh gist edit .*)` \|$", text, re.M)
+    rows = re.findall(r"^\s*\| .* \| `(gh (?:gist edit|api) .*)` \|$", text, re.M)
     assert len(blocks) >= 8 and len(rows) == 4
     for command in blocks + rows:
         result = subprocess.run(
@@ -374,8 +374,12 @@ def test_failed_temporary_folder_stops_the_setup(skill, tmp_path):
 
 def test_gist_without_a_topic_can_be_repaired_before_verification(skill):
     gists = interim_section(skill, "Gists")
-    repair = '`gh gist edit "${gist:?}" --desc "[session-park] ${label:?} ${topic:?}"`'
-    assert repair in gists
+    # `gh gist edit --desc` wants a file to edit when a gist has several.
+    repair = (
+        '`gh api -X PATCH "gists/${gist:?}" '
+        '-f description="[session-park] ${label:?} ${topic:?}" --silent`'
+    )
+    assert repair in gists and "--desc \"[session-park] ${label:?} ${topic:?}\"`" not in gists
     assert "add the missing topic" in gists.split("**Save.**", 1)[0]
 
 

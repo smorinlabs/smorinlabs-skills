@@ -79,7 +79,7 @@ Create one gist per topic, such as a decision or an experiment. A project can ha
    | Replace a file | `gh gist edit "${gist:?}" --filename "${name:?}" "${upload:?}/$name"` |
    | Add a file | `gh gist edit "${gist:?}" --add "${upload:?}/${name:?}"` |
    | Remove a file | `gh gist edit "${gist:?}" --remove "${name:?}"` |
-   | Correct the description | `gh gist edit "${gist:?}" --desc "[session-park] ${label:?} ${topic:?}"` |
+   | Correct the description | `gh api -X PATCH "gists/${gist:?}" -f description="[session-park] ${label:?} ${topic:?}" --silent` |
 
 6. **Verify.** Download into new directories and export without `.git`. The commit from `rev-parse` must equal the live revision, `.public` must be `false`, and the description must be the one from step 5. Then compare `restored` with a manifest of `upload` using the [artifact check](preservation.md#verification).
 
