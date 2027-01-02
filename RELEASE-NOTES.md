@@ -4,7 +4,7 @@
 
 ### Added
 
-- `muse-github` 0.8.0: Muse reviews pull requests with diffs up to 200,000 bytes, instead of refusing those over 60,000. It reads a larger diff from files, and the review says whether it read every changed file and names any it missed. If it missed any, the review is still published but the check fails. Two live reviews of 171,226 and 195,460 bytes read every file in under two minutes each. Repositories that already use these workflows keep the old limit until you run the installer there again (#177).
+- `muse-github` 0.8.0: Muse reviews pull requests with diffs up to 200,000 bytes, instead of refusing those over 60,000. It reads a larger diff from files, and an automatic review says whether it read the whole diff. If it missed part, the review is still published and names up to 20 affected files, but the check fails. Binary files, and files marked `-diff` in `.gitattributes`, have no content in the diff: the review names up to 20 of them and the check still passes, so review those yourself. Two live reviews of 171,226 and 195,460 bytes read the whole diff in under two minutes each. Repositories that already use these workflows keep the old limit until you run the installer there again (#177).
 
 ## v0.44.0 — 2027-01-01
 

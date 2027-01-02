@@ -256,7 +256,7 @@ were **closed without merging**.
 |---|---|---|
 | Diff | 171,226 bytes in 11 parts | 195,460 bytes in 14 parts |
 | Review run | [53321215286](https://github.com/smorinlabs/bitrot-sanitation-skill/actions/runs/53321215286), succeeded | [53321221750](https://github.com/smorinlabs/bitrot-sanitation-skill/actions/runs/53321221750), succeeded |
-| Coverage | All 6 changed files read | All 6 changed files read |
+| Diff coverage | Complete, all 6 changed files | Complete, all 6 changed files |
 | Turns, limit 48 | 36 | 38 |
 | Job time, limit 10 minutes | 1 minute 42 seconds | 1 minute 28 seconds |
 | Inline findings | 11 | 1 |
@@ -267,8 +267,8 @@ not time, are the tighter limit for a large diff.
 
 **Planted bug:** PR #43 swapped two arguments of `trimToolInput` and left a caller
 in another part unchanged. Muse did not report it; the repository's own
-`corpus-replay` check did. Coverage proves that Muse read the files, not that it
-finds every defect, and `muse-ember-1.1` is a lightweight model. Keep the
+`corpus-replay` check did. Coverage proves that Muse read the
+whole diff, not the unchanged parts of each file or that it finds every defect, and `muse-ember-1.1` is a lightweight model. Keep the
 project's tests as required checks.
 
 **Cost:** the run logs report `total_cost_usd` of 1.35 and 1.36. Do not use those

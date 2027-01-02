@@ -67,7 +67,8 @@ validates and creates a separate branch/PR for human review.
 
 Diffs up to 60,000 bytes go in the prompt. Larger diffs, up to 200,000 bytes, are
 split into files that Muse reads, and the review states whether it read the
-whole diff and names files it missed. If it missed any, the review is still published but the check fails. The
+whole diff and names up to 20 files it missed. If it missed any, the review is still published but the check fails.
+Files that Git shows without content, such as binaries, are named but do not fail the check. The
 [security reference](../../plugins/muse-github/skills/muse-github-setup/references/security.md#large-pull-requests)
 explains the limits and how to restore the old one. The
 [validation report](muse-github-setup-validation.md#large-pull-request-reviews-version-080)

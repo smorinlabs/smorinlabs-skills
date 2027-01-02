@@ -3167,5 +3167,5 @@ Plan: `docs/superpowers/plans/2027-01-01-muse-large-pr-review.md`.
 - [x] [P93-T03] Report coverage, and fail the check when it is incomplete.
 - [x] [P93-T04] Let unmodified 0.7.1 installations update.
 - [x] [P93-TS03] After merging, try two large pull requests in `bitrot-sanitation-skill`, one with a planted bug that spans two parts.
-      Both reviews read every file, in 36 and 38 of 48 turns. Muse missed the planted bug, which the owner accepted for a lightweight model.
+      Both reviews read the whole diff, in 36 and 38 of 48 turns. Muse missed the planted bug, which the owner accepted for a lightweight model.
       Results: `docs/skills/muse-github-setup-validation.md`.
