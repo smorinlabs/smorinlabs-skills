@@ -1,4 +1,5 @@
 """Offline checks for deliberate migration of generated OpenCode Muse installs."""
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -232,6 +233,22 @@ def test_retired_contributor_claude_install_migrates_to_active_model(tmp_path, t
     changes = installer.plan(tmp_path, "example-org", model=explicit_model)
     expected = explicit_model or installer.DEFAULT_MODEL
     assert json.loads(changes[installer.NEW_POLICY])["model"] == expected
+    installer.apply(tmp_path, changes)
+    assert installer.plan(tmp_path, "example-org") == {}
+
+
+@pytest.mark.parametrize("fixes", [False, True])
+def test_real_0_7_0_install_updates_only_the_helper(tmp_path, fixes):
+    helper = ".github/scripts/muse_ci.py"
+    installer.apply(tmp_path, installer.plan(tmp_path, "example-org", with_fixes=fixes))
+    previous = json.loads(installer.MANAGED.read_text())[helper][-1]
+    (tmp_path / helper).write_text(installer.render(previous, "example-org", installer.DEFAULT_MODEL))
+    # The exact file 0.7.0 installed, by Git blob ID.
+    assert hashlib.sha1(b"blob %d\0" % len(previous.encode()) + previous.encode()).hexdigest() == (
+        "2a60568628ead8eab046c6a3c104c0b5e695e5af")
+    changes = installer.plan(tmp_path, "example-org")
+    assert set(changes) == {helper}
+    assert "staged_paths" in changes[helper]
     installer.apply(tmp_path, changes)
     assert installer.plan(tmp_path, "example-org") == {}
 
