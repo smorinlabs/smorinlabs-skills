@@ -485,5 +485,11 @@ def test_files_git_shows_without_content_are_not_claimed_as_read(tmp_path, monke
 def test_incomplete_coverage_also_names_files_without_content():
     text, complete = ci.coverage([{"files": ["a.py", "`x`.png"]}, {"files": ["b.py"]}], {0}, ["`x`.png"])
     assert not complete
-    assert text == ("Coverage: incomplete. Muse read 2 of 3 files. Not fully read: `b.py`. "
+    assert text == ("Coverage: incomplete. Muse read 1 of 3 files. Not fully read: `b.py`. "
                     "Git showed no content for 1 of 3 files: `?x?.png`")
+
+
+def test_a_file_both_hidden_and_unread_is_subtracted_once():
+    text, complete = ci.coverage([{"files": ["a.py"]}, {"files": ["b.py", "x.png"]}], {0}, ["x.png"])
+    assert not complete
+    assert "Muse read 1 of 3 files. Not fully read: `b.py`, `x.png`. " in text

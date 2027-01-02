@@ -886,7 +886,7 @@ def coverage(parts: list[dict], read: set[int], hidden: list[str] | tuple = ()) 
     if not unread:
         return (f"Coverage: Muse read the whole diff, but {without}" if hidden else
                 f"Coverage: all {len(names)} changed files read."), True
-    return (f"Coverage: incomplete. Muse read {len(names) - len(unread)} of {len(names)} files. "
+    return (f"Coverage: incomplete. Muse read {len(names.keys() - unread.keys() - set(hidden))} of {len(names)} files. "
             f"Not fully read: {listed(unread)}" + (f". {without}" if hidden else "")), False
 
 
