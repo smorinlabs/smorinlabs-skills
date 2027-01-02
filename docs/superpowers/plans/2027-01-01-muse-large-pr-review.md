@@ -14,7 +14,7 @@
 
 ### Problem
 
-`prepare` refuses any diff over 60,000 bytes. The whole diff goes into the prompt, which travels in one environment variable, and Linux limits that variable's size. 21 of 107 pull requests in `bitrot-sanitation-skill` and `lost-sessions` were over the limit. Of those, 19 were under 200,000 bytes.
+`prepare` refuses any diff over 60,000 bytes. The whole diff goes into the prompt, which travels in one environment variable, and Linux limits that variable's size. Measured with the script's own diff settings (five context lines), 24 of 107 pull requests in `bitrot-sanitation-skill` and `lost-sessions` were over the limit. Of those, 22 were under 200,000 bytes: all 16 in `bitrot-sanitation-skill` and 6 of 8 in `lost-sessions`.
 
 ### Decisions
 
@@ -26,20 +26,22 @@
 | Each part ends with `MUSE-PART-END <random token>` | Seeing the token in a read result proves that the read reached the end |
 | Parts go in a new folder inside `github-ci-logs` | The workflows already expose that folder with `--add-dir`, so no workflow file changes |
 | Code first, then tests, then docs | If the run stops early, the most important files were read |
-| An incomplete review is posted, then the check fails | Findings are kept, and the gap is visible |
+| If Muse finishes without reading everything, its review is posted, then the check fails | Findings are kept, and the gap is visible |
+| If Muse runs out of turns or time, the check fails as it does today, with no summary comment | The script only publishes finished reviews. Coverage goes to the job summary when the run record exists |
 | Follow-up replies use parts but have no coverage check | Answering one question does not require reading everything |
-| `max_diff_bytes` in `policy.json` rises to 200,000 | Setting it back to 60,000 in one repository turns the feature off there |
+| `max_diff_bytes` in `policy.json` rises to 200,000 | Setting it back to 60,000 in one repository turns the feature off there. This is a temporary fallback: that file then matches the old version exactly, so the next installer run raises it again. Any other value makes the installer refuse the file |
 
 ### Evidence
 
 - A 30,032-byte file of dense text was 29,189 tokens. Claude Code's `Read` tool returned only the first 21,863 characters and did **not** mark the result as an error. A success flag is therefore not proof of a full read.
-- At the pinned Action commit `f3b070c88125d33dbae5653df5f143101d4ea9dc`, `src/mcp/github-actions-server.ts` creates `github-ci-logs` if needed and never clears it. `base-action/src/run-claude-sdk.ts` records every message, including read results.
+- A worst-case part (19,507 bytes of random text on 1,500 lines) was read in full, including its end line. Lines were not cut at 2,000 characters. Both tests used Claude Code 2.1.358; the Action pins 2.1.325, so Task 2 repeats the check there.
+- At the pinned Action commit `f3b070c88125d33dbae5653df5f143101d4ea9dc`, `src/mcp/github-actions-server.ts` creates `github-ci-logs` if needed and never clears it. `base-action/src/run-claude-sdk.ts` records every message, and `execution-file.ts` writes them without trimming.
 - When a file becomes a symlink, `git diff --raw` lists it once with status `T`, but the diff has two `diff --git` sections for it.
 
 ### Not included
 
 - Diffs over 200,000 bytes. They are still refused with a clear message.
-- Skipping generated files. It would have rescued none of the 21 pull requests.
+- Skipping generated files. It would have rescued none of the 21 oversized pull requests it was tested on.
 - More turns or time. The limits stay at 48 turns and 10 minutes unless the live trial shows a need.
 - `lost-sessions`. Its review workflow was changed locally, so the installer refuses it. It needs a separate reconciliation.
 
@@ -143,7 +145,7 @@ Expected: PASS
 
 - [ ] **Step 5: Check it against the real oversized pull requests**
 
-In a scratch script outside the repository, run `diff_sections` and `split_diff` on local clones, using the base and head of the 19 pull requests between 60,000 and 200,000 bytes.
+In a scratch script outside the repository, run `diff_sections` and `split_diff` on local clones, using the base and head of the 22 pull requests between 60,000 and 200,000 bytes.
 Expected: no refusals, every part within the limits, and the rejoined text equal to the original. Record the highest part count in the commit message.
 
 - [ ] **Step 6: Commit**
@@ -221,7 +223,8 @@ Expected: PASS
 
 Extend the permission probe to read a 20,000-byte part inside a `muse-diff-*` subfolder, and assert that the result contains its end token.
 Run: `uv run python tests/probes/muse_claude_permissions.py`, with the arguments in its `--help`
-Expected: the part is readable, and the existing denied reads stay denied.
+Use a worst-case part like the one in "Evidence", and Claude Code 2.1.325, the version the Action pins. Record the version used.
+Expected: the part is readable to its end token, and the existing denied reads stay denied. If it is cut, lower `PART_BYTES` and repeat.
 
 - [ ] **Step 6: Commit**
 
@@ -268,6 +271,10 @@ def test_incomplete_review_publishes_then_fails(...):
     with pytest.raises(ci.Refusal, match="did not read the whole diff"): ci.finish("review", env)
     assert "Coverage: incomplete" in posted_body and "Finding text" in posted_body
 
+def test_failed_action_writes_coverage_to_the_summary_only(...):    # MUSE_ACTION_OUTCOME=failure
+    with pytest.raises(ci.Refusal, match="Action failed"): ci.finish("review", env)
+    assert "Coverage: incomplete" in job_summary and api.writes == []
+
 def test_followup_and_inline_reviews_have_no_coverage_line(...): ...
 ```
 
@@ -280,7 +287,7 @@ Expected: the new tests FAIL
 
 - `parts_read`: a part counts when a `Read` call names its exact path, has no `offset` or has `offset` at most 1, and has exactly one later, non-error result containing `MUSE-PART-END <token>`. Results may be a string or a list of text blocks. Ignore call IDs that are used more than once.
 - `coverage`: the complete text is `Coverage: all N changed files read.` The incomplete text is `Coverage: incomplete. Muse read X of N files. Not fully read: ...`, with at most 20 names, then `and K more`. Replace every character outside `A-Za-z0-9._/+ -` with `?`, and put each name in backticks.
-- `finish`: in `review` mode with `state["parts"]`, pass the text to `consolidate`, which puts it after the `Run:` line. If incomplete, write the step summary, then raise `Refusal("Muse did not read the whole diff; see the coverage line in its review")`.
+- `finish`: in `review` mode with `state["parts"]`, pass the text to `consolidate`, which puts it after the `Run:` line. If incomplete, write the step summary, then raise `Refusal("Muse did not read the whole diff; see the coverage line in its review")`. When the Action failed, write the coverage text to the step summary before the existing refusal; if the run record is missing or unreadable, skip it and keep that refusal.
 
 - [ ] **Step 4: Run all Muse tests and see them pass**
 
@@ -349,14 +356,14 @@ Expected: all pass
 Muse uses the script on a repository's default branch, so this can only be tested after both merges. Each step that merges or opens something needs the owner's approval.
 
 - [ ] **Step 1:** After the skills pull request merges, run the installer on a new `bitrot-sanitation-skill` worktree. Expected: exactly two changed files. Open that update, and merge it once approved.
-- [ ] **Step 2:** From the updated `main`, create a branch that reverts the merge of pull request #40, which was 163,680 bytes. Add one planted bug that spans two parts: change a function's argument order in a code file, and leave a caller in a different part unchanged. Confirm with `split_diff` that they land in different parts. Open it as a non-draft pull request titled `test: Muse large review trial, do not merge`.
+- [ ] **Step 2:** From the updated `main`, create a branch that reverts the merge of pull request #40, which was 171,231 bytes. Add one planted bug that spans two parts: change a function's argument order in a code file, and leave a caller in a different part unchanged. Confirm with `split_diff` that they land in different parts. Open it as a non-draft pull request titled `test: Muse large review trial, do not merge`.
 - [ ] **Step 3:** Record the turns, time, reported cost, coverage line, and whether Muse found the planted bug.
-- [ ] **Step 4:** Repeat with a revert of pull request #34, which was 198,962 bytes, the largest under the limit.
+- [ ] **Step 4:** Repeat with a revert of pull request #34, which was 199,018 bytes, the largest under the limit. Measure the new diff first with the script's own settings; if it is over 200,000 bytes, drop one small file from the revert.
 - [ ] **Step 5:** Close both trial pull requests without merging, and delete their branches.
 
 **Pass:** both reviews finish with full coverage, in at most 40 of the 48 turns and 8 of the 10 minutes.
 
-**If a run is incomplete or too slow:** set `max_diff_bytes` to the largest size that passed, and report the numbers before changing any turn or time limit.
+**If a run is incomplete or too slow:** set that repository's `max_diff_bytes` back to 60,000, lower the template's limit to the largest size that passed, and report the numbers before changing any turn or time limit.
 
 **If the planted bug is missed:** report it. Coverage proves that Muse read the files, not that it understood them.
 
