@@ -39,6 +39,12 @@ ambiently: "where was I" / "catch me up" / a cold return is
 `session-recap`; "any loose ends?" is `session-loose-ends`; "what should I work on?" is `project-next`.
 **Arguments:** none.
 
+When the conversation already contains a Brot completion receipt, the
+skill reports the worker’s result separately from pending cleanup. A pasted
+receipt is useful even without a prior handoff or local installation.
+A reused name alone cannot tie a past result to the current task. Status
+runs no shell commands and never checks for installed software.
+
 ## Install
 
 | Mode | When | How |
@@ -60,8 +66,8 @@ codex plugin add session@smorinlabs-skills
 agy plugin install https://github.com/smorinlabs/smorinlabs-skills/tree/main/plugins/session
 ```
 
-For development, link the cloned skill into `~/.agents/skills` (shared by Codex
-and Antigravity).
+For development, link the cloned skill into `~/.agents/skills` (shared by Codex,
+Antigravity, and borg1; borg1 also loads `~/.borg1/skills`).
 
 ## Example session
 

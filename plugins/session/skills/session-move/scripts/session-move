@@ -51,10 +51,12 @@ import tempfile
 import time
 from pathlib import Path
 
-AGENTS = ("claude", "codex", "muse", "agy")
-NAMES = {"claude": "Claude Code", "codex": "Codex", "muse": "Muse", "agy": "Antigravity"}
+AGENTS = ("claude", "codex", "muse", "agy", "borg1")
+NAMES = {"claude": "Claude Code", "codex": "Codex", "muse": "Muse",
+         "agy": "Antigravity", "borg1": "borg1"}
 RESUME = {"claude": ["claude", "--resume"], "codex": ["codex", "resume"],
-          "muse": ["muse", "resume"], "agy": ["agy", "--conversation"]}
+          "muse": ["muse", "resume"], "agy": ["agy", "--conversation"],
+          "borg1": ["borg1", "--resume"]}
 
 # Run the command ("$@"), then replace this shell with an interactive login shell ("$0" is
 # the shell's own path), so a tab stays open at a prompt when its agent exits. The same
@@ -115,7 +117,7 @@ def refusals(f: dict) -> list[str]:
         out.append(f"the window has {f['panes']} panes; only a window with exactly one pane can move")
     agent = f["agent"]
     if not agent:
-        out.append("the window is not running Claude Code, Codex, Muse, or Antigravity "
+        out.append("the window is not running Claude Code, Codex, Muse, Antigravity, or borg1 "
                    f"(foreground: {f.get('foreground') or 'unknown'})")
     elif not f["conversation_id"]:
         out.append(f"cannot tell which {NAMES[agent]} conversation the window runs "
@@ -228,6 +230,12 @@ def turn_open(agent: str, lines) -> bool | None:
                 state = not (rec.get("status") == "DONE" and not rec.get("tool_calls"))
             elif src == "MODEL" and rtype == "GENERIC":
                 state = True
+        elif agent == "borg1":
+            rtype = rec.get("type")
+            if rtype in ("user_message", "steering"):
+                state = True
+            elif rtype == "turn_ended":
+                state = False
     return state
 
 
@@ -266,11 +274,12 @@ class TurnReader:
 
 
 CALLER_VARS = {"claude": "CLAUDE_CODE_SESSION_ID", "codex": "CODEX_THREAD_ID",
-               "muse": None, "agy": "ANTIGRAVITY_CONVERSATION_ID"}
+               "muse": None, "agy": "ANTIGRAVITY_CONVERSATION_ID",
+               "borg1": "BORG1_SESSION_ID"}
 
 
 def ancestor_agent(name: str) -> str | None:
-    """claude, codex, muse, or agy for an ancestor's argv0; Codex runs commands from its
+    """claude, codex, muse, agy, or borg1 for an ancestor's argv0; Codex runs commands from its
     app-server or codex-code-mode-host, Muse as muse-bin-<version>."""
     base = os.path.basename(name.lstrip("-")).split("-bin-")[0]
     if base.startswith("codex"):
@@ -298,6 +307,8 @@ def caller_identity(env, ancestors: list[str]) -> tuple[str | None, str | None]:
         return "claude", env["CLAUDE_CODE_SESSION_ID"]
     if env.get("ANTIGRAVITY_CONVERSATION_ID"):
         return "agy", env["ANTIGRAVITY_CONVERSATION_ID"]
+    if env.get("BORG1_SESSION_ID"):
+        return "borg1", env["BORG1_SESSION_ID"]
     return None, None
 
 
@@ -592,8 +603,16 @@ def agy_transcript_path(conversation_id: str) -> str | None:
     return str(path) if path.is_file() else None
 
 
+def borg1_transcript_path(conversation_id: str) -> str | None:
+    env_file = os.environ.get("BORG1_SESSION_FILE")
+    if env_file and Path(env_file).is_file():
+        return env_file
+    path = Path.home() / ".borg1" / "sessions" / f"{conversation_id}.jsonl"
+    return str(path) if path.is_file() else None
+
+
 def inventory_rows(agent: str) -> tuple[list[dict], str]:
-    """Live Codex, Muse, or Antigravity conversations, via the sibling session-inventory."""
+    """Live Codex, Muse, Antigravity, or borg1 conversations, via the sibling session-inventory."""
     inv = (Path(__file__).resolve().parent.parent.parent
            / "session-agent-list" / "scripts" / "session-inventory")
     if not inv.exists():
@@ -715,6 +734,12 @@ def make_plan(to: str, session_arg: str | None, window_arg: str | None,
         transcript = agy_transcript_path(conversation_id)
         quiet = Ports().mtime_age(transcript) if transcript else None
         open_turn = TurnReader().open("agy", transcript) if transcript else None
+    elif agent == "borg1" and own_block and block.get("block_id") == own_block \
+            and caller_agent == "borg1" and caller_conversation:
+        conversation_id = caller_conversation
+        transcript = borg1_transcript_path(conversation_id)
+        quiet = Ports().mtime_age(transcript) if transcript else None
+        open_turn = TurnReader().open("borg1", transcript) if transcript else None
     elif agent:
         rows, note = inventory_rows(agent)
         row, note = match_conversation(rows, pid, fg.get("cwd"), conversation_arg) if rows \
@@ -867,7 +892,7 @@ def go(armed: dict, wait: bool) -> tuple[dict, int]:
                                      or check["same_conversation"] is not None)
 
     _wait(ports, done, RESUME_TIMEOUT)
-    if check["resumed"] and armed["agent"] in ("muse", "agy"):
+    if check["resumed"] and armed["agent"] in ("muse", "agy", "borg1"):
         agent_name = armed["agent"]
         row = next((r for r in inventory_rows(agent_name)[0]
                     if r.get("pid") == armed["handoff_pid"]), None)

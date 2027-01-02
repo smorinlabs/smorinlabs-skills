@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compact digest of a Claude Code or Antigravity session transcript (JSONL).
+"""Compact digest of a Claude Code, Antigravity, or borg1 session transcript (JSONL).
 
 Session transcripts can be several megabytes — far too large to read into
 context whole. This script extracts only what a recap needs and prints a small
@@ -10,9 +10,11 @@ Locate the transcript by session id (preferred — deterministic):
 
     transcript_digest.py --session "$CLAUDE_CODE_SESSION_ID"
     transcript_digest.py --session "$ANTIGRAVITY_CONVERSATION_ID"
+    transcript_digest.py --session "$BORG1_SESSION_ID"
 
-or run with no arguments to auto-detect from $CLAUDE_CODE_SESSION_ID or
-$ANTIGRAVITY_CONVERSATION_ID, or point at a file directly:
+or run with no arguments to auto-detect from $CLAUDE_CODE_SESSION_ID,
+$ANTIGRAVITY_CONVERSATION_ID, $BORG1_SESSION_FILE, or $BORG1_SESSION_ID,
+or point at a file directly:
 
     transcript_digest.py path/to/transcript.jsonl
 
@@ -31,7 +33,7 @@ import os
 import re
 import sqlite3
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 # Tool results and pasted blobs can be enormous; clamp every quoted snippet so
@@ -89,6 +91,22 @@ def locate_agy(conversation_id: str, *, prefer_full: bool = False) -> Path | Non
         if candidate.is_file():
             return candidate
     return None
+
+
+def locate_borg1(session_id: str) -> Path | None:
+    """Find a borg1 session log by session ID under ~/.borg1/sessions/."""
+    candidate = Path.home() / ".borg1" / "sessions" / f"{session_id}.jsonl"
+    return candidate if candidate.is_file() else None
+
+
+def iso_from_ms(ts_ms) -> str:
+    """Format a Unix epoch millisecond integer/float as an ISO-8601 UTC timestamp."""
+    if not isinstance(ts_ms, (int, float)) or isinstance(ts_ms, bool):
+        return ""
+    try:
+        return datetime.fromtimestamp(ts_ms / 1000.0, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (OSError, OverflowError, ValueError):
+        return ""
 
 
 def agy_db_title(path: Path) -> str | None:
@@ -229,7 +247,10 @@ def day_segments(
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("path", nargs="?", help="transcript .jsonl path")
-    ap.add_argument("--session", help="session id (e.g. $CLAUDE_CODE_SESSION_ID or $ANTIGRAVITY_CONVERSATION_ID)")
+    ap.add_argument(
+        "--session",
+        help="session id (e.g. $CLAUDE_CODE_SESSION_ID, $ANTIGRAVITY_CONVERSATION_ID, or $BORG1_SESSION_ID)",
+    )
     ap.add_argument("--last", type=int, default=8, help="trailing turns to show")
     ap.add_argument(
         "--prompts-only",
@@ -260,11 +281,19 @@ def main(argv: list[str] | None = None) -> int:
     if args.path:
         path = Path(args.path)
     elif args.session:
-        path = locate(args.session) or locate_agy(args.session, prefer_full=prefer_full)
+        path = (
+            locate(args.session)
+            or locate_agy(args.session, prefer_full=prefer_full)
+            or locate_borg1(args.session)
+        )
     elif os.environ.get("CLAUDE_CODE_SESSION_ID"):
         path = locate(os.environ["CLAUDE_CODE_SESSION_ID"])
     elif os.environ.get("ANTIGRAVITY_CONVERSATION_ID"):
         path = locate_agy(os.environ["ANTIGRAVITY_CONVERSATION_ID"], prefer_full=prefer_full)
+    elif os.environ.get("BORG1_SESSION_FILE") and Path(os.environ["BORG1_SESSION_FILE"]).is_file():
+        path = Path(os.environ["BORG1_SESSION_FILE"])
+    elif os.environ.get("BORG1_SESSION_ID"):
+        path = locate_borg1(os.environ["BORG1_SESSION_ID"])
 
     if path is None or not path.exists():
         print("NO_TRANSCRIPT", file=sys.stderr)
@@ -286,6 +315,8 @@ def main(argv: list[str] | None = None) -> int:
     worktree_state_events = 0
     relocations = 0
     is_agy = False
+    is_borg1 = False
+    borg1_cwd: str | None = None
 
     for line in path.read_text(errors="replace").splitlines():
         line = line.strip()
@@ -332,6 +363,75 @@ def main(argv: list[str] | None = None) -> int:
             turns.append((ts, role, body))
             turns_full.append(full)
             continue
+        if rtype == "header" and "format_version" in d and "session_id" in d:
+            is_borg1 = True
+            created = iso_from_ms(d.get("created_ms"))
+            if created:
+                first_ts = first_ts or created
+                last_ts = last_ts or created
+            if isinstance(d.get("cwd"), str) and d["cwd"]:
+                borg1_cwd = d["cwd"]
+            continue
+        if is_borg1 or rtype in (
+            "user_message",
+            "steering",
+            "assistant_message",
+            "session_renamed",
+            "compaction",
+        ):
+            if rtype in (
+                "user_message",
+                "steering",
+                "assistant_message",
+                "session_renamed",
+                "compaction",
+                "turn_ended",
+                "tool_dispatched",
+                "tool_completed",
+                "tool_failed",
+                "tool_skipped",
+                "tool_outcome_unknown",
+                "approval",
+                "catalog_snapshot",
+                "prompt_blocked",
+                "monitor_started",
+                "monitor_event",
+                "monitor_ended",
+                "skill_catalog_snapshot",
+                "skill_invoked",
+            ):
+                is_borg1 = True
+                ts = iso_from_ms(d.get("ts_ms"))
+                if ts:
+                    first_ts = first_ts or ts
+                    last_ts = ts
+                if rtype == "session_renamed":
+                    renamed = d.get("name")
+                    title = renamed.strip() if isinstance(renamed, str) and renamed.strip() else None
+                    continue
+                if rtype == "compaction":
+                    summaries += 1
+                    continue
+                if rtype in ("user_message", "steering"):
+                    role = "user"
+                    full = (d.get("text") or "").strip() if isinstance(d.get("text"), str) else ""
+                elif rtype == "assistant_message":
+                    role = "assistant"
+                    full = text_of(d.get("blocks"))
+                else:
+                    continue
+                if full:
+                    find_refs(full, tickets, urls, docs)
+                body = clip(full)
+                if not body:
+                    continue
+                if is_human_prompt(role, body):
+                    if first_user is None:
+                        first_user = body
+                    prompts.append((ts, body))
+                turns.append((ts, role, body))
+                turns_full.append(full)
+                continue
         if rtype == "ai-title":
             title = d.get("aiTitle") or d.get("title") or title
             continue
@@ -416,6 +516,11 @@ def main(argv: list[str] | None = None) -> int:
             out.append("=== scope history (sidechain excluded) ===")
             if is_agy and not scope_order:
                 out.append("(Antigravity transcripts do not record per-turn cwd/gitBranch)")
+            elif is_borg1 and not scope_order:
+                if borg1_cwd:
+                    out.append(f"(borg1 session cwd: {borg1_cwd}; per-turn gitBranch is not recorded)")
+                else:
+                    out.append("(borg1 transcripts do not record per-turn cwd/gitBranch)")
             for cwd, branch in scope_order:
                 first, last = scope_spans[(cwd, branch)]
                 if first == last:

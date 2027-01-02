@@ -57,6 +57,7 @@ def test_cutover_preserves_review_and_unrelated_files(tmp_path, variant, activat
     policy = json.loads((tmp_path / installer.TRIAGE_POLICY).read_text())
     assert policy["activation_variable"] == activation
     assert policy["organization"] == "example-org"
+    assert policy["model"] == installer.DEFAULT_MODEL
     assert installer.triage_plan(tmp_path, "example-org", codeowner="@example-org/owners") == {}
     assert installer.triage_plan(tmp_path, "example-org", migrate_opencode=True, codeowner="@example-org/owners") == {}
 
@@ -71,8 +72,33 @@ def test_preserves_established_model_and_runtime_copy(tmp_path, model):
     assert changes[".github/muse-audit-triage/runtime.py"] == installer.render(
         (installer.TEMPLATES / ".github/scripts/muse_ci.py").read_text(), "example-org", model
     )
+    assert 'MODELS = {"muse-ember-1.1", "muse-spark-1.3", "muse-wonder-1.0"}' in changes[".github/scripts/muse_audit_triage.py"]
     installer.apply(tmp_path, changes)
     assert installer.triage_plan(tmp_path, "example-org") == {}
+
+
+@pytest.mark.parametrize("old_model", ["muse-spark-1.3-contributor", "muse-spark-1.3"])
+@pytest.mark.parametrize("explicit_model", [None, "muse-ember-1.1", "muse-wonder-1.0"])
+def test_managed_060_audit_triage_upgrades_cleanly(tmp_path, old_model, explicit_model):
+    managed = json.loads(installer.TRIAGE_MANAGED.read_text())
+    for name, versions in managed.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(installer.triage_render(versions[0], "example-org", old_model, "MUSE_AUDIT_TRIAGE_ENABLED"))
+    (tmp_path / "AGENTS.md").write_text(
+        "# Project\n\n" + (installer.TEMPLATES / "AGENTS.audit-triage.md").read_text()
+    )
+    changes = installer.triage_plan(tmp_path, "example-org", model=explicit_model)
+    assert changes
+    expected = explicit_model or (old_model if old_model in installer.MODELS else installer.DEFAULT_MODEL)
+    installer.apply(tmp_path, changes)
+    assert json.loads((tmp_path / installer.TRIAGE_POLICY).read_text())["model"] == expected
+    assert installer.triage_plan(tmp_path, "example-org") == {}
+    # Modified managed audit-triage file still raises Conflict.
+    helper = tmp_path / ".github/scripts/muse_audit_triage.py"
+    helper.write_text(helper.read_text() + "# local change\n")
+    with pytest.raises(installer.Conflict, match="differs"):
+        installer.triage_plan(tmp_path, "example-org", model="muse-spark-1.3")
 
 
 @pytest.mark.parametrize("path", list(json.loads(installer.TRIAGE_LEGACY.read_text())))
@@ -178,7 +204,7 @@ def test_private_variant_digest_recognizes_exact_bytes_without_shipping_content(
     path.write_bytes(path.read_bytes() + b"\n# synthetic private customization\n")
     canonical = path.read_text().replace("example-org", "__MUSE_ORG__").replace(
         "Muse Spark 1.3 Standard", "Muse Spark 1.3 Contributor"
-    ).replace("muse-spark-1.3", installer.DEFAULT_MODEL)
+    ).replace("muse-spark-1.3", installer.LEGACY_MODEL)
     snapshots = json.loads(installer.TRIAGE_LEGACY.read_text())
     snapshots[".github/scripts/audit_triage.py"] = [{"sha256": hashlib.sha256(canonical.encode()).hexdigest()}]
     registry = tmp_path / "private-digests.json"

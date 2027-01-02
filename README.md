@@ -4,7 +4,7 @@ The public cross-platform plugin marketplace for **smorinlabs** — publishing a
 Claude Code marketplace (`.claude-plugin/marketplace.json`), an OpenAI Codex
 marketplace (`.agents/plugins/marketplace.json`), and Antigravity plugin
 manifests (`.agents/plugins.json` + `plugins/*/.antigravity-plugin/plugin.json`)
-from one tree. Sixteen plugins, thirty-five skills. Plugin metadata lives in a
+from one tree. Seventeen plugins, forty-nine skills. Plugin metadata lives in a
 single source of truth (`plugin.meta.toml` per plugin); the per-platform
 manifests are generated, so they can't drift.
 
@@ -45,10 +45,10 @@ git clone https://github.com/smorinlabs/smorinlabs-skills
 ln -s "$(pwd)/smorinlabs-skills/plugins/<plugin>/skills/<skill>" ~/.claude/skills/<skill>
 ```
 
-Codex and Antigravity users: dev-symlink the same skill into `~/.agents/skills`
-as well. To test the whole marketplace from your clone instead of GitHub, add it
+Codex, Antigravity, and borg1 users: dev-symlink the same skill into `~/.agents/skills`
+as well (borg1 also loads `~/.borg1/skills`). To test the whole marketplace from your clone instead of GitHub, add it
 by path in Codex (`codex plugin marketplace add ./smorinlabs-skills`) or open
-the clone in Antigravity (where `.agents/plugins.json` discovers all 16 plugins)
+the clone in Antigravity (where `.agents/plugins.json` discovers all 17 plugins)
 and validate individual plugins with `agy plugin validate ./plugins/<plugin>`.
 
 ### muse-github
@@ -97,15 +97,26 @@ Architecture-aware review, refactor, and cross-implementation dedup.
 
 ### project-harness
 
-Lightweight `PROJECTS.md` project management.
+Lightweight `PROJECTS.md` project management (with optional schema-gated `feature-harness` contract references).
 
 | Skill | Does | Details |
 |---|---|---|
 | `using-project-harness` | Bootstraps tracked project state and routes its changes; excludes VM/Lima/sandbox execution setup. | [docs/skills/using-project-harness.md](docs/skills/using-project-harness.md) |
 | `project-add` | Captures a new project idea in at most 4 questions and reserves the next `P##` with an atomic commit. | [docs/skills/project-add.md](docs/skills/project-add.md) |
-| `project-audit` | Runs 11 drift checks against `PROJECTS.md`/`projects/` and fixes per-finding on confirmation. | [docs/skills/project-audit.md](docs/skills/project-audit.md) |
-| `project-next` | Surfaces a menu of in-progress, next-up, and recently touched projects. | [docs/skills/project-next.md](docs/skills/project-next.md) |
-| `project-refine` | Refines notes, scopes an idea to ready, or decomposes a project into tasks. | [docs/skills/project-refine.md](docs/skills/project-refine.md) |
+| `project-audit` | Runs 11 drift checks against `PROJECTS.md`/`projects/` (including schema-gated plain-text `Features` refs) and fixes per-finding on confirmation. | [docs/skills/project-audit.md](docs/skills/project-audit.md) |
+| `project-next` | Surfaces a menu of in-progress, next-up, and recently touched projects, flagging deprecated or retired linked features. | [docs/skills/project-next.md](docs/skills/project-next.md) |
+| `project-refine` | Refines notes, scopes an idea to ready (reading linked `FEATURES.md` contracts when present), or decomposes a project into tasks. | [docs/skills/project-refine.md](docs/skills/project-refine.md) |
+
+### feature-harness
+
+Living `FEATURES.md` product functional contract — records what users can do, why each capability exists, user stories, deprecations, and sunsets without coupling to implementation details.
+
+| Skill | Does | Details |
+|---|---|---|
+| `feature-catalog` | Read-only view of available, preview, deprecated, sunset, and proposed features plus active project cross-references. | [docs/skills/feature-catalog.md](docs/skills/feature-catalog.md) |
+| `feature-add` | Captures proposals, registers already-shipped features, or bulk-seeds a brownfield product catalog in `FEATURES.md` and `features/`. | [docs/skills/feature-add.md](docs/skills/feature-add.md) |
+| `feature-refine` | Authors and evolves user stories, retires individual stories without breaking historical references, deprecates, sunsets, supersedes, or withdraws proposals with explicit confirmation on promise removals. | [docs/skills/feature-refine.md](docs/skills/feature-refine.md) |
+| `feature-audit` | Validates `FEATURES.md` and `features/` deterministically (honoring per-feature `Not applicable`/`N/A` and repo-level `unused_fields` opt-outs) plus optional advisory what-and-why semantic review. | [docs/skills/feature-audit.md](docs/skills/feature-audit.md) |
 
 ### guided-research
 
@@ -127,11 +138,12 @@ Themed-HTML toolkit, three pure skills — controlled entirely in natural langua
 
 ### explain
 
-Concrete-anchored explanation shorthand.
+Explain a subject in chat or turn it into a narrated video.
 
 | Skill | Does | Details |
 |---|---|---|
 | `explain` | Answers `/explain <thing>` in a fixed anatomy — what it is, just-enough context, a real before/after example, the payoff — with options/deeper/steps modes inferred from the target (explicit argument wins), and follow-up aware: a bare `explain` after an explanation diagnoses what's blocking action (step back to the bigger picture, clearer language, sharper example) and rewrites rather than repeats. | [docs/skills/explain.md](docs/skills/explain.md) |
+| `video-explain` | Plans or produces a narrated explainer. Chooses what to show from the viewer’s question and checks sources, captions and the exported video. | [docs/skills/video-explain.md](docs/skills/video-explain.md) |
 
 ### repo-finder
 
@@ -140,7 +152,8 @@ zero-dependency uv Python CLI (CLI Design Standard conformant).
 
 | Skill | Does | Details |
 |---|---|---|
-| `repo-finder` | Resolves a repo name to every local copy with orientation facts (path, origin, default branch, checkout-vs-worktree kind with the worktree's main repo, branch, dirty state, tooling) via a config-bounded multi-root scan, deterministically ranked; falls back to the user's configured GitHub orgs over `gh` REST-first and returns the exact `owner/name` plus a ready `git clone` command. Replaces token-expensive `ls`/`find` cascades and repeated `gh repo view` identity checks. | [docs/skills/repo-finder.md](docs/skills/repo-finder.md) |
+| `repo-finder` | Resolves a repo name to every local copy with orientation facts (path, origin, default branch, checkout-vs-worktree kind with the worktree's main repo, branch, dirty state, tooling) via a config-bounded multi-root scan, deterministically ranked; falls back to the user's configured GitHub orgs over `gh` REST-first and returns the exact `owner/name` plus a ready `git clone` command. With an optional repo index, also finds a repo by what it does. Replaces token-expensive `ls`/`find` cascades and repeated `gh repo view` identity checks. | [docs/skills/repo-finder.md](docs/skills/repo-finder.md) |
+| `repo-index-update` | Adds, corrects, checks, and reviews entries of the optional repo index that `repo-finder` searches. The agent drafts summaries and topics from READMEs; the script pushes one commit per change without force. Reviewed entries are locked. | [docs/skills/repo-index-update.md](docs/skills/repo-index-update.md) |
 
 ### question-walkthrough
 
@@ -158,22 +171,27 @@ always-on digest users keep in their global instructions.
 
 | Skill | Does | Details |
 |---|---|---|
-| `reader-steps` | Renders actions only the reader can or will perform (agent-impossible actions, manual verification handoffs, user-claimed work) as a delineated end-of-response block: a bounded frame binding to the tracked item by ID, tag-numbered steps grouped by surface (⌨️ 🌐 🖥️ 📱 🖐️) under intent-carrying dividers, each titled by its outcome with the literal command or UI path and a ✓ line beneath. Scales from a one-line inline form to a mapped, stop-pointed long sequence; nests reactive prompts inside their triggering step; re-renders across turns as a scoreboard; states errors as cause and fix. Decisions are never steps (they're asked via question-walkthrough). | [docs/skills/reader-steps.md](docs/skills/reader-steps.md) |
+| `reader-steps` | Renders actions only the reader can or will perform (agent-impossible actions, manual verification handoffs, user-claimed work) as a delineated end-of-response block: a blockquote rail on prose/headers that breaks out into unprefixed fenced `sh` blocks (≤76-char lines, no `#`/`$`, split before placeholder dependencies, copyable `cd` when cwd matters), bare HTTPS URLs, and clean paste values, binding to the tracked item by ID with tag-numbered, surface-grouped steps (⌨️ 🌐 🖥️ 📱 🖐️), outcome titles, and `✓` checks. Scales from a one-line inline form to a mapped, stop-pointed long sequence; nests reactive prompts inside their triggering step; re-renders across turns as a scoreboard; states errors as cause and fix. Decisions are never steps (they're asked via question-walkthrough). | [docs/skills/reader-steps.md](docs/skills/reader-steps.md) |
 
 ### session
 
-Eight session tools — orient, sweep, hand off, glance, find, map, spin off, and move.
+Thirteen session tools — take over, park, orient, sweep, hand off, glance, find, map, spin off, move, chain, observe, and fleet-triage.
 
 | Skill | Does | Details |
 |---|---|---|
 | `session-recap` | Orients you when returning to a coding session that went idle, compacted, or reopened cold: the arc, done vs open, live git/PR/worktree state, ranked next steps, and a close-or-continue verdict. Strictly read-only. | [docs/skills/session-recap.md](docs/skills/session-recap.md) |
+| `session-park` | Save unfinished work for later. Verify remote code and assets, record why decisions were made and what to do next, then optionally reclaim disk space or close selected tabs. | [docs/skills/session-park.md](docs/skills/session-park.md) |
+| `session-takeover` | Continues an earlier session's work in this one, even when the old session ran out of quota. Finds it in Rex or in saved transcripts, confirms the match, reconstructs where it stopped, tells the old session it was taken over, and offers to close it. | [docs/skills/session-takeover.md](docs/skills/session-takeover.md) |
 | `session-loose-ends` | The acting sibling of `session-recap`: sweeps working-state artifacts, running processes, unfulfilled promises, and tracking drift; reports each with evidence and a recommendation in both directions, then executes and verifies only what you confirmed item by item. | [docs/skills/session-loose-ends.md](docs/skills/session-loose-ends.md) |
 | `session-handoff` | Packages the current session into a self-contained handoff a fresh, zero-context session — often on another machine — can act on cold: the outcome, repo identity and paths, resume state, and the tacit context that dies on compaction. | [docs/skills/session-handoff.md](docs/skills/session-handoff.md) |
 | `session-status` | The mid-flight glance — a manually triggered, plain-language progress map of the active stream, with finished work rolled up and remaining work fine-grained where you stand; adds an ASCII kanban board of what's left when work runs in parallel or much remains. Probe-free and read-only. | [docs/skills/session-status.md](docs/skills/session-status.md) |
-| `session-agent-list` | Finds and lists Claude Code, Codex, Muse, OpenCode, and Antigravity (`agy`) sessions across the machine as action-ready cards: end-state triage (open / handed off / closed clean / loose ends), each tool's session name, what is running now, lineage, and copy-paste resume or transcript commands. Filters by tool and by running sessions. | [docs/skills/session-agent-list.md](docs/skills/session-agent-list.md) |
+| `session-agent-list` | Finds and lists Claude Code, Codex, Muse, OpenCode, Antigravity (`agy`), and borg1 sessions across the machine as action-ready cards: end-state triage (open / handed off / closed clean / loose ends), each tool's session name, what is running now, lineage, and copy-paste resume or transcript commands. Filters by tool and by running sessions. | [docs/skills/session-agent-list.md](docs/skills/session-agent-list.md) |
 | `session-map` | Maintains a saved project and session map with current owners, task counts, closure recommendations, and copyable tab commands. Refreshes changed evidence incrementally or renders saved data offline. | [docs/skills/session-map.md](docs/skills/session-map.md) |
-| `session-spinoff` | Takes a side idea out of the current session and launches it in a fresh Claude Code, Codex, Muse, or Antigravity (`agy`) agent in a Rex tab, on a new worktree from origin, with a self-contained brief as its first prompt. Ranks existing Rex sessions by whether they already work in that repo, asks where to put it and which agent to run, monitors kickoff in Rex for 5–10 minutes to clear early trust and permission blockers (or surface them with `--monitor-only`), and prints the command that jumps to the new tab. | [docs/skills/session-spinoff.md](docs/skills/session-spinoff.md) |
-| `session-move` | Moves a Rex window (a tab in the Rex app) from one Rex session to another on the same computer. Rex cannot move a window between sessions, so the skill recreates it: the same agent (Claude Code, Codex, Muse, or Antigravity), the same conversation resumed by ID, the same working directory, and the same window name. The new window waits until the old agent has exited before it resumes, so two copies never write one transcript, and it falls back to a shell prompt when the agent exits. Refuses, with the reason, a window on another computer, a multi-pane window, or another window's agent that is mid-turn. | [docs/skills/session-move.md](docs/skills/session-move.md) |
+| `session-spinoff` | Launches a side idea in a new worktree and Rex tab with a self-contained brief. Asks about the Rex session, agent, launch directory and permissions in one dialog. Choose Standard (`--no-yolo`), Trust workspace (`--trust`) or YOLO (`--yolo`) for Claude Code, Codex, Muse, Antigravity or borg1. Monitors startup for 5–10 minutes and can approve early prompts in any mode unless you pass `--monitor-only`. | [docs/skills/session-spinoff.md](docs/skills/session-spinoff.md) |
+| `session-move` | Moves a Rex window (a tab in the Rex app) from one Rex session to another on the same computer. Rex cannot move a window between sessions, so the skill recreates it: the same agent (Claude Code, Codex, Muse, Antigravity, or borg1), the same conversation resumed by ID, the same working directory, and the same window name. The new window waits until the old agent has exited before it resumes, so two copies never write one transcript, and it falls back to a shell prompt when the agent exits. Refuses, with the reason, a window on another computer, a multi-pane window, or another window's agent that is mid-turn. | [docs/skills/session-move.md](docs/skills/session-move.md) |
+| `session-chain` | Creates, runs, monitors, pauses, resumes, and closes out a multi-link serial chain of coding-agent sessions in Rex, where each non-closeout link (`implement`, `ci-audit`, `adversarial-review`, `validate`, `hardening`, or `custom`) runs in its own git worktree from `origin/<default-branch>` and `closeout` runs in the chain directory. Keeps chain state in a private external XDG directory with bounded locking, 2-phase startup-barrier launches, observational kickoff + worker `ack`, outcome-specific check/review/merge receipts, read-only cross-model review fallbacks, deferred worktree pruning, and verified single-pane tab closeout. | [docs/skills/session-chain.md](docs/skills/session-chain.md) |
+| `session-observe` | Continuously observes running coding-agent panes in Rex (current session's sibling windows by default, a subset, all sessions, or pending sessions), unblocks routine permissions and obvious defaults via a pre-send fingerprint-locked CLI with hybrid policy (Option 1 for shell commands, Option 2 conversation-scoped for narrow bookkeeping tools; opt-in verified PR/merge approvals), prints session/window/command/selection receipts on every approval and objective completion evidence on every finished window, and stops automatically once all watched work is verified complete and cleaned up (`O1`–`O6`). | [docs/skills/session-observe.md](docs/skills/session-observe.md) |
+| `session-sweep` | Audits every open Rex session, window, and hosted coding-agent pane in one deterministic read-only pass (Rex RPCs, process/socket anomalies, transcript bindings via `session-inventory`, deduplicated git/worktree/mtime/`ls-remote` state, batched GitHub GraphQL PRs, and global read-only `brot.db` records), enforces six fail-closed accuracy guarantees (`G1`–`G6`) over lightweight repo-clustered semantic auditors, renders globally numbered 6-bucket action tables (splitting merges into ready-now vs. rebase/review-fix), and executes user-selected closes, cleanups, or merges after live fingerprint freshness checks. | [docs/skills/session-sweep.md](docs/skills/session-sweep.md) |
 
 ### clear-technical-communication
 

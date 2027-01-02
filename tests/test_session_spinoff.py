@@ -761,3 +761,441 @@ def test_watch_pane_starting_timeout_and_bad_args():
     )
     assert proc.returncode == 2
     assert "--timeout" in proc.stderr
+
+
+# ── P77: optional --yolo (full bypass) and --trust (CLI folder trust) ────
+
+
+def test_parse_args_yolo_and_trust_flags():
+    default = sp.parse_args([])
+    assert default["yolo"] is False and default["trust"] is False
+
+    trust_only = sp.parse_args(["--new", "--codex", "--trust", "fix", "flaky", "tests"])
+    assert trust_only["yolo"] is False
+    assert trust_only["trust"] is True
+    assert trust_only["agent"] == "codex"
+    assert trust_only["idea"] == "fix flaky tests"
+
+    # --yolo implies --trust.
+    yolo = sp.parse_args(["--claude", "--yolo", "rewrite", "parser"])
+    assert yolo["yolo"] is True
+    assert yolo["trust"] is True
+    assert yolo["agent"] == "claude"
+    assert yolo["idea"] == "rewrite parser"
+
+    # Passing both --yolo and --trust is valid.
+    both = sp.parse_args(["--muse", "--yolo", "--trust", "ship", "it"])
+    assert both["yolo"] is True and both["trust"] is True
+
+    # Bare -- stops flag parsing, so --yolo / --trust after -- stay in idea text.
+    escaped = sp.parse_args(["--agy", "--", "document", "--yolo", "and", "--trust"])
+    assert escaped["yolo"] is False and escaped["trust"] is False
+    assert escaped["idea"] == "document --yolo and --trust"
+
+
+# ── P86: interactive permissions and explicit Standard ──────────────────
+
+
+def test_skill_dialog_and_plan_agree_on_permission_modes():
+    skill = (SCRIPT.parents[1] / "SKILL.md").read_text()
+    dialog, commands = skill.split("### 6. ", 1)[1].split("### 7. ", 1)
+    questions = [line.split("**")[1] for line in dialog.splitlines() if line.startswith("- **")]
+    assert questions == ["Placement", "Agent", "Launch directory", "Permissions"]
+    assert "`permission_mode` is `ask`" in dialog
+    # A host without a usable dialog must still collect the same answers before planning.
+    fallback = " ".join(dialog.split())
+    assert "ask the remaining questions in plain text" in fallback
+    assert "wait for the user's answers before step 7" in fallback
+    choices = [line.split("|") for line in dialog.splitlines() if line.startswith("| **")]
+    assert [(row[1].strip(" *"), row[3].strip(" `")) for row in choices] == [
+        ("Standard (Recommended)", "standard"), ("Trust workspace", "trust"), ("YOLO", "yolo"),
+    ]
+    # Copying the example must not forward the false booleans from an unanswered prompt.
+    template = json.loads(commands.split("<<'JSON'\n", 1)[1].split("\nJSON", 1)[0])
+    assert "permission_mode" in template and "yolo" not in template and "trust" not in template
+
+
+@pytest.mark.parametrize(
+    "flags, mode, yolo, trust",
+    [
+        ([], "ask", False, False),
+        (["--monitor-only", "--dry-run"], "ask", False, False),
+        (["--no-yolo"], "standard", False, False),
+        (["--trust"], "trust", False, True),
+        (["--no-yolo", "--trust"], "trust", False, True),
+        (["--trust", "--no-yolo"], "trust", False, True),
+        (["--yolo"], "yolo", True, True),
+        (["--trust", "--yolo"], "yolo", True, True),
+        (["--yolo", "--trust"], "yolo", True, True),
+    ],
+)
+def test_permission_question_is_independent_of_other_choices(flags, mode, yolo, trust):
+    got = sp.parse_args(["--session", "existing", "--muse", "fix", *flags, "tests"])
+    assert got["idea"] == "fix tests"
+    assert got["permission_mode"] == mode
+    assert got["yolo"] is yolo and got["trust"] is trust
+    assert got["monitor_only"] is ("--monitor-only" in flags)
+
+
+def test_quoted_permission_flags_after_separator_leave_question_open():
+    got = sp.parse_args(["--", "compare", "--no-yolo", "--trust", "--yolo"])
+    assert got["idea"] == "compare --no-yolo --trust --yolo"
+    assert got["permission_mode"] == "ask"
+
+
+@pytest.mark.parametrize("flags", [["--yolo", "--no-yolo"], ["--no-yolo", "--trust", "--yolo"]])
+def test_conflicting_permission_flags_stop_before_planning(flags):
+    proc = subprocess.run([sys.executable, str(SCRIPT), "args", "--", *flags],
+                          capture_output=True, text=True)
+    assert proc.returncode == 2 and not proc.stdout
+    assert "--yolo and --no-yolo conflict" in proc.stderr
+
+
+@pytest.mark.parametrize("agent", sp.AGENTS)
+@pytest.mark.parametrize("flag, mode, yolo, trust", [
+    ("--no-yolo", "standard", False, False),
+    ("--trust", "trust", False, True),
+    ("--yolo", "yolo", True, True),
+])
+def test_question_and_explicit_flag_use_same_launch(agent, flag, mode, yolo, trust):
+    plan = {**BASE_PLAN, "agent": agent, "placement": "new", "name": "n"}
+    parsed = sp.parse_args([f"--{agent}", flag])
+    assert parsed["permission_mode"] == mode
+    answer = sp.build_commands({**plan, "permission_mode": mode})
+    legacy = sp.build_commands({**plan, "yolo": yolo, "trust": trust})
+    assert answer == legacy
+    assert answer["permission_mode"] == mode
+
+
+@pytest.mark.parametrize("fields", [
+    {"permission_mode": "ask"}, {"permission_mode": None}, {"permission_mode": "yes"},
+    {"permission_mode": "standard", "yolo": True},
+    {"permission_mode": "standard", "trust": True},
+    {"permission_mode": "trust", "yolo": True},
+    {"permission_mode": "yolo", "yolo": False},
+])
+def test_commands_refuses_unanswered_or_inconsistent_permissions(fields):
+    plan = {**BASE_PLAN, "placement": "new", "name": "n", **fields}
+    with pytest.raises(sp.SpinoffArgError, match="permission_mode"):
+        sp.build_commands(plan)
+
+
+@pytest.mark.parametrize(
+    "agent, expected_argv, cli_trust_applied",
+    [
+        ("claude", ["claude", BASE_PLAN["brief"]], False),
+        ("codex", ["codex", "-c", 'projects={"/code/shelf-shelf-tags"={trust_level="trusted"}}', BASE_PLAN["brief"]], True),
+        ("muse", ["muse", "--trust-workspace", BASE_PLAN["brief"]], True),
+        ("agy", ["agy", "--settings", '{"trustedWorkspaces":["/code/shelf-shelf-tags"]}', "-i", BASE_PLAN["brief"]], True),
+        ("borg1", ["borg1", "--trust", "-i", BASE_PLAN["brief"]], True),
+    ],
+)
+def test_commands_trust_only_across_all_agents(agent, expected_argv, cli_trust_applied):
+    plan = {**BASE_PLAN, "agent": agent, "placement": "new", "name": "n", "trust": True}
+    cmds = sp.build_commands(plan)
+    assert_shell_wrapped(cmds["launch"], expected_argv)
+    assert cmds["yolo"] is False
+    assert cmds["trust"] is True
+    assert cmds["cli_trust_applied"] is cli_trust_applied
+    if agent == "claude":
+        assert cmds["cli_trust_note"] and "claude" in cmds["cli_trust_note"].lower()
+    else:
+        assert cmds["cli_trust_note"] is None
+
+
+@pytest.mark.parametrize(
+    "agent, expected_argv, cli_trust_applied",
+    [
+        (
+            "claude",
+            [
+                "claude",
+                "--dangerously-skip-permissions",
+                "--settings",
+                '{"sandbox":{"enabled":false}}',
+                BASE_PLAN["brief"],
+            ],
+            False,
+        ),
+        (
+            "codex",
+            [
+                "codex",
+                "--dangerously-bypass-approvals-and-sandbox",
+                "-c",
+                'projects={"/code/shelf-shelf-tags"={trust_level="trusted"}}',
+                BASE_PLAN["brief"],
+            ],
+            True,
+        ),
+        ("muse", ["muse", "--yolo", BASE_PLAN["brief"]], True),
+        (
+            "agy",
+            [
+                "agy",
+                "--dangerously-skip-permissions",
+                "--settings",
+                '{"trustedWorkspaces":["/code/shelf-shelf-tags"]}',
+                "-i",
+                BASE_PLAN["brief"],
+            ],
+            True,
+        ),
+        ("borg1", ["borg1", "--dangerously-skip-permissions", "-i", BASE_PLAN["brief"]], True),
+    ],
+)
+def test_commands_yolo_full_bypass_and_implied_trust_across_all_agents(
+    agent, expected_argv, cli_trust_applied
+):
+    # Even when plan omits "trust", yolo=True implies trust=True.
+    plan = {**BASE_PLAN, "agent": agent, "placement": "new", "name": "n", "yolo": True}
+    cmds = sp.build_commands(plan)
+    assert_shell_wrapped(cmds["launch"], expected_argv)
+    assert cmds["yolo"] is True
+    assert cmds["trust"] is True
+    assert cmds["cli_trust_applied"] is cli_trust_applied
+    if agent == "claude":
+        assert cmds["cli_trust_note"]
+    else:
+        assert cmds["cli_trust_note"] is None
+
+
+def test_commands_default_omits_yolo_and_trust_flags():
+    for agent in sp.AGENTS:
+        plan = {**BASE_PLAN, "agent": agent, "placement": "new", "name": "n"}
+        cmds = sp.build_commands(plan)
+        expected = [agent, "-i", BASE_PLAN["brief"]] if agent in ("agy", "borg1") else [agent, BASE_PLAN["brief"]]
+        assert_shell_wrapped(cmds["launch"], expected)
+        assert cmds["yolo"] is False
+        assert cmds["trust"] is False
+        assert cmds["cli_trust_applied"] is False
+        assert cmds["cli_trust_note"] is None
+
+
+def test_borg1_spinoff_args_and_detect_agent():
+    parsed = sp.parse_args(["--new", "--borg1", "--yolo", "port", "parser"])
+    assert parsed["agent"] == "borg1"
+    assert parsed["yolo"] is True and parsed["trust"] is True
+    assert parsed["idea"] == "port parser"
+
+    with pytest.raises(sp.SpinoffArgError):
+        sp.parse_args(["--borg1", "--claude"])
+
+    assert sp.detect_agent({"foreground": {"argv0": "/home/alex/.cargo/bin/borg1"}}) == "borg1"
+    assert sp.detect_agent({"foreground": {"argv0": "borg1"}}) == "borg1"
+
+
+def test_commands_trust_covers_both_launch_dir_and_worktree_when_different():
+    codex_plan = {
+        **BASE_PLAN, "agent": "codex", "placement": "new", "name": "n",
+        "launch_dir": "packages/api", "trust": True,
+    }
+    assert_shell_wrapped(
+        sp.build_commands(codex_plan)["launch"],
+        [
+            "codex",
+            "-c",
+            'projects={"/code/shelf-shelf-tags/packages/api"={trust_level="trusted"},'
+            '"/code/shelf-shelf-tags"={trust_level="trusted"}}',
+            BASE_PLAN["brief"],
+        ],
+    )
+
+    agy_plan = {
+        **BASE_PLAN, "agent": "agy", "placement": "new", "name": "n",
+        "launch_dir": "/code", "yolo": True,
+    }
+    assert_shell_wrapped(
+        sp.build_commands(agy_plan)["launch"],
+        [
+            "agy",
+            "--dangerously-skip-permissions",
+            "--settings", '{"trustedWorkspaces":["/code","/code/shelf-shelf-tags"]}',
+            "-i", BASE_PLAN["brief"],
+        ],
+    )
+
+
+def test_commands_trust_escapes_special_chars_in_paths():
+    import tomllib
+
+    path = '/code/🚀/my.repo "v1"\\sub\t\x7f'
+    plan = {
+        **BASE_PLAN, "agent": "codex", "placement": "new", "name": "n",
+        "worktree": path, "trust": True,
+    }
+    cmds = sp.build_commands(plan)
+    override = 'projects={"/code/🚀/my.repo \\"v1\\"\\\\sub\\t\\u007f"={trust_level="trusted"}}'
+    assert_shell_wrapped(cmds["launch"], ["codex", "-c", override, BASE_PLAN["brief"]])
+    assert "\\ud83d" not in override.lower()
+    assert tomllib.loads(override) == {"projects": {path: {"trust_level": "trusted"}}}
+
+
+@pytest.mark.parametrize("bad_field, bad_val", [("yolo", "false"), ("trust", 1), ("agent", "unknown")])
+def test_commands_rejects_invalid_yolo_trust_or_agent(bad_field, bad_val):
+    plan = {**BASE_PLAN, "placement": "new", "name": "n", bad_field: bad_val}
+    with pytest.raises(sp.SpinoffArgError) as exc:
+        sp.build_commands(plan)
+    assert bad_field in str(exc.value)
+
+
+def test_cli_args_and_commands_roundtrip_yolo():
+    args_proc = subprocess.run(
+        [sys.executable, str(SCRIPT), "args", "--", "--new", "--codex", "--yolo", "fix", "it"],
+        capture_output=True, text=True,
+    )
+    assert args_proc.returncode == 0, args_proc.stderr
+    parsed = json.loads(args_proc.stdout)
+    assert parsed["yolo"] is True and parsed["trust"] is True
+
+    plan = {**BASE_PLAN, "placement": "new", "name": "n", "yolo": parsed["yolo"], "trust": parsed["trust"]}
+    cmd_proc = subprocess.run(
+        [sys.executable, str(SCRIPT), "commands"],
+        input=json.dumps(plan), capture_output=True, text=True,
+    )
+    assert cmd_proc.returncode == 0, cmd_proc.stderr
+    out = json.loads(cmd_proc.stdout)
+    assert "--dangerously-bypass-approvals-and-sandbox" in out["shell"]["launch"]
+    assert "trust_level=" in out["shell"]["launch"]
+    assert out["cli_trust_applied"] is True
+
+
+# ── P91: monitoring length ───────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("argv, mode, seconds", [
+    ([], "kickoff", None),
+    (["--monitor-only"], "kickoff", None),
+    (["--no-monitor"], "none", None),
+    (["--monitor-for", "1h"], "duration", 3600),
+    (["--monitor-for", "90m", "--monitor-only"], "duration", 5400),
+    (["--monitor-for", "45s"], "duration", 45),
+    (["--monitor-until-done"], "until_done", None),
+    (["--", "document", "--no-monitor"], "kickoff", None),
+])
+def test_monitor_modes(argv, mode, seconds):
+    got = sp.parse_args(argv)
+    assert (got["monitor"], got["monitor_seconds"]) == (mode, seconds)
+
+
+@pytest.mark.parametrize("argv", [
+    ["--no-monitor", "--monitor-only"],
+    ["--no-monitor", "--monitor-for", "1h"],
+    ["--no-monitor", "--monitor-until-done"],
+    ["--monitor-for", "1h", "--monitor-until-done"],
+    ["--monitor-for"],
+    ["--monitor-for", "0m"],
+    ["--monitor-for", "60"],
+    ["--monitor-for", "soon"],
+])
+def test_monitor_conflicts_and_bad_durations(argv):
+    with pytest.raises(sp.SpinoffArgError):
+        sp.parse_args(argv)
+
+
+def test_every_flag_is_in_the_argument_hint():
+    text = (SCRIPT.parent.parent / "SKILL.md").read_text()
+    hint = next(line for line in text.splitlines() if line.startswith("argument-hint:"))
+    for flag in sp.VALUE_FLAGS + sp.BOOL_FLAGS:
+        assert flag in hint, flag
+
+
+def _watch(screens, since_hash, **kw):
+    clock = {"t": 0.0}
+    frames = iter(screens)
+    last = {"s": ""}
+
+    def capture():
+        last["s"] = next(frames, last["s"])
+        return last["s"]
+
+    def sleep(s):
+        assert s > 0, "the watch must not spin"
+        clock["t"] += s
+    return sp.watch_pane(
+        "s", "b", "/w", "claude", since_hash=since_hash,
+        get_process=lambda: {"foreground": {"argv0": "claude", "cwd": "/w"}},
+        capture_screen=capture, now=lambda: clock["t"], sleep=sleep,
+        **{"timeout": 60, "interval": 1, "idle_threshold": 5, **kw})
+
+
+def test_watch_does_not_report_an_already_reported_screen_again():
+    blocked = "Do you want to proceed?"
+    first = _watch([blocked], None)
+    assert first["status"] == "blocker_detected"
+    again = _watch([blocked], first["screen_hash"])
+    assert again["status"] == "active" and again["elapsed_seconds"] >= 60
+    moved = _watch([blocked, blocked, "Do you want to delete it?"], first["screen_hash"])
+    assert moved["status"] == "blocker_detected" and moved["elapsed_seconds"] < 60
+
+
+def test_watch_reports_a_blocker_that_returns_after_the_screen_changed():
+    blocked = "Do you want to proceed?"
+    first = _watch([blocked], None)
+    again = _watch([blocked, "working", blocked], first["screen_hash"])
+    assert again["status"] == "blocker_detected"
+
+
+def test_a_failed_capture_is_not_a_screen_change():
+    blocked = "Do you want to proceed?"
+    first = _watch([blocked], None)
+    got = _watch([blocked, None, blocked], first["screen_hash"])
+    assert got["status"] == "active" and got["screen_changes"] == 0
+
+
+def test_repeated_failed_captures_are_reported_as_unreadable_not_idle():
+    got = _watch([None], None)
+    assert got["status"] == "unreadable" and got["ok"] is False
+    assert got["elapsed_seconds"] == 5 and got["idle_seconds"] == 0
+    assert got["screen_tail"] == "" and got["screen_hash"] is None
+
+
+def test_an_unreadable_screen_returns_the_last_one_that_was_read():
+    got = _watch(["working", None], None)
+    assert got["status"] == "unreadable"
+    assert got["screen_tail"] == "working" and got["screen_hash"]
+    assert got["idle_seconds"] == 0  # nothing was seen after the first look
+
+
+def test_an_already_reported_screen_does_not_hide_an_unreadable_one():
+    first = _watch(["Do you want to proceed?"], None)
+    got = _watch(["Do you want to proceed?", None], first["screen_hash"])
+    assert got["status"] == "unreadable"
+
+
+def test_occasional_failed_captures_do_not_reset_the_idle_clock():
+    got = _watch(["done", None, "done", None, "done", None, "done"], None)
+    assert got["status"] == "idle"
+    assert got["idle_seconds"] == 6 and got["screen_changes"] == 0  # second 5 was unreadable
+
+
+def test_a_capture_that_recovers_is_not_unreadable():
+    got = _watch([None, None, "Do you want to proceed?"], None)
+    assert got["status"] == "blocker_detected"
+
+
+def test_a_blank_screen_is_readable():
+    got = _watch([""], None)
+    assert got["status"] == "idle"
+
+
+@pytest.mark.parametrize(("failed_at_the_end", "status"), [(1, "active"), (2, "unreadable")])
+def test_only_repeated_failures_at_the_end_of_a_cycle_are_unreadable(failed_at_the_end, status):
+    frames = ["working"] * (61 - failed_at_the_end) + [None] * failed_at_the_end
+    got = _watch(frames, None, idle_threshold=0)
+    assert got["elapsed_seconds"] == 60 and got["status"] == status
+    assert got["screen_tail"] == "working"
+
+
+def test_a_single_look_that_fails_is_unreadable():
+    assert _watch([None], None, timeout=0)["status"] == "unreadable"
+
+
+def test_the_real_capture_command_failing_is_unreadable(monkeypatch):
+    clock = {"t": 0.0}
+    monkeypatch.setattr(sp.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 1, "", "no"))
+    got = sp.watch_pane(
+        "s", "b", "/w", "claude", timeout=60, interval=1, idle_threshold=5,
+        get_process=lambda: {"foreground": {"argv0": "claude", "cwd": "/w"}},
+        now=lambda: clock["t"], sleep=lambda s: clock.update(t=clock["t"] + max(s, 0.01)))
+    assert got["status"] == "unreadable"

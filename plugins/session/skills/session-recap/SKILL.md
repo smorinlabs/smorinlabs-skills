@@ -65,9 +65,11 @@ not here):
 python3 <skill-dir>/scripts/transcript_digest.py
 ```
 
-The script reads `$CLAUDE_CODE_SESSION_ID` (Claude Code) or
+The script reads `$CLAUDE_CODE_SESSION_ID` (Claude Code),
 `$ANTIGRAVITY_CONVERSATION_ID` (Antigravity, resolving
-`${ANTIGRAVITY_APP_DATA_DIR:-~/.gemini/antigravity-cli}/brain/<id>/.system_generated/logs/transcript.jsonl`)
+`${ANTIGRAVITY_APP_DATA_DIR:-~/.gemini/antigravity-cli}/brain/<id>/.system_generated/logs/transcript.jsonl`),
+or `$BORG1_SESSION_FILE` / `$BORG1_SESSION_ID` (`borg1`, resolving
+`~/.borg1/sessions/<id>.jsonl`)
 from its own environment and finds *this* session deterministically — don't pass
 the variable as an argument (that risks losing it if your shell didn't export
 it). The digest gives you the title, the opening prompt, compaction markers,
@@ -90,6 +92,12 @@ modified Claude Code transcript for this repo and pass it positionally:
 if [ -n "${ANTIGRAVITY_CONVERSATION_ID:-}" ]; then
   agy_t="${ANTIGRAVITY_APP_DATA_DIR:-$HOME/.gemini/antigravity-cli}/brain/$ANTIGRAVITY_CONVERSATION_ID/.system_generated/logs/transcript.jsonl"
   [ -f "$agy_t" ] && echo "$agy_t"
+fi
+# borg1: direct path from BORG1_SESSION_FILE or BORG1_SESSION_ID
+if [ -n "${BORG1_SESSION_FILE:-}" ] && [ -f "$BORG1_SESSION_FILE" ]; then
+  echo "$BORG1_SESSION_FILE"
+elif [ -n "${BORG1_SESSION_ID:-}" ] && [ -f "$HOME/.borg1/sessions/$BORG1_SESSION_ID.jsonl" ]; then
+  echo "$HOME/.borg1/sessions/$BORG1_SESSION_ID.jsonl"
 fi
 # Claude Code: transcripts are filed per working directory, so scope to THIS
 # repo instead of globbing every project.
@@ -154,7 +162,7 @@ python3 <skill-dir>/scripts/transcript_digest.py --scope
 
 This emits the first→last-seen span per `cwd`/branch pair, in transcript order,
 plus any `worktree-state` / `relocated` events — the raw material for the Scope
-map's per-location rows (Antigravity transcripts do not record per-turn
+map's per-location rows (Antigravity and borg1 transcripts do not record per-turn
 `cwd`/`gitBranch`, so probe git directly there). It's a transcript view, not a
 live probe: run the git commands above per location it names to learn what's
 true *now*.

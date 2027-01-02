@@ -2,7 +2,7 @@
 name: session-handoff
 allowed-tools: Bash, Read, Glob, Grep, Write, AskUserQuestion
 argument-hint: "[--file|--inline]"
-description: Package the current session into a self-contained handoff that a fresh session, possibly on another machine, can act on cold. Use when the user says "hand this off", "write a handoff", or wants to continue this work in a new session or on another machine. Not for recapping the current session (session-recap), launching a side idea in a new Rex tab (session-spinoff), or moving this same conversation to another Rex session (session-move).
+description: Package the current session into a self-contained handoff that a fresh session, possibly on another machine, can act on cold. Use when the user says "hand this off", "write a handoff", or wants to continue this work in a new session or on another machine. Not for recapping the current session (session-recap), launching a side idea in a new Rex tab (session-spinoff), moving this same conversation to another Rex session (session-move), or orchestrating a multi-link Rex chain (session-chain).
 ---
 
 # session-handoff
@@ -52,6 +52,11 @@ neutral dump. Infer, show, then confirm or ask:
 
 ### 2. Gather (standalone forward pass)
 
+For inherited Git artifacts, reuse the availability check or run
+`command -v brot >/dev/null 2>&1` once. Only on success read the discovery
+and brief sections in `references/_shared/brot-handoff.md`. Otherwise skip
+silently. Keep local identifiers separate from portable Git evidence.
+
 - **Transcript digest** — reuse the sibling script from `session-recap`.
   Placement is per-skill symlinks, so resolve this skill's *real* dir first
   (`pwd -P`) before reaching across to the sibling; a lexically-normalized path
@@ -78,6 +83,7 @@ neutral dump. Infer, show, then confirm or ask:
   - **Antigravity (`agy`):** `$ANTIGRAVITY_CONVERSATION_ID` (with
     `ANTIGRAVITY_AGENT=1` set) →
     `${ANTIGRAVITY_APP_DATA_DIR:-~/.gemini/antigravity-cli}/brain/<id>/.system_generated/logs/transcript.jsonl`
+  - **borg1:** `$BORG1_SESSION_FILE` or `$BORG1_SESSION_ID` → `~/.borg1/sessions/<id>.jsonl`
 
   It returns the title, opening prompt, compaction markers (when recorded),
   branch changes, the last turns, and a **references** block (tickets, spec/doc
@@ -91,6 +97,12 @@ neutral dump. Infer, show, then confirm or ask:
   if [ -n "${ANTIGRAVITY_CONVERSATION_ID:-}" ]; then
     agy_t="${ANTIGRAVITY_APP_DATA_DIR:-$HOME/.gemini/antigravity-cli}/brain/$ANTIGRAVITY_CONVERSATION_ID/.system_generated/logs/transcript.jsonl"
     [ -f "$agy_t" ] && echo "$agy_t"
+  fi
+  # borg1: direct path from BORG1_SESSION_FILE or BORG1_SESSION_ID
+  if [ -n "${BORG1_SESSION_FILE:-}" ] && [ -f "$BORG1_SESSION_FILE" ]; then
+    echo "$BORG1_SESSION_FILE"
+  elif [ -n "${BORG1_SESSION_ID:-}" ] && [ -f "$HOME/.borg1/sessions/$BORG1_SESSION_ID.jsonl" ]; then
+    echo "$HOME/.borg1/sessions/$BORG1_SESSION_ID.jsonl"
   fi
   # Claude Code: newest transcript scoped to THIS repo's project dir
   proj=~/.claude/projects/"$(echo "$PWD" | tr '/.' '--')"
@@ -228,7 +240,7 @@ context, in-flight complexity}:
 
   > ▶ ⌨️ — Start a new session in `<repo>` and paste:
   > `Read ~/<basedir>/<repo>/docs/handoffs/<file>.md and continue.`
-  > (Or launch directly: `cd ~/<basedir>/<repo> && agy -i "Read ~/<basedir>/<repo>/docs/handoffs/<file>.md and continue."` in Antigravity, or the equivalent fresh-session command in Claude Code / Codex / Muse / OpenCode; to return to an existing Antigravity conversation instead of starting fresh, use `cd <dir> && agy --conversation <id>`.)
+  > (Or launch directly: `cd ~/<basedir>/<repo> && agy -i "Read ~/<basedir>/<repo>/docs/handoffs/<file>.md and continue."` in Antigravity, `cd ~/<basedir>/<repo> && borg1 -i "Read ~/<basedir>/<repo>/docs/handoffs/<file>.md and continue."` in borg1, or the equivalent fresh-session command in Claude Code / Codex / Muse / OpenCode; to return to an existing conversation instead of starting fresh, use `cd <dir> && agy --conversation <id>` or `cd <dir> && borg1 --resume <id>`.)
   > ✓ The handoff doc is itself uncommitted until you commit it — commit it if it
   > must reach another machine.
 
@@ -257,6 +269,10 @@ skip this step silently. Never write inside the skill's own directory — an
 installed skill is read-only. Appending is non-fatal; a failure here never
 blocks the handoff.
 
+```harness-kit-shared-references
+brot-handoff.md
+```
+
 ## Red Flags
 
 | Thought | Reality |
@@ -274,6 +290,9 @@ blocks the handoff.
 
 ## See also
 
+- `session-chain` — orchestrates a multi-link serial chain of projects and
+  stages across Rex tabs; inside a chain link, invoke `session-handoff --inline`
+  so handoff context never writes uncommitted files into the worktree.
 - `session-recap` — backward orientation ("where was I"); its §8 Outstanding
   classes are a good source of candidate goals for step 1.
 - `session-loose-ends` — the acting sibling; when the user wants dangling items

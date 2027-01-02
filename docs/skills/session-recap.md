@@ -2,8 +2,8 @@
 
 Reconstructs where a coding session stands when it's been left idle, compacted,
 or reopened cold — or mid-session on request. Gathers the session arc from the
-transcript (bundled digest script keyed on `$CLAUDE_CODE_SESSION_ID` or
-`$ANTIGRAVITY_CONVERSATION_ID`), live
+transcript (bundled digest script keyed on `$CLAUDE_CODE_SESSION_ID`,
+`$ANTIGRAVITY_CONVERSATION_ID`, or `$BORG1_SESSION_FILE`/`$BORG1_SESSION_ID`), live
 git/branch/worktree state, PR and CI via `gh`, each stream's plan-of-record
 checklist, and what moved while you were away. Read-only — it gathers and
 reports, never commits, pushes, cleans up, or edits files.
@@ -56,8 +56,8 @@ codex plugin add session@smorinlabs-skills
 agy plugin install https://github.com/smorinlabs/smorinlabs-skills/tree/main/plugins/session
 ```
 
-For development, link the cloned skill into `~/.agents/skills` (shared by Codex
-and Antigravity).
+For development, link the cloned skill into `~/.agents/skills` (shared by Codex,
+Antigravity, and borg1; borg1 also loads `~/.borg1/skills`).
 
 ## Example session
 

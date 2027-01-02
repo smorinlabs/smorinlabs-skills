@@ -379,3 +379,53 @@ def test_agy_3tier_liveness_unit_in_sandbox(roots, monkeypatch):
     by2 = {r["id"]: r for r in recs2}
     assert by2[older]["live"] == "yes" and by2[older]["pid"] == 99 and by2[older]["resume_blocked"] == "running"
     assert by2[SID]["live"] == "no"
+
+
+def borg1_store(home: Path, sid: str = SID) -> Path:
+    path = home / ".borg1" / "sessions" / f"{sid}.jsonl"
+    return write_lines(path, [
+        {"type": "header", "format_version": 5, "session_id": sid,
+         "created_ms": 1764040000000, "cwd": "/work/borg1-demo"},
+        {"seq": 1, "ts_ms": 1764040010000, "type": "user_message", "text": "Cached borg1 session"},
+        {"seq": 2, "ts_ms": 1764040020000, "type": "session_renamed", "name": "initial-name"},
+    ])
+
+
+def test_borg1_metadata_cache_hits_tail_updates_and_live_never_cached(roots, monkeypatch):
+    home, cache_dir = roots
+    path = borg1_store(home)
+    first = inventory.MetadataCache(cache_dir)
+    recs, src = inventory.scan_borg1(home, {}, first)
+    assert src["status"] == "ok" and len(recs) == 1
+    assert recs[0]["name"] == "initial-name" and recs[0]["title"] == "Cached borg1 session"
+    assert first.stats["parsed_files"] == 1
+    first.save()
+
+    second = inventory.MetadataCache(cache_dir)
+    monkeypatch.setattr(second, "parse", lambda _: (_ for _ in ()).throw(AssertionError("reparsed")))
+    recs2, _ = inventory.scan_borg1(home, {}, second)
+    assert recs2 == recs
+    assert second.stats["hits"] == 1
+    assert second.stats["bytes_read"] == second.stats["parsed_records"] == 0
+
+    # Pad past HEAD_LINES so appending a tail rename keeps head bytes identical (head section reused)
+    with path.open("a", encoding="utf-8") as fh:
+        for i in range(3, 60):
+            fh.write(json.dumps({"seq": i, "ts_ms": 1764040020000 + i * 1000, "type": "turn_ended"}) + "\n")
+    mid = inventory.MetadataCache(cache_dir)
+    inventory.scan_borg1(home, {}, mid)
+    mid.save()
+
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"seq": 60, "ts_ms": 1764049999000, "type": "session_renamed", "name": "renamed-tail"}) + "\n")
+    third = inventory.MetadataCache(cache_dir)
+    recs3, _ = inventory.scan_borg1(home, {}, third)
+    assert recs3[0]["name"] == "renamed-tail"
+    assert third.stats["misses"] == 1 and third.stats["sections_reused"] == 1
+    third.save()
+
+    # Liveness is never cached: passing a live borg1 --resume process flips live=yes on warm cache
+    fourth = inventory.MetadataCache(cache_dir)
+    recs4, _ = inventory.scan_borg1(home, {5432: ["borg1", "--resume", SID]}, fourth)
+    assert recs4[0]["live"] == "yes" and recs4[0]["pid"] == 5432 and recs4[0]["resume"] is None
+    assert fourth.stats["hits"] == 1

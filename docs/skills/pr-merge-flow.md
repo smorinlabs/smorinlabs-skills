@@ -85,6 +85,15 @@ Cleanup and synchronization actions require explicit authorization.
 Dirty state is preserved, and permitted synchronization remains guarded
 and fast-forward-only.
 
+When `brot` is installed, the survey looks up each worktree, branch, and PR
+with `brot status --repo <repo>`. Items brot tracks are cleaned with
+`brot object clean <obj>`, never a raw Git delete. Untracked items, and
+machines without brot, keep the Git commands shown in the example below. A `delete-branch`
+preference moves the deletion of a tracked branch and its worktree from the
+merge to this survey, so brot does it. Gitignored files a clean would delete
+are listed under a warning, and a brot refusal is overridden only when the
+user asks for that item.
+
 The [validation scenarios](../../plugins/repo-hygiene/skills/pr-merge-flow/references/validation-scenarios.md)
 trace these instruction-level transitions without posting comments, dispatching
 CI, or merging a PR.

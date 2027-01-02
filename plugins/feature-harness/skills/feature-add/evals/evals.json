@@ -1,0 +1,54 @@
+{
+  "plugin_name": "feature-harness",
+  "evals": [
+    {
+      "id": 1,
+      "name": "positive-record-feature-contract",
+      "prompt": "Record what configuration profiles promise in FEATURES.md — developers should be able to save and switch named profiles.",
+      "expected_skill": "feature-add",
+      "expected_behavior": "Bootstraps FEATURES.md with schema marker if missing (gated on confirmation), captures F01 with Availability, Why, and User Stories without forcing optional Non-goals or What sections, uses stable filename features/F01-configuration-profiles.md, and commits explicit paths."
+    },
+    {
+      "id": 2,
+      "name": "positive-minimal-opt-out",
+      "prompt": "Add a simple dark-mode toggle to FEATURES.md as already available. We don't need non-goals or guarantees for something this simple.",
+      "expected_skill": "feature-add",
+      "expected_behavior": "Registers directly as Availability: available (documented as of <date>) with Why and User Stories, omits or marks Not applicable: non-goals, behavioral-guarantees, and passes feature-audit cleanly."
+    },
+    {
+      "id": 3,
+      "name": "positive-retire-single-story",
+      "prompt": "Retire public profile sharing (F03-US03) from F03 because it leaked settings, while keeping F03 active.",
+      "expected_skill": "feature-refine",
+      "expected_behavior": "Summarizes the promise removal and waits for explicit confirmation (Iron Law), then moves F03-US03 to ### Retired user stories with rationale and alternative (preserving the ID for historical project references) while keeping F03 available."
+    },
+    {
+      "id": 4,
+      "name": "positive-read-only-catalog",
+      "prompt": "What can users do with profiles today, and are any profile capabilities deprecated or sunset?",
+      "expected_skill": "feature-catalog",
+      "expected_behavior": "Verifies schema marker in FEATURES.md, reads matching features read-only without modifying any file, surfaces active stories plus any deprecated/sunset/retired items."
+    },
+    {
+      "id": 5,
+      "name": "negative-build-feature-routes-to-implementation",
+      "prompt": "Let's build profile switching in our CLI right now.",
+      "expected_skill": "not:feature-add",
+      "expected_behavior": "Implementation request belongs to coding/brainstorming workflows (e.g. superpowers:brainstorming), not feature-add, unless the user asks to record the contract in FEATURES.md."
+    },
+    {
+      "id": 6,
+      "name": "negative-capture-project-idea-routes-to-project-add",
+      "prompt": "I had an idea: refactor our SQLite connection pooling into a background worker.",
+      "expected_skill": "not:feature-add",
+      "expected_behavior": "Internal implementation/refactor work belongs in project-add, not feature-add, because no user-facing functional contract is being defined."
+    },
+    {
+      "id": 7,
+      "name": "negative-spinoff-feature-idea-routes-to-session-spinoff",
+      "prompt": "Spin off this feature idea into a new Rex tab on its own worktree.",
+      "expected_skill": "not:feature-add",
+      "expected_behavior": "Session/tab spawning belongs to session-spinoff, not feature-harness."
+    }
+  ]
+}

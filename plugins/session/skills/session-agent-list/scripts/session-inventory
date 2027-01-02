@@ -5,8 +5,8 @@
 # ///
 """session-inventory — read-only inventory of agent sessions on this machine.
 
-Covers Claude Code, Codex, Muse, OpenCode, and Antigravity (agy). Small-CLI
-(verb-first) per the CLI Design Standard v1.4.14; see
+Covers Claude Code, Codex, Muse, OpenCode, Antigravity (agy), and borg1.
+Small-CLI (verb-first) per the CLI Design Standard v1.4.14; see
 docs/session-inventory-cli.md in the session plugin for the interface spec.
 Stdlib only. Never writes to any store.
 """
@@ -30,12 +30,23 @@ import tempfile
 import urllib.parse
 from pathlib import Path
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 CACHE_VERSION = 1
-TOOLS = ("claude", "codex", "muse", "opencode", "agy")
+TOOLS = ("claude", "codex", "muse", "opencode", "agy", "borg1")
 TAIL_BYTES = 256 * 1024
 HEAD_LINES = 60
 CODEX_HIDDEN_SOURCES = {"subagent", "guardian_review"}
+BORG1_NON_TUI_SUBCOMMANDS = {
+    "attach", "auth", "config", "doctor", "exec", "help", "mcp",
+    "serve", "sessions", "skills", "trust",
+}
+BORG1_VALUE_FLAGS = {
+    "--auth-file", "--back-turns", "--config", "--cut-seq", "--fork",
+    "--home", "-i", "--max-output-tokens", "--model", "--name",
+    "--project-skills-dir", "--prompt-interactive", "--provider",
+    "-r", "--resume", "--session-id", "--thinking", "--user-skills-dir",
+}
+BORG1_RESUME_FLAGS = {"--resume", "-r"}
 AGY_TRANSCRIPT_LINE_MAX = 65536
 AGY_NON_TUI_SUBCOMMANDS = {
     "acp", "agent", "agents", "changelog", "help", "install", "mcp",
@@ -970,6 +981,247 @@ def scan_agy(home: Path, procs: dict[int, list[str]],
     return records, {"status": "ok", "path": str(db_path)}, hidden
 
 
+# --- borg1 --------------------------------------------------------------------
+
+def borg1_iso_from_ms(value) -> str | None:
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    try:
+        return iso_from_epoch(float(value) / 1000.0)
+    except (OSError, OverflowError, ValueError):
+        return None
+
+
+def borg1_metadata(path: Path, cache: MetadataCache | None = None) -> dict:
+    def head(raw: bytes) -> dict:
+        result: dict = {
+            "session_id": None, "spawn_dir": None, "created": None,
+            "lineage": None, "title": None, "name": None,
+            "name_set": False, "updated": None, "unreadable": True,
+        }
+        for line in raw.decode("utf-8", "replace").splitlines():
+            if not line.strip():
+                continue
+            try:
+                obj = cache.parse(line) if cache else json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            rtype = obj.get("type")
+            if rtype == "header":
+                result["unreadable"] = False
+                sid = obj.get("session_id")
+                if isinstance(sid, str) and sid.strip():
+                    result["session_id"] = sid.strip()
+                cwd = obj.get("cwd") or obj.get("repo_root")
+                if isinstance(cwd, str) and cwd.strip():
+                    result["spawn_dir"] = cwd.strip()
+                result["created"] = borg1_iso_from_ms(obj.get("created_ms"))
+                if result["created"] and not result["updated"]:
+                    result["updated"] = result["created"]
+                parent = obj.get("parent_session_id")
+                if isinstance(parent, str) and parent.strip():
+                    kind = "rewind" if obj.get("is_rewind") else "fork"
+                    result["lineage"] = {"kind": kind, "parent_id": parent.strip()}
+                continue
+            ts = borg1_iso_from_ms(obj.get("ts_ms"))
+            if ts:
+                result["updated"] = ts
+            if rtype == "user_message" and result["title"] is None:
+                text = obj.get("text")
+                if isinstance(text, str) and text.strip():
+                    clipped = " ".join(text.split())
+                    result["title"] = clipped if len(clipped) <= 120 else clipped[:119] + "…"
+            elif rtype == "session_renamed":
+                raw_name = obj.get("name")
+                result["name"] = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else None
+                result["name_set"] = True
+        return result
+
+    def tail(raw: bytes) -> dict:
+        result: dict = {"name": None, "name_set": False, "updated": None}
+        for line in reversed(raw.decode("utf-8", "replace").splitlines()):
+            if not line.strip():
+                continue
+            if result["updated"] is None and '"ts_ms"' in line:
+                try:
+                    obj = cache.parse(line) if cache else json.loads(line)
+                    if isinstance(obj, dict):
+                        result["updated"] = borg1_iso_from_ms(obj.get("ts_ms"))
+                except ValueError:
+                    pass
+            if not result["name_set"] and '"session_renamed"' in line:
+                try:
+                    obj = cache.parse(line) if cache else json.loads(line)
+                    if isinstance(obj, dict) and obj.get("type") == "session_renamed":
+                        raw_name = obj.get("name")
+                        result["name"] = (
+                            raw_name.strip()
+                            if isinstance(raw_name, str) and raw_name.strip()
+                            else None
+                        )
+                        result["name_set"] = True
+                except ValueError:
+                    pass
+            if result["updated"] is not None and result["name_set"]:
+                break
+        return result
+
+    def load(previous: dict, entry: dict) -> dict:
+        with path.open("rb") as fh:
+            raw_head = b"".join(line for _, line in zip(range(HEAD_LINES), fh))
+            size = fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, size - TAIL_BYTES))
+            raw_tail = fh.read()
+        if cache:
+            cache.stats["bytes_read"] += len(raw_head) + len(raw_tail)
+            result = cache.section(raw_head, "head", previous, entry, head)
+            if not result["unreadable"]:
+                t = cache.section(raw_tail, "tail", previous, entry, tail)
+            else:
+                t = {}
+        else:
+            result = head(raw_head)
+            t = tail(raw_tail) if not result["unreadable"] else {}
+        if t.get("name_set"):
+            result["name"] = t["name"]
+        if t.get("updated"):
+            result["updated"] = t["updated"]
+        result.pop("name_set", None)
+        return result
+
+    return cache.read(path, "borg1", load) if cache else load({}, {})
+
+
+def borg1_process_info(argv: list[str]) -> tuple[bool, str | None]:
+    """Return (is_interactive_tui, explicit_resume_ref) for a borg1 argv."""
+    pattern = re.compile(r"borg1(-bin[-.\w]*)?")
+    start = next((i + 1 for i, tok in enumerate(argv[:2]) if pattern.fullmatch(Path(tok).name)), None)
+    if start is None:
+        return False, None
+    args = argv[start:]
+    named: str | None = None
+    first_positional: str | None = None
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok == "--":
+            break
+        flag, has_eq, val = tok.partition("=")
+        if has_eq:
+            if flag in BORG1_RESUME_FLAGS and val:
+                named = val
+            i += 1
+            continue
+        if tok in BORG1_RESUME_FLAGS:
+            if i + 1 < len(args) and not args[i + 1].startswith("-"):
+                named = args[i + 1]
+                i += 2
+                continue
+            i += 1
+            continue
+        if tok in BORG1_VALUE_FLAGS:
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        if first_positional is None:
+            first_positional = tok
+        i += 1
+    if first_positional in BORG1_NON_TUI_SUBCOMMANDS:
+        return False, None
+    return True, named
+
+
+def borg1_run_live(run_dir: Path, procs: dict[int, list[str]]) -> dict[str, int]:
+    """session_id -> live pid from ~/.borg1/run/<pid>.json for verified live borg1 processes."""
+    live: dict[str, int] = {}
+    if not run_dir.is_dir():
+        return live
+    for entry_path in sorted(run_dir.glob("*.json")):
+        if not entry_path.stem.isdigit():
+            continue
+        try:
+            data = json.loads(entry_path.read_text())
+            pid = int(data["pid"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        argv = procs.get(pid)
+        if not argv or not runs_tool(argv, "borg1"):
+            continue
+        for sess in data.get("sessions") or []:
+            if isinstance(sess, dict) and isinstance(sess.get("session_id"), str) and sess["session_id"]:
+                live[sess["session_id"]] = pid
+    return live
+
+
+def scan_borg1(home: Path, procs: dict[int, list[str]],
+               cache: MetadataCache | None = None) -> tuple[list[dict], dict]:
+    root = home / ".borg1"
+    sessions_dir = root / "sessions"
+    if not sessions_dir.is_dir():
+        return [], {"status": "absent", "path": str(sessions_dir)}
+    run_live = borg1_run_live(root / "run", procs)
+    records: list[dict] = []
+    for path in sorted(sessions_dir.glob("*.jsonl")):
+        fallback_sid = path.stem
+        try:
+            mtime_iso = iso_from_epoch(path.stat().st_mtime)
+            meta = borg1_metadata(path, cache)
+            sid = meta.get("session_id") or fallback_sid
+            rec = new_record("borg1", sid)
+            rec["transcript"] = str(path)
+            rec["updated"] = mtime_iso
+            rec["live_basis"] = "no borg1 process"
+            rec["unreadable"] = bool(meta.get("unreadable"))
+            if not rec["unreadable"]:
+                rec["spawn_dir"] = meta.get("spawn_dir")
+                rec["created"] = meta.get("created")
+                rec["updated"] = meta.get("updated") or mtime_iso
+                rec["title"] = meta.get("title")
+                rec["name"] = meta.get("name")
+                rec["name_resumable"] = bool(rec["name"])
+                rec["lineage"] = meta.get("lineage")
+        except OSError:
+            rec = new_record("borg1", fallback_sid)
+            rec["transcript"] = str(path)
+            rec["unreadable"] = True
+            rec["live_basis"] = "no borg1 process"
+        records.append(rec)
+
+    known = {rec["id"]: rec for rec in records}
+    by_name = {rec["name"]: rec for rec in records if rec["name"]}
+    for sid, pid in run_live.items():
+        if sid in known:
+            known[sid].update(live="yes", live_host="cli", pid=pid,
+                              live_basis=f"borg1 run file pid {pid}")
+
+    for pid, argv in procs.items():
+        is_tui, named = borg1_process_info(argv)
+        if not is_tui or not named:
+            continue
+        target = known.get(named) or by_name.get(named)
+        if target and target["live"] != "yes":
+            target.update(live="yes", live_host="cli", pid=pid,
+                          live_basis=f"borg1 pid {pid} --resume {named}")
+
+    for rec in records:
+        if rec["unreadable"]:
+            continue
+        if rec["live"] == "yes":
+            rec["resume_blocked"] = "running"
+        elif not rec["spawn_dir"]:
+            rec["resume_blocked"] = "no_workspace"
+        else:
+            prefix = cd_prefix(rec["spawn_dir"])
+            rec["resume"] = f"{prefix}borg1 --resume {shlex.quote(rec['id'])}"
+            if rec["name_resumable"] and rec["name"]:
+                rec["resume_by_name"] = f"{prefix}borg1 --resume {shlex.quote(rec['name'])}"
+    return records, {"status": "ok", "path": str(sessions_dir)}
+
+
 # --- list ---------------------------------------------------------------------
 
 def parse_since(value: str) -> str:
@@ -986,7 +1238,7 @@ def parse_since(value: str) -> str:
 
 def collect(tools: list[str], cache: MetadataCache | None = None) -> tuple[list[dict], dict, dict, list[str]]:
     home = Path.home()
-    procs = processes() if {"codex", "muse", "opencode", "agy"} & set(tools) else {}
+    procs = processes() if {"codex", "muse", "opencode", "agy", "borg1"} & set(tools) else {}
     sessions, census, sources, failed = [], {}, {}, []
     for tool in tools:
         hidden = 0
@@ -999,8 +1251,10 @@ def collect(tools: list[str], cache: MetadataCache | None = None) -> tuple[list[
                 recs, src = scan_muse(home, procs)
             elif tool == "opencode":
                 recs, src, hidden = scan_opencode(procs)
-            else:
+            elif tool == "agy":
                 recs, src, hidden = scan_agy(home, procs, cache)
+            else:
+                recs, src = scan_borg1(home, procs, cache)
         except (SourceError, OSError) as exc:
             recs, src = [], {"status": "error", "message": str(exc)}
             failed.append(tool)
@@ -1058,7 +1312,7 @@ def cmd_list(args) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="session-inventory",
-        description="Read-only inventory of Claude Code, Codex, Muse, OpenCode, and Antigravity sessions.")
+        description="Read-only inventory of Claude Code, Codex, Muse, OpenCode, Antigravity, and borg1 sessions.")
     parser.add_argument("-V", "--version", action="version", version=f"session-inventory {VERSION}")
     add_output_flags(parser, default="text")
     sub = parser.add_subparsers(dest="command")

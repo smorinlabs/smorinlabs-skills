@@ -1,0 +1,641 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
+"""session-takeover — helper for the session-takeover skill.
+
+Verbs (JSON on stdout; a refusal prints to stderr and exits 2):
+
+  args -- <raw skill arguments...>
+      Validate the invocation flags.
+  find [--scope siblings|rex|saved] -- <raw skill arguments...>
+      Read-only. Say whether this agent runs in Rex, then list the sessions it
+      could take over from the nearest scope that has any: other panes in this
+      Rex session, other Rex sessions, saved sessions. Outside Rex it runs no
+      Rex command unless --rex, --session, or --window asks for it. --scope
+      searches one scope, for when the user rejects a nearer one.
+  read --tool T --transcript PATH [--last N]
+      Read-only. The user's requests, last replies, unfinished tool calls, last
+      error, and directories of a transcript.
+  notify [--screen-checked]     (one candidate from find, on stdin)
+      Tell the old agent its work moved. Sends only when that agent waits at an
+      empty input box, then checks that its transcript recorded the notice.
+  close [--without-notice] [--input-unchecked] [--screen-checked]
+                                (notify's receipt on stdin; with
+                                --without-notice, the candidate also works)
+      Close the old pane, or its tab when it is the only pane. Refuses when the
+      old agent is working, the user typed there after the notice, or its input
+      box may hold unsent text.
+
+It reuses the sibling skills session-move (panes, identity, turn state),
+session-agent-list (inventory), session-spinoff (screen prompts), and
+session-recap (digest for Antigravity and borg1).
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+SKILLS = Path(__file__).resolve().parent.parent.parent
+TOOLS = ("claude", "codex", "muse", "opencode", "agy", "borg1")
+VALUE_FLAGS = ("--session", "--window", "--tool")
+BOOL_FLAGS = ("--rex", "--no-rex")
+CLIP = 1500                  # characters kept of one message
+MAX_CANDIDATES = 8
+CONTENT_SEARCH_FILES = 60    # newest transcripts searched when no name or title matches
+RECORD_TIMEOUT, EXIT_TIMEOUT = 20, 20
+INPUT_GLYPHS = "❯›>"
+BORDERS = "─━═╰└▀▁▔"
+MENU = re.compile(rf"^\s*[{INPUT_GLYPHS}●]\s*\d+[.)]\s")
+INJECTED = ("<task-notification", "<system-reminder", "<command-", "<local-command", "Caveat:",
+            "# AGENTS.md instructions", "<environment_context", "<user_instructions", "<turn_aborted",
+            "[Request interrupted")
+
+
+class TakeoverRefusal(ValueError):
+    """Something the skill must not do, with the reason."""
+
+
+def _sibling(skill: str, script: str):
+    path = SKILLS / skill / "scripts" / script
+    if not path.is_file():
+        sys.exit(f"session-takeover: needs the sibling skill {skill} ({path} not found); "
+                 "install the whole session plugin")
+    loader = importlib.machinery.SourceFileLoader(script.replace("-", "_"), str(path))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(mod)
+    return mod
+
+
+sm = _sibling("session-move", "session-move")
+sp = _sibling("session-spinoff", "spinoff-plan")
+
+
+# ── arguments and scope ──────────────────────────────────────────────────
+
+
+def parse_args(argv: list[str]) -> dict:
+    out = {"query": "", "rex": None, "session": None, "window": None, "tool": None}
+    words, i = [], 0
+    while i < len(argv):
+        tok = argv[i]
+        if tok == "--":
+            words += argv[i + 1:]
+            break
+        if tok in VALUE_FLAGS:
+            if i + 1 >= len(argv) or argv[i + 1].startswith("--"):
+                raise TakeoverRefusal(f"{tok} needs a value")
+            out[tok[2:]] = argv[i + 1]
+            i += 1
+        elif tok in BOOL_FLAGS:
+            wanted = tok == "--rex"
+            if out["rex"] not in (None, wanted):
+                raise TakeoverRefusal("--rex and --no-rex conflict: choose one")
+            out["rex"] = wanted
+        elif tok.startswith("--"):
+            raise TakeoverRefusal(f"unknown flag {tok}; supported: " + " ".join(VALUE_FLAGS + BOOL_FLAGS))
+        else:
+            words.append(tok)
+        i += 1
+    if out["rex"] is False and (out["session"] or out["window"]):
+        raise TakeoverRefusal("--session and --window name Rex tabs, so they conflict with --no-rex")
+    if out["tool"] and out["tool"] not in TOOLS:
+        raise TakeoverRefusal(f"--tool must be one of: {', '.join(TOOLS)}")
+    out["query"] = " ".join(words)
+    return out
+
+
+def scopes(own: dict, rex: bool | None) -> list[str]:
+    """Detection sets the default; the user's --rex or --no-rex wins over it."""
+    if not (own["in_rex"] if rex is None else rex):
+        return ["saved"]
+    return ["siblings", "rex", "saved"] if own["in_rex"] else ["rex", "saved"]
+
+
+def locate_self(env) -> dict:
+    """Where this agent runs. Reads only variables first, so outside Rex no Rex command runs."""
+    agent, conversation = sm.caller_identity(env, sm.process_ancestors())
+    own = {"in_rex": False, "session_id": None, "block_id": None, "agent": agent,
+           "conversation_id": conversation, "basis": "REX_SESSION and REX_BLOCK are not set"}
+    session, block = env.get("REX_SESSION"), env.get("REX_BLOCK")
+    if not (session and block):
+        return own
+    if agent == "codex":
+        # Codex's REX_* come from its shared app-server, so find the tab by conversation.
+        whoami = sm._run_json(["rex", "whoami", "--json"]) or {}
+        try:
+            hit = sm.locate_by_conversation(
+                sm.codex_candidates(rex_sessions(), whoami.get("host_id")), conversation)
+        except sm.MoveRefusal as exc:
+            return {**own, "basis": f"no Rex tab found for this Codex conversation ({exc})"}
+        session, block = hit["session_id"], hit["block_id"]
+    elif all(b.get("block_id") != block for b in sm.list_blocks(session)):
+        return {**own, "basis": "REX_SESSION and REX_BLOCK are stale: Rex has no such pane"}
+    return {**own, "in_rex": True, "session_id": session, "block_id": block, "basis": "running in a Rex pane"}
+
+
+# ── finding candidates ───────────────────────────────────────────────────
+
+
+def rex_sessions() -> list[dict]:
+    return (sm._run_json(["rex", "session", "list", "--json"]) or {}).get("sessions", [])
+
+
+def inventory(*extra: str) -> list[dict]:
+    script = SKILLS / "session-agent-list" / "scripts" / "session-inventory"
+    try:
+        # Exit 1 still prints every store that could be read.
+        out = subprocess.run([sys.executable, "-B", str(script), "list", "--json", *extra],
+                             capture_output=True, text=True, timeout=120).stdout
+        return json.loads(out).get("sessions", [])
+    except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
+        raise TakeoverRefusal(f"could not read the saved sessions ({type(exc).__name__})") from None
+
+
+def pane_identity(agent: str, process: dict, rows: list[dict]) -> tuple[str | None, str]:
+    fg = process.get("foreground") or {}
+    if agent == "claude":
+        found = (sm.claude_registry(fg.get("pid")) or {}).get("sessionId")
+        return found, "" if found else "no Claude Code registry entry for this pane"
+    row, note = sm.match_conversation([r for r in rows if r.get("tool") == agent],
+                                      fg.get("pid"), fg.get("cwd"))
+    return (row or {}).get("id"), note
+
+
+def agent_state(agent: str, pid: int | None, transcript: str | None) -> str:
+    """idle, busy, background (a shell still runs), or unknown."""
+    if agent == "claude":
+        status = (sm.claude_registry(pid) or {}).get("status")
+        return {"idle": "idle", "shell": "background", None: "unknown"}.get(status, "busy")
+    if not transcript or not os.path.isfile(transcript):
+        return "unknown"
+    turn = sm.TurnReader().open(agent, transcript)
+    if turn is None:
+        turn = time.time() - os.path.getmtime(transcript) < sm.QUIET_SECONDS
+    return "busy" if turn else "idle"
+
+
+def rex_candidates(own: dict, scope: str, opts: dict) -> tuple[list[dict], list[str]]:
+    sessions = rex_sessions()
+    if opts["session"]:
+        picked = [s for s in sessions if opts["session"] in (s.get("session_id"), s.get("label"))]
+        if len(picked) != 1:
+            raise TakeoverRefusal(f"{len(picked)} Rex sessions match {opts['session']!r}")
+    elif scope == "siblings":
+        picked = [s for s in sessions if s["session_id"] == own["session_id"]]
+    else:
+        picked = [s for s in sessions if s["session_id"] != own["session_id"] or opts["window"]]
+    host = (sm._run_json(["rex", "whoami", "--json"]) or {}).get("host_id")
+    rows = inventory("--live")
+    by_id = {(r["tool"], r["id"]): r for r in rows}
+    out, skipped = [], []
+    for s in picked:
+        blocks = sm.list_blocks(s["session_id"])
+        labels = {w["window_id"]: w.get("label") for w in sm.list_windows(s["session_id"]) or []}
+        for b in blocks:
+            window = b.get("window_id")
+            if b.get("block_id") == own["block_id"] or opts["window"] not in (None, window, labels.get(window)):
+                continue
+            where = f"{s.get('label')} › {labels.get(window)}"
+            if b.get("host_id") != host:
+                skipped.append(f"{where}: runs on another computer")
+                continue
+            process = sm.block_process(s["session_id"], b["block_id"])
+            agent = sm.detect_agent(process)
+            if not agent:
+                argv0 = os.path.basename((process.get("foreground") or {}).get("argv0") or "")
+                skipped.append(f"{where}: " + (
+                    "runs OpenCode, whose panes are not supported; look for it with --scope saved"
+                    if argv0 == "opencode" else "no agent running"))
+                continue
+            cid, note = pane_identity(agent, process, rows)
+            row, fg = by_id.get((agent, cid)) or {}, process.get("foreground") or {}
+            out.append({
+                "where": "rex", "tool": agent, "conversation_id": cid, "identity_note": note,
+                "title": row.get("name") or row.get("title"), "cwd": fg.get("cwd"),
+                "state": agent_state(agent, fg.get("pid"), row.get("transcript")),
+                "updated": row.get("updated"), "transcript": row.get("transcript"),
+                "export_command": row.get("export_command"),
+                "pid": fg.get("pid"), "session_id": s["session_id"], "session": s.get("label"),
+                "window_id": window, "window": labels.get(window), "block_id": b["block_id"],
+                "panes": sum(x.get("window_id") == window for x in blocks)})
+    return out, skipped
+
+
+def contains(path: str, phrase: bytes) -> bool:
+    try:
+        with open(path, "rb") as fh:
+            return any(phrase in line.lower() for line in fh)
+    except OSError:
+        return False
+
+
+def is_self(c: dict, own: dict) -> bool:
+    return own["conversation_id"] is not None and \
+        (c["tool"], c["conversation_id"]) == (own["agent"], own["conversation_id"])
+
+
+def saved_candidates(opts: dict, own: dict) -> tuple[list[dict], list[str]]:
+    rows = inventory(*(["--tool", opts["tool"]] if opts["tool"] else []))
+    out = [{"where": "saved", "tool": r["tool"], "conversation_id": r["id"],
+            "title": r.get("name") or r.get("title"), "cwd": r.get("spawn_dir"),
+            "state": {"yes": "running", "no": "not running"}.get(r.get("live"), "unknown"),
+            "updated": r.get("updated"), "transcript": r.get("transcript"), "pid": r.get("pid"),
+            "export_command": r.get("export_command")} for r in rows]
+    out = [c for c in out if not is_self(c, own)]
+    query = opts["query"]
+    if query and not any(matches(c, query) for c in out):
+        newest = sorted(out, key=lambda c: c["updated"] or "", reverse=True)[:CONTENT_SEARCH_FILES]
+        for c in newest:
+            if c["transcript"] and contains(c["transcript"], query.lower().encode()):
+                c["matched_in"] = "transcript"
+    return out, []
+
+
+def matches(c: dict, query: str) -> bool:
+    text = " ".join(str(c.get(k) or "") for k in
+                    ("title", "cwd", "conversation_id", "session", "window")).lower()
+    return "matched_in" in c or all(word in text for word in query.lower().split())
+
+
+def find(own: dict, opts: dict, search, only: str | None = None) -> dict:
+    named = bool(opts["session"] or opts["window"])
+    order = [only] if only else ["rex"] if named else scopes(own, opts["rex"])
+    found, skipped, scope = [], [], order[-1]
+    for scope in order:
+        pool, notes = search(scope)
+        skipped += notes
+        found = [c for c in pool
+                 if not is_self(c, own)
+                 and opts["tool"] in (None, c["tool"]) and matches(c, opts["query"])]
+        if found:
+            break
+    found.sort(key=lambda c: c.get("updated") or "", reverse=True)
+    return {"in_rex": own["in_rex"], "in_rex_basis": own["basis"], "scope": scope, "searched": order[:order.index(scope) + 1],
+            "decision": {0: "none", 1: "confirm_one"}.get(len(found), "choose"),
+            "total": len(found), "candidates": found[:MAX_CANDIDATES], "skipped": skipped}
+
+
+# ── reading a transcript ─────────────────────────────────────────────────
+
+
+def _text(content) -> str:
+    if isinstance(content, str):
+        return content.strip()
+    return "\n".join(p.get("text", "") for p in content or []
+                     if isinstance(p, dict) and p.get("type") in ("text", "input_text", "output_text")).strip()
+
+
+def _clip(text: str, limit: int = CLIP) -> str:
+    return text if len(text) <= limit else f"{text[:limit]} … [{len(text) - limit} more characters]"
+
+
+def events(tool: str, path: str):
+    """(kind, time, text, id) for each prompt, reply, error, tool call, tool result, and directory."""
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(rec, dict) or rec.get("isSidechain"):
+                continue
+            at = rec.get("timestamp")
+            if tool == "claude":
+                if rec.get("cwd"):
+                    yield "dir", at, rec["cwd"], None
+                role, content = rec.get("type"), (rec.get("message") or {}).get("content")
+                if role not in ("user", "assistant") or rec.get("isMeta"):
+                    continue
+                text = _text(content)
+                parts = [p for p in content if isinstance(p, dict)] if isinstance(content, list) else []
+            else:
+                body = rec.get("payload") if isinstance(rec.get("payload"), dict) else {}
+                if rec.get("type") == "turn_context" and body.get("cwd"):
+                    yield "dir", at, body["cwd"], None
+                if rec.get("type") != "response_item":
+                    continue
+                kind = body.get("type") or ""
+                role, text = body.get("role"), _text(body.get("content")) if kind == "message" else ""
+                parts = []
+                if kind.endswith("_call_output"):
+                    parts = [{"type": "tool_result", "tool_use_id": body.get("call_id")}]
+                elif kind.endswith("_call") and body.get("call_id"):
+                    parts = [{"type": "tool_use", "id": body["call_id"], "name": body.get("name") or kind,
+                              "input": body.get("input") or body.get("arguments")}]
+            if text and role == "user" and not text.startswith(INJECTED):
+                yield "prompt", at, text, None
+            elif text and role == "assistant":
+                yield "error" if rec.get("isApiErrorMessage") else "reply", at, text, None
+            for p in parts:
+                if p.get("type") == "tool_use":
+                    arg = p.get("input")
+                    yield "call", at, f"{p.get('name')}: {arg if isinstance(arg, str) else json.dumps(arg)}", p["id"]
+                elif p.get("type") == "tool_result":
+                    yield "result", at, "", p.get("tool_use_id")
+
+
+def read_transcript(tool: str, path: str, last: int = 12) -> dict:
+    if tool in ("agy", "borg1"):
+        digest = SKILLS / "session-recap" / "scripts" / "transcript_digest.py"
+        run = [subprocess.run([sys.executable, "-B", str(digest), path, *extra],
+                              capture_output=True, text=True, timeout=60)
+               for extra in (["--last", str(last)], ["--prompts-only"])]
+        failed = next((r for r in run if r.returncode), None)
+        if failed:
+            raise TakeoverRefusal(f"could not read the transcript: {failed.stderr.strip()[-300:]}")
+        return {"format": "digest", "digest": run[0].stdout, "prompts_digest": run[1].stdout}
+    if tool not in ("claude", "codex"):
+        raise TakeoverRefusal(f"cannot read a {tool} transcript directly; use the candidate's export_command")
+    prompts, replies, dirs, calls, error, after = [], [], [], {}, None, False
+    for kind, at, text, ref in events(tool, path):
+        if kind == "dir":
+            if text not in dirs:
+                dirs.append(text)
+        elif kind == "error":
+            error, after = {"at": at, "text": _clip(text)}, False
+        elif kind == "call":
+            calls[ref] = _clip(text, 400)
+        elif kind == "result":
+            calls.pop(ref, None)
+        else:
+            after = True
+            (prompts if kind == "prompt" else replies).append({"at": at, "text": _clip(text)})
+    return {"format": "events", "first_prompt": prompts[0] if prompts else None,
+            "prompt_count": len(prompts), "prompts": prompts[-last:], "replies": replies[-last:],
+            "unfinished_tools": list(calls.values()), "last_error": error,
+            "activity_after_error": after if error else None, "directories": dirs}
+
+
+# ── telling the old session, and closing it ──────────────────────────────
+
+
+def notice(token: str, agent: str, conversation: str, session: str | None, window: str | None,
+           when: str) -> str:
+    place = f'Rex session "{session}", tab "{window}"' if session else "a session outside Rex"
+    return (f"Session moved. [takeover {token}] This work was taken over by {agent} conversation "
+            f"{conversation} in {place} on {when}. Do not continue this work or start anything new "
+            "here. Reply only: Acknowledged.")
+
+
+def screen_check(text: str) -> dict:
+    lines = [ln for ln in sp.tail_lines(text).split("\n") if ln.strip()]
+    inputs = [ln.strip() for ln in lines if ln.strip()[0] in INPUT_GLYPHS]
+    menu = any(MENU.match(ln) for ln in lines[-sp.PROMPT_WINDOW_LINES:])
+    kind = sp.classify_screen(text, ignore_kinds={"auth_or_error"})["blocker_kind"]
+    found = input_box(text)
+    draft = " ".join(" ".join(found[0]).split()) if found else inputs[-1][1:].strip() if inputs else ""
+    return {"menu": menu, "prompt": kind is not None, "box": found is not None,
+            "draft": "" if menu else draft,
+            "screen_tail": "\n".join(lines[-12:])}
+
+
+def _squash(text: str) -> str:
+    return "".join(text.split())
+
+
+def input_box(screen: str) -> tuple[list[str], bool] | None:
+    """The last input box's lines and whether a border closes it. None when there is no box.
+
+    A draft's later lines are indented, so only the left edge starts or ends an unframed box.
+    """
+    lines = screen.split("\n")
+    starts = [i for i, ln in enumerate(lines)
+              if (ln and ln[0] in INPUT_GLYPHS) or ln.lstrip().startswith("┌ Input")]
+    if not starts:
+        return None
+    first = lines[starts[-1]]
+    framed = first.lstrip().startswith("┌")
+    box = [] if framed else [first[1:]]
+    for ln in lines[starts[-1] + 1:]:
+        edge = ln.lstrip() if framed else ln
+        if edge and edge[0] in BORDERS:
+            return box, True
+        box.append(ln.strip().strip("│") if framed else ln)
+    return box, False
+
+
+def holds_only(screen: str, text: str, before: str = "") -> bool:
+    """Does the input box hold exactly this text? It may be wrapped.
+
+    Codex can leave out the lower border. Then every line under the text must be
+    a footer line from before typing, or the end of one: typing hides its hints.
+    """
+    found = input_box(screen)
+    if not found:
+        return False
+    box, closed = found
+    if closed:
+        return _squash("".join(box)) == _squash(text)
+    footer = [_squash(ln) for ln in (input_box(before) or ([], False))[0][1:]]
+    for n in range(1, len(box) + 1):
+        if _squash("".join(box[:n])) == _squash(text):
+            return all(ln in footer or (len(ln) >= 10 and any(f.endswith(ln) for f in footer))
+                       for ln in map(_squash, box[n:]) if ln)
+    return False
+
+
+class Pane:
+    """The old session's Rex pane."""
+
+    def problems(self, t: dict) -> list[str]:
+        blocks = sm.list_blocks(t["session_id"])
+        block = next((b for b in blocks if b.get("block_id") == t["block_id"]), None)
+        if not block:
+            return ["the old pane is no longer open"]
+        t["window_id"] = block.get("window_id")
+        t["panes"] = sum(b.get("window_id") == t["window_id"] for b in blocks)
+        process = sm.block_process(t["session_id"], t["block_id"])
+        if sm.detect_agent(process) != t["tool"] or (process.get("foreground") or {}).get("pid") != t["pid"]:
+            return ["the old pane no longer runs the same agent"]
+        rows = [] if t["tool"] == "claude" else inventory("--live", "--tool", t["tool"])
+        if pane_identity(t["tool"], process, rows)[0] != t["conversation_id"]:
+            return ["the old pane no longer runs the same conversation"]
+        return []
+
+    def state(self, t: dict) -> str:
+        return agent_state(t["tool"], t["pid"], t.get("transcript"))
+
+    def screen(self, t: dict) -> str:
+        text = sp._run_text(["rex", "capture", "-s", t["session_id"], "-b", t["block_id"], "--trim", "--unwrap"])
+        if text is None:
+            raise TakeoverRefusal("Rex could not read the old pane's screen; nothing was sent")
+        return text
+
+    def send(self, t: dict, text: str) -> bool:
+        at, before = ["-s", t["session_id"], "-b", t["block_id"]], self.screen(t)
+        if sp._run_text(["rex", "send", *at, text]) is None:
+            return False
+        time.sleep(0.5)
+        if not holds_only(self.screen(t), text, before):
+            raise TakeoverRefusal("the old pane's input box does not hold exactly the notice, so Enter was not "
+                                  "pressed. The unsent notice may still be there; look at that pane")
+        return sp._run_text(["rex", "send-key", *at, "enter"]) is not None
+
+    def close(self, t: dict) -> bool:
+        what = ["block", "close", "-s", t["session_id"], t["block_id"]] if t["panes"] > 1 \
+            else ["window", "close", "-s", t["session_id"], t["window_id"]]
+        return sp._run_text(["rex", *what]) is not None
+
+    def alive(self, pid: int) -> bool:
+        return sm.Ports().alive(pid)
+
+    sleep = staticmethod(time.sleep)
+
+
+def _guard(t: dict, here: dict, pane) -> None:
+    if (t["tool"], t["conversation_id"]) == (here["agent"], here["conversation_id"]):
+        raise TakeoverRefusal("that is this session, not an old one")
+    if t["where"] != "rex":
+        raise TakeoverRefusal("the old session has no known Rex pane, so there is nothing to message or close")
+    if not t["conversation_id"]:
+        raise TakeoverRefusal(f"cannot tell which conversation that pane runs ({t.get('identity_note')})")
+    found = pane.problems(t)
+    if found:
+        raise TakeoverRefusal("; ".join(found) + ". Run find again")
+
+
+def _until(cond, pane, timeout: float) -> bool:
+    for _ in range(int(timeout * 2)):
+        if cond():
+            return True
+        pane.sleep(0.5)
+    return cond()
+
+
+def notify(t: dict, here: dict, pane, screen_checked: bool = False) -> dict:
+    _guard(t, here, pane)
+    state = pane.state(t)
+    if state not in ("idle", "background"):
+        raise TakeoverRefusal(f"the old agent is not waiting for input (state: {state}); nothing was sent")
+    look = screen_check(pane.screen(t))
+    if look["menu"]:
+        raise TakeoverRefusal("the old pane shows a menu, and the notice could pick an option; nothing was "
+                              f"sent. Screen:\n{look['screen_tail']}")
+    if (look["prompt"] or look["draft"] or not look["box"]) and not screen_checked:
+        raise TakeoverRefusal("the old pane may show a prompt or unsent text; nothing was sent. Read the screen, "
+                              "and pass --screen-checked only if its input box is empty or shows placeholder "
+                              f"text. Screen:\n{look['screen_tail']}")
+    token = secrets.token_hex(4)
+    text = notice(token, sm.NAMES.get(here["agent"], "another agent"), here["conversation_id"] or "(unknown ID)",
+                  here["session"], here["window"], time.strftime("%Y-%m-%d %H:%M %Z"))
+    if not pane.send(t, text):
+        raise TakeoverRefusal("Rex did not accept the notice; look at the old pane before trying again")
+    path = t.get("transcript")
+    recorded = bool(path) and _until(lambda: contains(path, token.encode()), pane, RECORD_TIMEOUT)
+    return {"token": token, "recorded": recorded, "notice": text, "target": t}
+
+
+def typed_since(t: dict, token: str, text: str) -> bool | None:
+    """Did the user type in the old session after the notice? None when its format is not read here."""
+    if t["tool"] not in ("claude", "codex"):
+        return None
+    prompts = [text for kind, _, text, _ in events(t["tool"], t["transcript"]) if kind == "prompt"]
+    at = [i for i, prompt in enumerate(prompts) if token in prompt]
+    return not at or at[-1] < len(prompts) - 1 or _squash(prompts[at[-1]]) != _squash(text)
+
+
+def close(receipt: dict, here: dict, pane, without_notice: bool = False,
+          input_unchecked: bool = False, screen_checked: bool = False) -> dict:
+    if "target" not in receipt:  # a candidate from find: no notice was sent
+        receipt = {"target": receipt, "recorded": False}
+    t = receipt["target"]
+    if not receipt.get("recorded") and not without_notice:
+        raise TakeoverRefusal("the old session has no recorded takeover notice; pass --without-notice "
+                              "only when the user agrees to close it anyway")
+    _guard(t, here, pane)
+    state = pane.state(t)
+    if state != "idle":
+        why = {"background": "still has a background shell running", "busy": "is still working"}.get(
+            state, "may still be working (state unknown)")
+        raise TakeoverRefusal(f"the old agent {why}; nothing was closed")
+    typed = typed_since(t, receipt["token"], receipt["notice"]) if receipt.get("recorded") else None
+    if typed:
+        raise TakeoverRefusal("someone typed in the old session after the notice; nothing was closed")
+    if receipt.get("recorded") and typed is None and not input_unchecked:
+        raise TakeoverRefusal(f"cannot check whether someone typed in a {t['tool']} session after the notice; "
+                              "pass --input-unchecked only when the user agrees to close it anyway")
+    look = screen_check(pane.screen(t))
+    if (look["menu"] or look["prompt"] or look["draft"] or not look["box"]) and not screen_checked:
+        raise TakeoverRefusal("the old pane may hold unsent text or an open prompt; nothing was closed. Read the "
+                              "screen, and pass --screen-checked only if its input box is empty or shows "
+                              f"placeholder text. Screen:\n{look['screen_tail']}")
+    if not pane.close(t):
+        raise TakeoverRefusal("Rex did not close the old pane")
+    return {"closed": "pane" if t["panes"] > 1 else "tab", "typed_since_notice": typed,
+            "agent_exited": _until(lambda: not pane.alive(t["pid"]), pane, EXIT_TIMEOUT)}
+
+
+# ── CLI ──────────────────────────────────────────────────────────────────
+
+
+def here_now(own: dict) -> dict:
+    out = {"agent": own["agent"], "conversation_id": own["conversation_id"], "session": None, "window": None}
+    if own["in_rex"]:
+        out["session"] = next((s.get("label") for s in rex_sessions()
+                               if s["session_id"] == own["session_id"]), own["session_id"])
+        window = next((b.get("window_id") for b in sm.list_blocks(own["session_id"])
+                       if b.get("block_id") == own["block_id"]), None)
+        out["window"] = next((w.get("label") for w in sm.list_windows(own["session_id"]) or []
+                              if w.get("window_id") == window), window)
+    return out
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="session-takeover", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="verb", required=True)
+    sub.add_parser("args").add_argument("raw", nargs=argparse.REMAINDER)
+    f = sub.add_parser("find")
+    f.add_argument("--scope", choices=("siblings", "rex", "saved"))
+    f.add_argument("raw", nargs=argparse.REMAINDER)
+    r = sub.add_parser("read")
+    r.add_argument("--tool", required=True, choices=TOOLS)
+    r.add_argument("--transcript", required=True)
+    r.add_argument("--last", type=int, default=12)
+    sub.add_parser("notify").add_argument("--screen-checked", action="store_true")
+    c = sub.add_parser("close")
+    for flag in ("--without-notice", "--input-unchecked", "--screen-checked"):
+        c.add_argument(flag, action="store_true")
+    ns = p.parse_args(argv)
+    try:
+        if ns.verb in ("args", "find"):
+            opts = parse_args(ns.raw[1:] if ns.raw[:1] == ["--"] else ns.raw)
+        if ns.verb == "args":
+            result = opts
+        elif ns.verb == "find":
+            own = locate_self(os.environ)
+            if ns.scope == "siblings" and not own["in_rex"]:
+                raise TakeoverRefusal("not running in Rex, so there are no sibling panes")
+            if ns.scope in ("siblings", "rex") and opts["rex"] is False:
+                raise TakeoverRefusal(f"--scope {ns.scope} conflicts with --no-rex")
+            result = find(own, opts, lambda scope: saved_candidates(opts, own) if scope == "saved"
+                          else rex_candidates(own, scope, opts), ns.scope)
+        elif ns.verb == "read":
+            result = read_transcript(ns.tool, ns.transcript, ns.last)
+        else:
+            data, here = json.load(sys.stdin), here_now(locate_self(os.environ))
+            result = notify(data, here, Pane(), ns.screen_checked) if ns.verb == "notify" \
+                else close(data, here, Pane(), ns.without_notice, ns.input_unchecked, ns.screen_checked)
+    except (TakeoverRefusal, OSError, json.JSONDecodeError) as exc:
+        print(f"session-takeover: {exc}", file=sys.stderr)
+        return 2
+    json.dump(result, sys.stdout, indent=2, ensure_ascii=False)
+    print()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

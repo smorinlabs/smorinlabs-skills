@@ -122,7 +122,7 @@ def main():
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Cache-Control", "no-cache")
                 self.end_headers()
-                initial = {"id": "msg_probe", "type": "message", "role": "assistant", "model": "muse-spark-1.3-contributor",
+                initial = {"id": "msg_probe", "type": "message", "role": "assistant", "model": "muse-ember-1.1",
                            "content": [], "stop_reason": None, "stop_sequence": None,
                            "usage": {"input_tokens": 100, "output_tokens": 1}}
                 self.wfile.write(sse("message_start", {"type": "message_start", "message": initial}))
@@ -165,7 +165,7 @@ def main():
                "XDG_CACHE_HOME": str(runtime / "cache"), "XDG_DATA_HOME": str(runtime / "data"),
                "XDG_STATE_HOME": str(runtime / "state"), "ANTHROPIC_API_KEY": "fake-local-key",
                "ANTHROPIC_AUTH_TOKEN": "fake-local-token", "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{port}",
-               "ANTHROPIC_MODEL": "muse-spark-1.3-contributor", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+               "ANTHROPIC_MODEL": "muse-ember-1.1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
                "DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1", "ENABLE_TOOL_SEARCH": "true", "NO_PROXY": "127.0.0.1,localhost"}
         command = ["/usr/bin/sandbox-exec", "-p", profile, args.claude, "-p", "Run the requested probe.",
                    "--restricted", "--disable-slash-commands", "--setting-sources", "user",

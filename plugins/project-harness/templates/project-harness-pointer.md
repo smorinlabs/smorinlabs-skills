@@ -21,8 +21,12 @@ the top whose first bullet is
 `- **Trunk:** [PROJECTS.md](../PROJECTS.md)` — the back-pointer
 to the trunk — followed by canonical labels (`Spec`, `Design`,
 `Plan`, `Depends on`, `Successor of`, `Tracking`, `Discussion`,
-`Prior art`). Bidirectional links mean a tool that lands on
-either file can navigate to the other without prior knowledge of
-the conventions. See project-audit's references-block format
+`Prior art`, `Features`). When a repo also uses `feature-harness`
+(`FEATURES.md` with `<!-- feature-harness:schema=1 -->`), link
+intended feature impact with plain-text typed IDs
+(`- **Features:** modifies F03-US04, relies on F07-US02`) rather
+than local Markdown file links. Bidirectional links mean a tool that
+lands on either file can navigate to the other without prior knowledge
+of the conventions. See project-audit's references-block format
 (project-audit skill, project-harness plugin) for the full format
 and the discovery helper.

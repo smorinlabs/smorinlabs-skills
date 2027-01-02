@@ -426,3 +426,27 @@ def test_agy_tool_name_excerpt_and_prototype_import(tmp_path):
     imported = import_prototype(raw, {"roots": [], "sources": []})
     conv = next(iter(imported["conversations"].values()))
     assert conv["agent"] == "agy" and conv["source_id"] == "native:agy"
+
+
+def test_borg1_tool_name_excerpt_and_prototype_import(tmp_path):
+    assert collectors.tool_name({"argv0": "/home/alex/.cargo/bin/borg1"}) == "borg1"
+    assert collectors.tool_name({"argv0": "borg1"}) == "borg1"
+
+    transcript = tmp_path / "borg1.jsonl"
+    transcript.write_text("\n".join([
+        json.dumps({"type": "header", "format_version": 5, "session_id": "b1"}),
+        json.dumps({"seq": 1, "ts_ms": 1764064820000, "type": "user_message", "text": "Ship borg1 support"}),
+        json.dumps({"seq": 2, "ts_ms": 1764064850000, "type": "assistant_message",
+                    "blocks": [{"type": "text", "text": "Wired into session-map."}]}),
+    ]) + "\n")
+    metrics = {"excerpt_cache_hits": 0, "excerpts_parsed": 0}
+    got = collectors.text_excerpt(str(transcript), None, False, metrics)
+    assert "user: Ship borg1 support" in got["text"]
+    assert "assistant: Wired into session-map." in got["text"]
+
+    raw = {"projects": [], "sessions": [
+        {"id": "B1", "agent": "borg1", "native_id": "0196a3f2", "title": "borg1 work"}
+    ]}
+    imported = import_prototype(raw, {"roots": [], "sources": []})
+    conv = next(iter(imported["conversations"].values()))
+    assert conv["agent"] == "borg1" and conv["source_id"] == "native:borg1"

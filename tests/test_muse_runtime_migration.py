@@ -309,7 +309,7 @@ def test_prepare_review_then_finish_offline(tmp_path, monkeypatch, mode, event_n
         ["POST", "DELETE"] if mode == "review" else [])
 
 
-@pytest.mark.parametrize("name,turns", [("pr-review", 24), ("followup", 24), ("fix-pr", 16)])
+@pytest.mark.parametrize("name,turns", [("pr-review", 48), ("followup", 48), ("fix-pr", 32)])
 def test_workflow_turn_budget_preserves_job_timeout(name, turns):
     workflow = HELPER.parents[1] / f"workflows/muse-{name}.yml"
     document = yaml.load(workflow.read_text(), Loader=yaml.BaseLoader)

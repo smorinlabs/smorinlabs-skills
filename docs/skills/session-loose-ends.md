@@ -13,6 +13,17 @@ safe), 🟡 Not yet — gated on <what> (with what gates it), or 🔒 Keep (with
 via the `question-walkthrough` engine, executed, and verified ("no change" is
 a failure to investigate, never success).
 
+A quiet availability check loads Brot guidance only on machines with Brot.
+A worker can report completion to the owner, including when a hook or
+handoff was missed. On clients with `handoff-v1` the worker can also request
+responsibility for specific Git objects. Strict ownership leaves cleanup to
+the owner. Balanced ownership accepts a sole owner's assignment or a recorded
+user instruction. Permissive ownership also accepts an evidence-backed claim.
+Consent, fresh Git evidence, and independent safety checks still apply.
+Tracked artifacts stay under Brot. An unavailable registry, a stale plan,
+or a refusal leaves the item in place. The user must approve orphan adoption
+separately. A cleanup warning identifies ignored files that would be lost.
+
 Findings are *gathered* by evidence source but *reported* by what's owed, in
 four ID'd sections split by whether the skill can act: 🧹 cleanup pending and
 📌 committed-but-not-done feed the per-item walkthrough, while ❓ decisions
@@ -33,7 +44,11 @@ ignore), or 🔵 continue.
 
 **Triggers on:** "any loose ends?", "anything to clean up?", "what's dangling
 here?", "tie this off", returning to a thread wanting only the actionable
-state. Not "catch me up" (that's `session-recap`, which stays read-only).
+state. Not "catch me up" (that's `session-recap`, which stays read-only) and
+not auditing all open Rex sessions and windows across the machine
+([session-sweep](session-sweep.md)).
+Use [Session Park](session-park.md) to preserve an unfinished project, verify backups and leave one recovery record before optional cleanup.
+
 **Arguments:** none.
 
 ## Install
@@ -57,8 +72,8 @@ codex plugin add session@smorinlabs-skills
 agy plugin install https://github.com/smorinlabs/smorinlabs-skills/tree/main/plugins/session
 ```
 
-For development, link the cloned skill into `~/.agents/skills` (shared by Codex
-and Antigravity).
+For development, link the cloned skill into `~/.agents/skills` (shared by Codex,
+Antigravity, and borg1; borg1 also loads `~/.borg1/skills`).
 
 ## Example session
 

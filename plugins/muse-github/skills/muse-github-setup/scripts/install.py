@@ -17,6 +17,7 @@ TEMPLATES = SKILL / "templates"
 LEGACY = SKILL / "references/legacy/snapshots.json"
 MANAGED = SKILL / "references/managed/snapshots.json"
 TRIAGE_LEGACY = SKILL / "references/legacy/audit-triage.json"
+TRIAGE_MANAGED = SKILL / "references/managed/audit-triage.json"
 TRIAGE_POLICY = ".github/muse-audit-triage/policy.json"
 TRIAGE_OLD_POLICY = ".opencode/audit-triage/policy.json"
 TRIAGE_FILES = {
@@ -48,12 +49,17 @@ TEMPLATE_FILES = (
 OPTIONAL = {".github/workflows/muse-fix-pr.yml", ".github/muse-ci/fix-settings.json"}
 OLD_POLICY = ".opencode/muse-ci/policy.json"
 NEW_POLICY = ".github/muse-ci/policy.json"
-DEFAULT_MODEL = "muse-spark-1.3-contributor"
+DEFAULT_MODEL = "muse-ember-1.1"
+LEGACY_MODEL = "muse-spark-1.3-contributor"
 MODELS = {
-    "muse-spark-1.3-contributor": "Muse Spark 1.3 Contributor",
+    "muse-ember-1.1": "Muse Ember 1.1",
     "muse-spark-1.3": "Muse Spark 1.3 Standard",
     "muse-wonder-1.0": "Muse Wonder 1.0",
 }
+RETIRED_MODELS = {
+    "muse-spark-1.3-contributor": "Muse Spark 1.3 Contributor",
+}
+ALL_MODELS = {**MODELS, **RETIRED_MODELS}
 
 
 class Conflict(ValueError):
@@ -71,7 +77,14 @@ def destination(root: Path, name: str) -> Path:
 
 
 def with_model(body: str, model: str) -> str:
-    return body.replace(MODELS[DEFAULT_MODEL], MODELS[model]).replace(DEFAULT_MODEL, model)
+    target_name = ALL_MODELS[model]
+    if LEGACY_MODEL in body or RETIRED_MODELS[LEGACY_MODEL] in body:
+        return body.replace(RETIRED_MODELS[LEGACY_MODEL], target_name).replace(LEGACY_MODEL, model)
+    return body.replace(MODELS[DEFAULT_MODEL], target_name).replace(DEFAULT_MODEL, model)
+
+
+def active_model(model: str | None) -> str | None:
+    return model if model in MODELS else None
 
 
 def render(body: str, organization: str, model: str) -> str:
@@ -87,7 +100,7 @@ def policy_model(root: Path, name: str) -> str | None:
         model = model.removeprefix("model_api/")
     except (ValueError, KeyError, TypeError, AttributeError) as error:
         raise Conflict(f"Cannot determine model from {name}; reconcile its policy") from error
-    if model not in MODELS:
+    if model not in ALL_MODELS:
         raise Conflict(f"Unknown model in {name}; reconcile its policy")
     return model
 
@@ -150,7 +163,7 @@ def plan(root: Path, organization: str, with_fixes: bool = False, model: str | N
         raise Conflict("Legacy policy is missing; cannot preserve its model")
     if model is None and legacy_model and installed_model and legacy_model != installed_model:
         raise Conflict("Legacy and new policy models conflict; select --model explicitly after review")
-    selected = model or legacy_model or installed_model or DEFAULT_MODEL
+    selected = model or active_model(legacy_model) or active_model(installed_model) or DEFAULT_MODEL
     # Preserve the optional fix workflow across migration and repeated installs.
     with_fixes = (with_fixes or destination(root, ".github/workflows/opencode-fix-pr.yml").exists()
                   or destination(root, ".github/workflows/muse-fix-pr.yml").exists())
@@ -171,13 +184,21 @@ def plan(root: Path, organization: str, with_fixes: bool = False, model: str | N
     for name in TEMPLATE_FILES:
         if not with_fixes and name in OPTIONAL:
             continue
-        body = render((TEMPLATES / name).read_bytes().decode("utf-8"), organization, selected)
+        template = (TEMPLATES / name).read_bytes().decode("utf-8")
+        body = render(template, organization, selected)
         target = destination(root, name)
         current = target.read_bytes().decode("utf-8") if target.exists() else None
         if current is not None and current != body and name not in recognized:
-            known = installed_model is not None and any(
-                current == render(old, organization, installed_model)
-                for old in previous.get(name, [])
+            known = (
+                not legacy_present
+                and installed_model is not None
+                and (
+                    current == render(template, organization, installed_model)
+                    or any(
+                        current == render(old, organization, installed_model)
+                        for old in previous.get(name, [])
+                    )
+                )
             )
             if not known:
                 raise Conflict(f"Existing {name} differs; preserve it and prepare a reviewed update")
@@ -238,11 +259,17 @@ def triage_render(body: str, organization: str, model: str, activation: str) -> 
     return render(body, organization, model).replace("__MUSE_TRIAGE_ENABLED__", activation)
 
 
+def triage_render_target(name: str, body: str, organization: str, model: str, activation: str) -> str:
+    if name == ".github/scripts/muse_audit_triage.py":
+        return body.replace("__MUSE_ORG__", organization).replace("__MUSE_TRIAGE_ENABLED__", activation)
+    return triage_render(body, organization, model, activation)
+
+
 def triage_snapshot_matches(current: str, variants: list, organization: str,
                             model: str, activation: str) -> bool:
     # Private installation variants are identified without publishing their contents.
     canonical = current.replace(organization, "__MUSE_ORG__").replace(activation, "__MUSE_TRIAGE_ENABLED__")
-    canonical = canonical.replace(MODELS[model], MODELS[DEFAULT_MODEL]).replace(model, DEFAULT_MODEL)
+    canonical = canonical.replace(ALL_MODELS[model], RETIRED_MODELS[LEGACY_MODEL]).replace(model, LEGACY_MODEL)
     digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     return any(
         current == triage_render(variant, organization, model, activation)
@@ -257,6 +284,8 @@ def triage_plan(root: Path, organization: str, model: str | None = None,
     """Migrate an explicitly requested audit job without installing PR reviews."""
     if not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?", organization):
         raise Conflict("organization must be the actual GitHub organization login")
+    if model is not None and model not in MODELS:
+        raise Conflict("Unsupported audit-triage model")
     old = destination(root, TRIAGE_OLD_POLICY)
     new = destination(root, TRIAGE_POLICY)
     if not old.exists() and not new.exists():
@@ -267,7 +296,7 @@ def triage_plan(root: Path, organization: str, model: str | None = None,
         raise Conflict("Legacy audit triage exists; use --migrate-opencode after reviewing the cutover")
     installed_name = TRIAGE_OLD_POLICY if old.exists() else TRIAGE_POLICY
     existing_model = policy_model(root, installed_name)
-    selected = model or existing_model
+    selected = model or active_model(existing_model) or DEFAULT_MODEL
     if selected not in MODELS:
         raise Conflict("Unsupported audit-triage model")
     policy = json.loads(destination(root, installed_name).read_bytes().decode("utf-8"))
@@ -285,6 +314,7 @@ def triage_plan(root: Path, organization: str, model: str | None = None,
     changes: dict[str, str | None] = {}
     recognized: set[str] = set()
     snapshots = json.loads(TRIAGE_LEGACY.read_bytes().decode("utf-8"))
+    previous_triage = json.loads(TRIAGE_MANAGED.read_bytes().decode("utf-8"))
     if old.exists():
         for name, variants in snapshots.items():
             path = destination(root, name)
@@ -301,12 +331,23 @@ def triage_plan(root: Path, organization: str, model: str | None = None,
             if name not in TRIAGE_FILES and destination(root, name).exists():
                 raise Conflict(f"Obsolete audit-triage file remains: {name}; reconcile before updating")
     for name, source in TRIAGE_FILES.items():
-        body = triage_render((TEMPLATES / source).read_bytes().decode("utf-8"), organization, selected, activation)
+        template = (TEMPLATES / source).read_bytes().decode("utf-8")
+        body = triage_render_target(name, template, organization, selected, activation)
         path = destination(root, name)
         current = path.read_bytes().decode("utf-8") if path.exists() else None
         if current is not None and current != body and name not in recognized:
-            expected = triage_render((TEMPLATES / source).read_bytes().decode("utf-8"), organization, existing_model, activation)
-            if current != expected:
+            known = (
+                not old.exists()
+                and existing_model is not None
+                and (
+                    current == triage_render_target(name, template, organization, existing_model, activation)
+                    or any(
+                        current == triage_render(prev, organization, existing_model, activation)
+                        for prev in previous_triage.get(name, [])
+                    )
+                )
+            )
+            if not known:
                 raise Conflict(f"Existing {name} differs; preserve it and prepare a reviewed update")
         if current != body:
             changes[name] = body
@@ -367,10 +408,12 @@ def main() -> int:
         if args.audit_triage:
             if args.with_fixes:
                 raise Conflict("--audit-triage is separate from --with-fixes review installation")
-            selected = args.model or policy_model(root, TRIAGE_OLD_POLICY) or policy_model(root, TRIAGE_POLICY)
+            existing = policy_model(root, TRIAGE_OLD_POLICY) or policy_model(root, TRIAGE_POLICY)
+            selected = args.model or active_model(existing) or DEFAULT_MODEL
             changes = triage_plan(root, args.organization, args.model, args.codeowner, args.migrate_opencode)
         else:
-            selected = args.model or policy_model(root, OLD_POLICY) or policy_model(root, NEW_POLICY) or DEFAULT_MODEL
+            existing = active_model(policy_model(root, OLD_POLICY)) or active_model(policy_model(root, NEW_POLICY))
+            selected = args.model or existing or DEFAULT_MODEL
             changes = plan(root, args.organization, args.with_fixes, args.model, args.codeowner, args.migrate_opencode)
         for name, content in changes.items():
             print(("delete " if content is None else "update " if (root / name).exists() else "create ") + name)

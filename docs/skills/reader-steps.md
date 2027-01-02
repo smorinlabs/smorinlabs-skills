@@ -7,25 +7,35 @@ verification handoffs, or work the user claimed for themselves — those
 actions are rendered as a delineated, self-contained block toward the
 response's end.
 
-The block is bounded by a blockquote rail (the container) with horizontal
-rules separating header, steps, and footer. It binds to what it completes by
-exact tracked ID and title, numbers its steps with a stable tag (`RB.1`) so
-they stay referenceable across turns, and groups them by surface — ⌨️
-terminal, 🌐 browser, 🖥️ desktop or system UI, 📱 phone, 🖐️ physical world —
-under merged dividers that carry the group's intent. Each step is titled by
-its **outcome** (never echoing a button label), with the literal command or
-UI path below it and a `✓` verification line under that; `mono` means type
-it, **bold** means click it, `▸` is one navigation hop.
+The block frames prose, headers, dividers, and `✓` lines inside a blockquote
+rail with horizontal rules separating header, steps, and footer — and **breaks
+out of the blockquote** (with blank lines above and below) for every
+copy-pasteable payload so terminal TUIs never inject `│` gutters into
+commands, URLs, or snippets. It binds to what it completes by exact tracked ID
+and title, numbers its steps with a stable tag (`RB.1`) so they stay
+referenceable across turns, and groups them by surface — ⌨️ terminal, 🌐
+browser, 🖥️ desktop or system UI, 📱 phone, 🖐️ physical world — under merged
+dividers that carry the group's intent. Each step is titled by its **outcome**
+(never echoing a button label), with copyable commands in flush-left fenced
+`sh` blocks (≤~76-char lines wrapped cleanly with `\` or trailing `|` / `&&`,
+no `$` prompts or `#` comments, split before `<PLACEHOLDER>` dependencies, and
+repeated placeholders bound once on line 1), literal `https://` URLs on their
+own bare unquoted lines, and a `✓` verification line under that (with active
+verify commands broken out into their own `sh` blocks); `mono` means type it,
+**bold** means click it, `▸` is one navigation hop.
 
 Every step also carries its **address** — where the reader starts. Browser
-steps give the literal deep-link URL rather than a description of where the
-page lives; terminal steps give the working directory (on the group divider
-when a whole group shares one) and an executable that resolves, meaning a
-bare command name only when PATH was actually confirmed and otherwise a full
-path or a runner invocation; desktop and phone steps name the app and how it
-opens. Placeholders the reader must substitute say where their value comes
-from, and an address that can't be sourced is stated as a known gap rather
-than guessed.
+steps give the literal `https://` deep-link URL on its own bare line rather
+than a description of where the page lives; terminal steps omit the directory
+when commands are genuinely cwd-independent, and when cwd matters they name it
+and include a copy-pasteable `cd` (quoting paths with spaces, `~` outside
+quotes) alongside an executable that resolves — a bare command name only when
+PATH was actually confirmed and otherwise a full path or a runner invocation;
+desktop and phone steps name the app and how it opens. Multiple UI form values
+get one backticked field per bullet, while long or multi-line paste values
+break out into fenced blocks. Placeholders the reader must substitute say
+where their value comes from, and an address that can't be sourced is stated
+as a known gap rather than guessed.
 
 It scales: a single step collapses to one inline line with no frame at all;
 two or three steps on one surface drop the rules and dividers; eight or more

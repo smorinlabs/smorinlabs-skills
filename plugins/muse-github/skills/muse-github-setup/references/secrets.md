@@ -16,11 +16,14 @@ does not send this key to Anthropic. Sources:
 [Meta configuration](https://dev.meta.ai/docs/coding-agents),
 [bearer gateway action recipe](https://code.claude.com/docs/en/llm-gateway-connect#github-actions).
 
-Preserve the model/tier in existing policy. A fresh default is
-`muse-spark-1.3-contributor`, whose content may be used for training. A private
-repository without an established tier choice requires a specific owner decision;
-recommend the standard `muse-spark-1.3` tier. Do not infer consent from a public
-repository's choice. Verify current tier terms when that decision is needed:
+Preserve an established active model in existing policy. Meta retired
+`muse-spark-1.3-contributor` and `muse-spark-1.2-contributor` from the Model API
+on December 16, 2026; all remaining Model API models run in Standard mode
+(content is not used for training). A fresh install defaults to `muse-ember-1.1`;
+the other supported models are `muse-spark-1.3` and `muse-wonder-1.0`. Upgrading
+off the retired contributor ID or installing on a private repository still needs
+an owner decision on model choice and billing. Verify current rates and terms
+when that decision is needed:
 [Meta pricing/data-use policy](https://dev.meta.ai/docs/pricing-rate-limits).
 
 ## Optional secret-manager provisioner

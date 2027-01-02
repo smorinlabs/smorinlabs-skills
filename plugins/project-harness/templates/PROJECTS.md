@@ -1,3 +1,4 @@
+<!-- project-harness:schema=1 -->
 # Projects
 
 Index of every project in this repo. Per-project files live in
@@ -26,7 +27,11 @@ file plus those.
   schema without prior knowledge of the conventions.
 - Every non-`[?]` per-project file has a `**References**` block at
   the top whose first bullet is `- **Trunk:** [PROJECTS.md](../PROJECTS.md)`,
-  the back-pointer to this file. Bidirectional schema.
+  the back-pointer to this file. Bidirectional schema. When the repo also
+  tracks product features (`FEATURES.md` with `<!-- feature-harness:schema=1 -->`),
+  reference intended feature impact as plain-text typed IDs
+  (`- **Features:** modifies F03-US04, relies on F07-US02`) in slot 10 after
+  `Prior art`.
 - One trunk row per file; one file per trunk row.
 - Status glyph mirrors the rolled-up state of the per-project file.
 - Flip task checkboxes immediately as each task lands (no batching).

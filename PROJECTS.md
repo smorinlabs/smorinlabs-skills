@@ -401,7 +401,9 @@ started): cache tier, primarily for remote facts.
 
 ---
 
-## [ ] Project P23: repo-finder phase 2 — remote-only TTL cache (plugin v0.3.0; shrinks after P24 — search-filtered find no longer needs org-list caching)
+## [>] Project P23: repo-finder phase 2 — remote-only TTL cache (plugin v0.3.0; shrinks after P24 — search-filtered find no longer needs org-list caching)
+**Replaced by P90**: an optional repo index answers the same lookups and also finds repos by meaning.
+
 **Goal**: Cache the one thing v1 still fetches live from the network: gh org repo listings.
 Store per-org as `$XDG_CACHE_HOME/repo-finder/orgs/<org>.json` with a `fetched_at` stamp;
 config gains `[cache] enabled = true` / `ttl_hours = 24`; R5.9 controls `--refresh` (force
@@ -2779,3 +2781,319 @@ passed.
 - [x] [P76-T03] Refresh `docs/skills/session-spinoff.md`, `README.md`, and `plugins/session/plugin.meta.toml` (`0.19.1` → `0.20.0`), and regenerate manifests (`just gen`).
 - [x] [P76-TS01] Unit tests in `tests/test_session_spinoff.py` covering `--monitor-only`, trust/permission/auth screen classification across all four agents, stale-scrollback ignoring, and deterministic `watch_pane` state transitions.
 - [x] [P76-TS02] Repository checks: 1,755 tests passed, 4 platform skips; generator and naming checks passed. Claude Code and Codex deep-load checks and headless dry-run E2E smoke tests passed.
+
+
+## [x] Project P77: session-spinoff optional --yolo and --trust flags (session 0.20.0 → 0.21.0)
+
+**Goal**: Add optional `--yolo` (full permission+sandbox bypass across all four
+agents, implying `--trust`) and `--trust` (session-scoped CLI folder trust
+where supported) to `session-spinoff`, strictly opt-in and never mutating
+global agent config files.
+
+### Tests & Tasks
+
+- [x] [P77-T01] Add `--yolo` (implying `--trust`) and `--trust` to `scripts/spinoff-plan` argument parsing and `build_commands` across `claude`, `codex`, `muse`, and `agy` (`codex -c`, `muse --trust-workspace`/`--yolo`, `agy --settings`, plus `cli_trust_applied`/`cli_trust_note` metadata for `claude`).
+- [x] [P77-T02] Update `session-spinoff` `SKILL.md` (`argument-hint`, contract, per-agent flag table, receipt format, and Red Flags) while keeping step 9 Rex kickoff watching active.
+- [x] [P77-T03] Refresh `docs/skills/session-spinoff.md`, `README.md`, and `plugins/session/plugin.meta.toml` (`0.20.0` → `0.21.0`), and regenerate manifests (`just gen`).
+- [x] [P77-TS01] Unit tests in `tests/test_session_spinoff.py` covering `--yolo` / `--trust` parsing, bare `--` escaping, all four agents' argv generation, multi-dir trust (`launch_dir` ≠ `worktree`), path escaping, invalid types, and CLI round-trip.
+- [x] [P77-TS02] Live PTY verification of `agy --settings '{"trustedWorkspaces":[...]}'` and `codex -c 'projects={"<dir>"={trust_level="trusted"}}'` on fresh git dirs (including dotted paths) plus `claude --dangerously-skip-permissions --settings '{"sandbox":{"enabled":false}}'`; repository checks (`1,771 passed, 4 skipped`, `just gen-check`, `just check-names`); deep cross-harness skill verification passed across Claude Code, Codex, Muse, and Antigravity; headless dry-run E2E smoke tests passed on Claude Code (`--codex --yolo`) and Codex (`--agy --trust`).
+
+
+## [x] Project P78: Add borg1 support across plugins/session (session 0.21.0 → 0.22.0)
+
+**Goal**: Add first-class `borg1` support across the `session` plugin — launching
+via `session-spinoff` (`--borg1`, `--trust`, `--yolo`), discovering sessions and
+live processes via `session-agent-list` (`session-inventory` `0.4.0`) and
+`session-map`, relocating running `borg1` tabs via `session-move`, and digesting
+`borg1` JSONL transcripts via `session-recap` and `session-handoff`.
+
+### Tests & Tasks
+
+- [x] [P78-T01] Extend `session-spinoff` (`scripts/spinoff-plan` + `SKILL.md` + `docs/skills/session-spinoff.md`) with `--borg1` (`borg1 -i`, `--trust`, `--dangerously-skip-permissions`).
+- [x] [P78-T02] Extend `session-agent-list` (`scripts/session-inventory` `0.4.0`, `SKILL.md`, `references/format-spec.md`, `docs/session-inventory-cli.md`, `docs/skills/session-agent-list.md`) with `scan_borg1` (v1–v5 JSONL metadata + incremental cache, `/rename` `resume_by_name`, fork/rewind lineage, `~/.borg1/run/<pid>.json` and `--resume` liveness).
+- [x] [P78-T03] Extend `session-move`, `session-recap` (`transcript_digest.py`), `session-handoff`, and `session-map` (`collect.py` + `migrate.py`) with `borg1` identity, turn-end detection, transcript parsing, and docs.
+- [x] [P78-T04] Bump `plugins/session/plugin.meta.toml` (`0.21.0` → `0.22.0`), update `README.md` and `docs/skills/session-*.md`, and regenerate manifests (`just gen`).
+- [x] [P78-TS01] Add unit and cache tests for `borg1` across `test_session_spinoff.py`, `test_session_move.py`, `test_session_inventory.py`, `test_session_inventory_cache.py`, `test_transcript_digest.py`, and `test_session_map.py`.
+- [x] [P78-TS02] Repository checks (`1,784 passed, 4 skipped`, `just gen-check`, `just check-names`) and deep cross-harness skill verification across Claude Code, Codex, Muse, Antigravity, and `borg1` (`0` errors; `borg1 2.2.0` static + deep passed with `0` findings across all 8 session skills).
+
+
+## [x] Project P79: Add session-chain skill to plugins/session (session 0.22.0 → 0.23.0)
+
+**Goal**: Add `session-chain` to `plugins/session` for creating, running,
+monitoring, pausing, resuming, and closing out multi-link serial chains of
+coding-agent sessions in Rex, backed by a deterministic stdlib Python ≥ 3.12
+controller (`scripts/chain-ctl`), lean external state, startup-barrier
+launches, verifiable check and merge receipts, cross-model read-only review
+fallbacks, deferred worktree pruning, and verified single-pane tab closeout.
+
+### Tests & Tasks
+
+- [x] [P79-T01] Author `plugins/session/skills/session-chain/` (`SKILL.md`, `scripts/chain-ctl`, `references/cli-interface.md`, `references/link-protocols.md`, `references/watchdog-and-recovery.md`, `templates/CHAIN.md.tmpl`, `templates/link-brief.md.tmpl`).
+- [x] [P79-T02] Tighten neighbor trigger boundaries (`session-spinoff`, `session-handoff`), bump `plugins/session/plugin.meta.toml` (`0.22.0` → `0.23.0`), update `plugins/session/CONFORMANCE.md`, `README.md`, and `docs/skills/session-chain.md`, and regenerate manifests (`just gen`).
+- [x] [P79-TS01] Comprehensive isolated offline + contract-faithful Rex regression suite in `tests/test_session_chain.py` (`48 passed`, synthetic fixtures only, plus live 7-step E2E smoke test through local Rex `0.1.0-preview.14`).
+- [x] [P79-TS02] Repository checks (`1,832 passed, 4 skipped`, `just gen-check`, `just check-names`, `claude plugin validate .`, static privacy/placeholder scans), deep cross-harness verification across Claude Code, Codex, Muse, and Antigravity (`0` errors, `0` deep findings), headless Codex `--dry-run` E2E smoke test (`preview_first_link: P01`, zero writes), and two cross-model adversarial reviews (Design Review #1 + Post-Build Review #2, all Critical/Important findings resolved and `APPROVE`d).
+
+## [x] Project P80: Add session-observe skill to plugins/session (session 0.23.0 → 0.24.0)
+
+**Goal**: Add `session-observe` to `plugins/session` for continuously observing
+running coding-agent panes in Rex (defaulting to all sibling windows in the
+current Rex session, with subset, `--all`, and `--discover-pending` options),
+unblocking routine permission prompts and obvious defaults through an
+`O1`–`O6` fail-closed Python helper (`scripts/session-observe`) with hybrid
+approval policy (Option 1 for shell commands, Option 2 conversation-scoped for
+narrow bookkeeping tools; opt-in verified PR/merge approvals), printing exact
+session/window/command/selection receipts on every approval and objective
+completion evidence on every finished window, and automatically stopping once
+all watched work is verified complete and cleaned up.
+
+### Tests & Tasks
+
+- [x] [P80-T01] Author `plugins/session/skills/session-observe/` (`SKILL.md`, `references/accuracy-guarantees.md`, `references/prompt-patterns.md`, `scripts/session-observe`, `scripts/session_observe/{cli,rex_io,prompts,approve,done,wait}.py`).
+- [x] [P80-T02] Update `plugins/session/plugin.meta.toml` (`0.23.0` → `0.24.0`), `plugins/session/CONFORMANCE.md`, `README.md`, and `docs/skills/session-observe.md`, and regenerate manifests (`just gen`).
+- [x] [P80-TS01] Isolated offline unit & contract suite in `tests/test_session_observe.py` (`26` tests covering CLI contract, `O1` pre-send fingerprint/cursor lock, `O2` hybrid/option1/option2/merge/destructive policies, `O3` fail-closed completion gate, `O4` CWD hazard & self-isolation, `O5` degraded-probe honesty, `O6` receipts & `kqueue` wait) plus live read-only smoke verification against local Rex.
+- [x] [P80-TS02] Full repository `just ci-local` (`gen-check`, `1,859 passed, 4 skipped` in `pytest`, `claude plugin validate .`, `static-checks`), authoring reference-hygiene self-check + standalone destination copy test, dev placements across Claude Code and Codex, cross-tool verification (`claude-code` static + deep `0` findings; `codex` static `0` errors; `agy plugin validate` `10 skills`, `0` warnings on `session-observe`), and headless fresh-session read-only E2E smoke tests on both Claude Code (`resolve` + `scan --monitor-only` across 7 live Rex tabs, zero keys sent) and Codex 0.178.0 (`SKILL.md` + `scripts/session-observe --version` & `scan --help`). Post-merge plan: fast-forward main, repoint dev symlinks, and ship via `skill-harness-release`.
+
+
+## [x] Project P81: Add session-sweep skill to plugins/session (session 0.24.0 → 0.25.0)
+
+**Goal**: Add `session-sweep` to `plugins/session` for auditing all open Rex
+sessions, windows, and hosted coding-agent panes into verified, globally
+numbered 6-bucket action tables and executing user-selected closes, cleanups,
+or merges by number — powered by a deterministic read-only stdlib Python
+collector (`scripts/session-sweep`), lightweight repo-clustered semantic-only
+subagents that never duplicate git/GitHub/`brot` probes, and six hard
+fail-closed accuracy guarantees (`G1`–`G6`).
+
+### Tests & Tasks
+
+- [x] [P81-T01] Author `plugins/session/skills/session-sweep/` (`SKILL.md`, `references/accuracy-guarantees.md`, `references/subagent-brief.md`, `references/execution-actions.md`, `scripts/session-sweep`, `scripts/session_sweep/{collect,verify,fresh,cli}.py`).
+- [x] [P81-T02] Carve neighbor trigger boundaries (`session-agent-list`, `session-map`, `session-loose-ends` + their `docs/skills/` pages, plus cross-link to `session-observe`), write `docs/skills/session-sweep.md`, update `plugins/session/plugin.meta.toml` (`0.24.0` → `0.25.0`), `plugins/session/CONFORMANCE.md` (§4), and `README.md`, and regenerate manifests (`just gen`).
+- [x] [P81-TS01] Isolated offline unit & contract suite in `tests/test_session_sweep.py` (`18` tests covering CLI contract, Tier-0 rules, repo clustering, accuracy guarantees `G1`–`G6`, freshness drift detection, and `.patch` backup creation) plus live read-only smoke test against local Rex (`19` sessions, `38` windows, `15/15` GraphQL repos, `86` `brot.db` records).
+- [x] [P81-TS02] Full repository `just ci-local` (`gen-check`, `pytest`, `claude plugin validate .`, `static-checks`), authoring reference-hygiene self-check, dev placements across Claude Code and Codex, and `skill-quality` gate on `session-sweep` plus all 3 touched neighbors.
+
+
+## [x] Project P82: Add feature-harness plugin and project-harness feature integration (feature-harness 0.1.0, project-harness 0.3.0 → 0.4.0)
+
+**Goal**: Add a sibling `feature-harness` plugin for tracking a product's living
+functional contract (`FEATURES.md` + `features/F<NN>-<slug>.md`) focused on
+what users can do and why (user stories, behavioral guarantees, deprecations,
+sunsets, and durable per-story retirement without internal implementation
+details), with minimal required fields plus explicit per-feature and per-repo
+opt-out markers, and update `project-harness` to reference and use features
+opportunistically via schema-gated plain-text typed IDs.
+
+### Tests & Tasks
+
+- [x] [P82-T01] Author `plugins/feature-harness/` (`plugin.meta.toml`, templates, `feature-researcher`, `_conventions.md`, `_bootstrap.md`, `feature-catalog`, `feature-add`, `feature-refine`, `feature-audit` + deterministic stdlib `validate_features.py`, and positive/negative trigger evals).
+- [x] [P82-T02] Update `plugins/project-harness/` (`0.3.0` → `0.4.0`) with schema-gated plain-text `**Features:**` references in slot 10 (`references-block.md`, `project-refine`, `project-next`, `project-audit`, `project-auditor`, `using-project-harness`, `bootstrap.md`, and templates).
+- [x] [P82-T03] Add per-skill docs (`docs/skills/feature-*.md`), refresh `docs/skills/project-*.md`, update `README.md`, and regenerate platform manifests (`just gen`).
+- [x] [P82-TS01] Add `tests/test_feature_harness.py` covering minimal contracts, per-feature `Not applicable`/`N/A` and repo-level `unused_fields` opt-outs, orthogonal lifecycle states, splits/merges/cycles, partial story retirement, decoupled project completion, schema gating, branch ID collisions, template destination hygiene, and `session-map` non-regression.
+- [x] [P82-TS02] Repository checks (`just ci-local`, `just check-names`, `agy plugin validate`), deep cross-harness load verification across Claude Code, Codex, Muse, Antigravity, and `borg1`, and headless Codex E2E smoke test.
+
+
+## [x] Project P83: Hand brot-tracked cleanup to brot in pr-merge-flow and session-loose-ends (repo-hygiene 0.18.1 → 0.19.0, session 0.25.0 → 0.26.0)
+
+**Goal**: When `brot` is installed, worktrees, branches, and PRs that brot
+tracks are cleaned through `brot object clean` (and merged PR objects through
+`brot reconcile --open-only`), never through raw `git worktree remove`,
+`git branch -d`, `git push origin --delete`, or `gh pr close`. Without brot,
+and for untracked items, behavior is unchanged. Source: the brot Level 2
+retrospective audit (`smorinlabs/bitrot-sanitation-skill`
+`evals/level2/retrospective-audit-report.md`), root causes 1 (`pr-merge-flow`
+§9 raw-delete takeover, 80 misses, 42.6%) and 5 (`session-loose-ends`
+routing, 1 miss), recommendation 2.
+
+**Out of Scope**
+- Any skill description (the brot skill's description is changed separately).
+- brot itself and its `[guard]` config.
+- Releasing.
+
+### Tests & Tasks
+
+- [x] [P83-TS01] Add eight acceptance traces to `pr-merge-flow/references/validation-scenarios.md`: tracked worktree plus dependent branch, brot absent or item untracked, tracked local branch with untracked remote branch, orphan versus live owner, unknown tracking (failed status or same-name worktree at a different resolved path), refusal or changed plan at the pre-execution re-run, still-active PR or deleted-branch object via reconcile, and an already quarantined or cleaned item.
+- [x] [P83-T01] `pr-merge-flow` §9: read-only `brot status --repo <repo> -o json` lookup with same-kind locator matching (realpath for paths, ref name for branches, local and remote never crossed), one route per item (untracked, already clean, reconcile, tracked, tracking unknown → blocked), a `K401`/`orphaned` ownership table, adoption only on a per-ID selection, `brot reconcile --open-only` (adopt-first for orphans, empty change set reported as a no-op) and `brot sweep` treated as broad commands, a pre-execution dry-run re-run, a no-force refusal rule, a Red Flags row, and a See also entry. Step 7's `delete-branch` preference is handled in P83-T04.
+- [x] [P83-T02] `session-loose-ends`: brot-tracking probe nested under step 1's working state, brot routing in step 2 with the same ownership table, a reconcile release condition, the `-d`/`-D` guidance scoped to untracked branches while the `origin/<default>` ancestry check still applies, the brot-orphan exception to the keep-other-sessions rule, brot execution and verification in step 5, two Red Flags rows, and a See also entry.
+- [x] [P83-T03] Refresh `docs/skills/pr-merge-flow.md` and `docs/skills/session-loose-ends.md`, bump both plugins, and regenerate manifests (`just gen`).
+- [x] [P83-TS02] Repository checks (`just all`: 1950 passed, 4 skipped; `just static-checks`), cross-tool static load verification on Claude Code and Codex for both skills, and a `skill-quality` gate pointed at the worktree paths with an independent `skill-reviewer` pass. Its findings were applied; the step 7 `delete-branch` finding was resolved by the owner's decision in P83-T04.
+- [x] [P83-T04] Owner decision (2026-12-20): step 7 defers a `delete-branch` preference to step 9 when brot tracks the PR's local branch, its remote branch, or its worktree, or their tracking is unknown, so `gh pr merge --delete-branch` never deletes them with `git worktree remove` and `git branch -D` outside brot. In step 9, the preference selects the C items for that branch, its worktree, and its remote branch; adopting an orphan still needs its own selection.
+- [x] [P83-T05] Owner decision (2026-12-20): "never force" is the default, not a ban. Both skills run `brot object clean <obj> --force-agent --override <key> --reason "<the user's request>"` when the user explicitly asks to override a named refusal on a named item; never-overridable keys stay blockers, and `--mode hard` and raw Git deletes stay off.
+- [x] [P83-T06] Both skills show every gitignored path a tracked clean's dry-run plan lists (its `ignored` list), with any summary brot gives, under a warning in the item's entry, and say whether brot archives it. The configurable brot-side handling (stateful files archived locally then deleted by default, nested repos `delete-clean` by default, same rule in `sweep` and `status`) is a separate brot change.
+- [x] [P83-TS03] Add three acceptance traces: a user-requested override of a named refusal, a `delete-branch` preference deferred to step 9 for tracked items, and gitignored content listed under a warning.
+- [x] [P83-T07] PR review fixes (cycle 1): `session-loose-ends` offers an orphan's reconcile row with adoption as its first step and checks the change set after adoption; one shared reconcile row (or C item) names every object one reconcile run touches; the pre-execution re-run uses the item's own dry run (`brot reconcile --open-only --dry-run` for reconcile items); a user-requested override is previewed with `--dry-run` before it runs; step 7's guard also covers a tracked remote branch.
+
+## [~] Project P84: Make session-chain sturdier and less rigid (session 0.26.0 → 0.28.0)
+
+**Goal**: A chain no longer stops for reasons that need no decision, and review
+effort matches what the worker wrote. Source: a chain that filled the disk
+because finished agents never exit, so `prune` removed nothing, then stayed
+blocked for more than 29 hours. Owner decision (2026-12-22): fix the mechanical
+faults first (phase 1), then pilot looser review rules on one link (phase 2).
+
+**Out of Scope**
+- Raising review round caps (except the one merge round in T08), worker self-unblock, or automatic review clearance.
+- Any gate on removing a whole worktree.
+- `pr-merge-flow` changes (separate owner decision, still open).
+- Releasing.
+
+### Tests & Tasks
+
+Phase 1: mechanical fixes
+
+- [x] [P84-TS01] Add `tests/test_session_chain_sturdiness.py`: reclaim with a live agent, refusal after any change to the worktree, low disk on `next` and `resume`, working recovery commands, renames, split patches, and reviewer login checks.
+- [x] [P84-T01] `prune` deletes `target/` from finished, merged links whose agent is still open, after the same identity, commit, lock, and cleanliness checks as worktree removal.
+- [x] [P84-T02] `next` and `resume` check free space (`min_free_disk_gib`), reclaim when low, then refuse and leave the link `todo`.
+- [x] [P84-T03] `environment` blocker code, printed recovery commands on `block` and `status`, and repeated block alerts at growing gaps.
+- [x] [P84-T04] Rename-aware review diffs, oversized patches split into parts, and one consistent coverage rule.
+- [x] [P84-T05] Reviewer login check at each launch.
+- [x] [P84-T06] Skill references, templates, `docs/skills/session-chain.md`, conformance record, plugin version, and generated manifests.
+- [x] [P84-TS02] Repository checks and adversarial review by Codex and Claude before merge.
+
+Phase 2: judgment pilot on one link
+
+- [x] [P84-T11] `review_rules` switch per link (`standard` by default), so the phase 2 rules reach only the pilot link.
+- [x] [P84-TS04] Add `tests/test_session_chain_judgment.py`, including that no pilot rule clears a commit without a PASS on it.
+- [x] [P84-T07] Core-purpose test before fixing a finding, with a warning when owner pre-approvals contradict it.
+- [x] [P84-T08] After merging the default branch, review authored commits plus the conflict resolution, with one bounded round beyond the cap.
+- [x] [P84-T09] Size signals no longer trigger the early stop; decision blocks ask every question at once.
+- [x] [P84-T10] Malformed reviewer replies and one same-reviewer re-judgment of an unchanged commit (preventive; not seen in the source run).
+- [ ] [P84-TS03] Pilot on one link and record the result before wider use.
+
+## [~] Project P85: Clean up finished session-chain links automatically (session 0.28.0 → 0.29.0)
+
+**Goal**: Once a later link has started, the chain ends each finished link's
+idle agent, removes its worktree and branch, and closes its tab. Source: five
+merged links whose agents never exited had to be cleaned up by hand. Owner
+decision (2026-12-27): everything automatic, on by default for new chains, with
+a setting to turn it off.
+
+**Out of Scope**
+- Turning it on for chains that already exist.
+- Running `senv` before launching `muse` or `borg1` workers (separate owner decision; added in P87).
+- Cleanup when the caller runs in Codex, which cannot identify its own tab.
+
+### Tests & Tasks
+
+- [x] [P85-TS01] Add `tests/test_session_chain_cleanup.py`: the whole sweep, a draft put back exactly, busy, menu, split, and reused tabs, unsaved work, unsaved history, policy off, and closeout.
+- [x] [P85-T01] End a finished idle agent through `/exit`, submitted only when the input box holds exactly that text.
+- [x] [P85-T02] Save the tab history before the exit and again after it, then close the tab.
+- [x] [P85-T03] `cleanup_finished` policy, `--keep-finished`, and a second `prune` before `complete`.
+- [x] [P85-T04] Treat listed tool caches such as `__pycache__` as disposable at any depth.
+- [x] [P85-T05] Skill references, templates, `docs/skills/session-chain.md`, conformance record, plugin version, and generated manifests.
+- [x] [P85-TS02] Run a throwaway chain on real Rex with an idle agent, one holding a draft, and a busy one.
+- [x] [P85-TS03] Repository checks, three adversarial Codex reviews with their findings fixed or recorded as known limits, and draft and exit checks on live `claude`, `codex`, `agy`, `muse`, and `borg1`.
+- [ ] [P85-TS04] Merge, then watch the first real chain that uses cleanup.
+
+
+## [x] Project P86: Ask about launch permissions in session-spinoff (session 0.29.0 → 0.30.0)
+
+Ask about permissions alongside the Rex session, agent and launch directory.
+An explicit choice skips the permissions question. Startup monitoring remains
+independent of the chosen mode.
+
+### Tests & Tasks
+
+- [x] [P86-T01] Offer Standard (`--no-yolo`), Trust workspace (`--trust`) and YOLO (`--yolo`). Recommend Standard and require explicit consent for trust or bypass.
+- [x] [P86-T02] Distinguish an unanswered question from Standard in `spinoff-plan`. Reject conflicting flags and unresolved modes. Preserve existing per-agent commands and plans that use boolean fields.
+- [x] [P86-T03] Report the selected mode in dry runs and launch receipts. Update the skill guide, README and generated plugin manifests.
+- [x] [P86-TS01] Test the four questions, flag combinations, literal flags after `--`, and command generation for all three modes across all five agents.
+
+
+## [~] Project P87: Run a command before each session-chain agent (session 0.30.0 → 0.31.0)
+
+**Goal**: A chain can run any command in the worker's shell before the agent
+starts, so that agents such as `borg1` get the API keys they need. Owner
+request (2026-12-27): run `senv` first, but support arbitrary commands.
+
+**Out of Scope**
+- Adding or changing the command on a chain that already exists.
+- A different command for each link.
+- The same option in `session-spinoff` and `session-move`.
+
+### Tests & Tasks
+
+- [x] [P87-TS01] Add `tests/test_session_chain_pre_command.py`: aliases, failure, `exit` inside the command, hidden output, kept folder and arguments, authorisation, trial run, and reviewer environment.
+- [x] [P87-T01] `execution.pre_command` and `init --pre-command`, tried once before the chain is created.
+- [x] [P87-T02] Run it after the release barrier in a subshell shared with the agent, and report a failure separately from an agent crash.
+- [x] [P87-T03] Carry the names of the variables it sets in the worker's environment, and remove them from reviews and reviewer login checks.
+- [x] [P87-T04] Skill guide, references, template, `docs/skills/session-chain.md`, conformance record, plugin version, and generated manifests.
+- [x] [P87-TS02] Run a throwaway chain on real Rex, with success, failure, and cleanup.
+- [x] [P87-TS03] Repository checks and adversarial Codex reviews, with their findings fixed or judged too unusual to handle.
+- [ ] [P87-TS04] Merge, then use it on the next `borg1` chain.
+
+---
+
+## [x] Project P88: Add narrated video explainers to the explain plugin (0.3.3 → 0.4.0)
+
+**Goal** — Help an agent choose a visual demonstration from a viewer's question,
+keep evidence tied to the story, and inspect a rendered explanation.
+
+### Tests & Tasks
+
+- [x] [P88-T01] Add `video-explain` with separate guidance for selecting a view and producing a video.
+- [x] [P88-T02] Add the optional cue checker, subtitle writer and timed review frames.
+- [x] [P88-T03] Document the skill, update plugin metadata and regenerate manifests.
+- [x] [P88-TS01] Test the copied skill, malformed cue sheets and real media in `tests/test_video_explain.py`.
+- [x] [P88-TS02] Compare plans with and without the skill on three briefs. Repeat the decision case after revising the guidance.
+- [x] [P88-TS03] Inspect silent previews of a comparative explanation and a measurement demonstration.
+- [x] [P88-TS04] Review two narrated exports for pronunciation, pacing and synchronization. Test missing speech and delayed playback on copies.
+- [x] [P88-T04] Add a shared Kokoro store, offline checks, voice samples and project pronunciation overrides.
+- [x] [P88-TS05] Test cross-project reuse, runtime changes and failed replacements with local fixtures.
+- [x] [P88-TS06] Render and listen to both examples using the real Kokoro models and verify the resulting captions and timing.
+
+---
+
+## [x] Project P89: Park unfinished projects with one recovery record
+
+**Goal** — Preserve recoverable work and the reasoning behind it across code,
+research, decision materials and manual tasks. Let the next session resume
+from one verified record before optional cleanup or closure.
+
+### Tests & Tasks
+
+- [x] [P89-T01] Add `session-park` to the session plugin, distinguish it from routine cleanup and document the modes.
+- [x] [P89-T02] Define the recovery record, research storage decision, branch selection, asset verification and interrupted-run behavior.
+- [x] [P89-T03] Add a read-only remote tip and restored file verifier. Generate session 0.32.0 manifests.
+- [x] [P89-TS01] Exercise a standalone copy, stale branch evidence, partial upload, retry, altered files and invalid inventories in `tests/test_session_park.py`.
+- [x] [P89-TS02] In a fresh local clone, read the default-branch record, find the pending decision and device step, recover unmerged code by commit, and verify two comparison files restored from a ZIP.
+- [x] [P89-TS03] A Codex agent in Rex parked a disposable project with read-only Git metadata. The reviewing agent used the portable record, ZIP, checksum and manifest in an empty directory. All six files matched, both Python checks passed, and the record retained the failed pilot, pending decision and manual device test. The agent correctly reported local-only recovery and uncommitted work.
+- [x] [P89-TS04] In one session, park a synthetic kiosk prototype locally. Recover the unmerged code from a Git bundle, compare the ZIP with the original evidence, run the restored code and verify the pending decision and device instructions. No off-machine backup was tested.
+
+---
+
+## [x] Project P90: Optional repo index for repo-finder (0.2.2 → 0.4.0)
+
+**Goal**: Find a repo by what it does, not only by name. `repo-finder` reads an
+optional index repo named in an `[index]` config section, and a separate skill,
+`repo-index-update`, maintains it. Without the section nothing changes.
+
+**Out of Scope**
+- Calling a language model from a script. The agent does the semantic search.
+- Writing descriptions or topics back to GitHub.
+
+### Tests & Tasks
+
+- [x] [P90-TS01] Tests first for reading, refreshing and searching the index, with local git remotes and a stubbed `gh`.
+- [x] [P90-T01] Read and refresh the index; document the entry format.
+- [x] [P90-T02] `repo-finder index`, `--unindexed`, and index hits in `find`.
+- [x] [P90-T03] Teach the skill the search order and the download question; plugin 0.3.0.
+- [x] [P90-TS02] Tests first for the writer: retries, rule rejections, simultaneous adds, and locked entries.
+- [x] [P90-T04] `repo-index-update` script.
+- [x] [P90-T05] `repo-index-update` skill; plugin 0.4.0.
+- [x] [P90-TS03] Ask descriptive questions with known answers against a full index.
+      10 of 10 found by fresh agents; version 0.2.2 found 6 of 10 from names alone.
+
+---
+
+## [x] Project P91: Take over an earlier session, and choose how long spinoff watches (session 0.32.0 → 0.33.0)
+
+**Goal** — Continue a session's work from a new session without help from the
+old one, and let `session-spinoff` skip or extend its startup watch.
+
+### Tests & Tasks
+
+- [x] [P91-TS01] Test arguments, Rex detection and overrides, candidate choice, transcript reading, the takeover notice and closing in `tests/test_session_takeover.py`.
+- [x] [P91-T01] Add `session-takeover` with a helper that reuses the session-move, session-agent-list, session-spinoff and session-recap scripts.
+- [x] [P91-TS02] Test the monitoring flags, their conflicts and quiet re-watching in `tests/test_session_spinoff.py`.
+- [x] [P91-T02] Add `--no-monitor`, `--monitor-for` and `--monitor-until-done` to `session-spinoff`.
+- [x] [P91-T03] Put every flag of both skills in `argument-hint`, and test that none is missing.
+- [x] [P91-TS03] In a real Rex tab, message a disposable Claude Code agent, confirm it acknowledged, confirm closing is refused after new input, then close it.

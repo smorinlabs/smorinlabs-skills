@@ -78,7 +78,8 @@ def test_the_shell_that_runs_the_wrapper_is_chosen_as_session_spinoff_chooses_it
     "argv0, expected",
     [("claude", "claude"), ("/opt/homebrew/bin/codex", "codex"), ("-muse", "muse"),
      ("/opt/tools/bin/muse-bin-1.4.20-R8619.1", "muse"),
-     ("/opt/local/bin/agy", "agy"), ("/bin/zsh", None), ("", None)],
+     ("/opt/local/bin/agy", "agy"), ("/home/alex/.cargo/bin/borg1", "borg1"),
+     ("/bin/zsh", None), ("", None)],
 )
 def test_detect_agent(argv0, expected):
     assert sm.detect_agent({"foreground": {"argv0": argv0}}) == expected
@@ -94,7 +95,7 @@ def test_a_movable_window_has_no_refusals():
         ({"source_host": "h2"}, "different computer"),
         ({"source_host": None}, "cannot confirm"),
         ({"panes": 2}, "2 panes"),
-        ({"agent": None, "foreground": "/bin/zsh"}, "not running Claude Code, Codex, Muse, or Antigravity"),
+        ({"agent": None, "foreground": "/bin/zsh"}, "not running Claude Code, Codex, Muse, Antigravity, or borg1"),
         ({"conversation_id": None, "identity_note": "no inventory row for pid 7"}, "cannot tell which"),
         ({"status": "busy"}, "status: busy"),
         ({"status": "shell"}, "background shell"),
@@ -215,7 +216,8 @@ def test_self_move_follows_and_codex_passes_its_transcript(monkeypatch):
 @pytest.mark.parametrize(
     "agent, expected",
     [("claude", ["claude", "--resume", "x"]), ("codex", ["codex", "resume", "x"]),
-     ("muse", ["muse", "resume", "x"]), ("agy", ["agy", "--conversation", "x"])],
+     ("muse", ["muse", "resume", "x"]), ("agy", ["agy", "--conversation", "x"]),
+     ("borg1", ["borg1", "--resume", "x"])],
 )
 def test_the_same_agent_resumes_the_same_conversation(agent, expected):
     assert sm.resume_argv(agent, "x") == expected
@@ -477,6 +479,7 @@ def test_self_is_this_pane_or_the_callers_own_conversation(pane_block, own_block
     [({"CODEX_THREAD_ID": "c1"}, ("codex", "c1")),
      ({"CLAUDE_CODE_SESSION_ID": "k1"}, ("claude", "k1")),
      ({"ANTIGRAVITY_CONVERSATION_ID": "a1"}, ("agy", "a1")),
+     ({"BORG1_SESSION_ID": "b1"}, ("borg1", "b1")),
      ({}, (None, None))],
 )
 def test_the_caller_is_named_by_its_agent(env, expected):
@@ -486,6 +489,34 @@ def test_the_caller_is_named_by_its_agent(env, expected):
 def test_agy_ancestor_selects_antigravity_conversation_id():
     env = {"CLAUDE_CODE_SESSION_ID": "outer", "ANTIGRAVITY_CONVERSATION_ID": "inner-agy"}
     assert sm.caller_identity(env, ["zsh", "/opt/local/bin/agy", "claude"]) == ("agy", "inner-agy")
+
+
+def test_borg1_ancestor_turn_open_and_transcript_path(tmp_path, monkeypatch):
+    env = {"CLAUDE_CODE_SESSION_ID": "outer", "BORG1_SESSION_ID": "inner-borg1"}
+    assert sm.caller_identity(env, ["zsh", "/home/alex/.cargo/bin/borg1", "claude"]) == ("borg1", "inner-borg1")
+
+    t = tmp_path / "inner-borg1.jsonl"
+    t.write_text(
+        json.dumps({"type": "header", "format_version": 5, "session_id": "inner-borg1"}) + "\n"
+        + json.dumps({"seq": 1, "ts_ms": 1764000000000, "type": "user_message", "text": "hi"}) + "\n"
+    )
+    reader = sm.TurnReader()
+    assert reader.open("borg1", str(t)) is True
+    with t.open("a") as fh:
+        fh.write(json.dumps({"seq": 2, "ts_ms": 1764000005000, "type": "turn_ended", "outcome": "completed"}) + "\n")
+    assert reader.open("borg1", str(t)) is False
+    with t.open("a") as fh:
+        fh.write(json.dumps({"seq": 3, "ts_ms": 1764000009000, "type": "steering", "text": "actually wait"}) + "\n")
+    assert reader.open("borg1", str(t)) is True
+
+    monkeypatch.setenv("BORG1_SESSION_FILE", str(t))
+    assert sm.borg1_transcript_path("inner-borg1") == str(t)
+    monkeypatch.delenv("BORG1_SESSION_FILE", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    fallback = tmp_path / ".borg1" / "sessions" / "inner-borg1.jsonl"
+    fallback.parent.mkdir(parents=True)
+    fallback.write_text("{}\n")
+    assert sm.borg1_transcript_path("inner-borg1") == str(fallback)
 
 
 def test_match_conversation_allows_explicit_id_for_unknown_agy_row():

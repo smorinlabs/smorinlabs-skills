@@ -1,5 +1,133 @@
 # Release Notes
 
+## v0.43.1 — 2027-01-01
+
+### Fixed
+
+- `session` 0.33.1: `session-observe` recognizes risky commands that a narrow pane splits across lines, such as a wrapped `git worktree remove --force`. A wrapped `gh pr merge` whose target could be read more than one way is now held for a person. This includes a command that wraps right after its PR number (#150).
+- `session-spinoff` reports `unreadable` when it cannot read the new session's screen, instead of reporting it as idle (#171).
+- `repo-finder` 0.4.2: `repo-index-update` no longer fails when another update is adding or removing its temporary worktree. It also tries a failed worktree removal again, and warns if the worktree stays behind (#172).
+
+## v0.43.0 — 2026-12-31
+
+### Added
+
+- `session` 0.33.0 adds `session-takeover`, which continues an earlier agent session's work in the current one. Inside Rex it looks in the current Rex session first, then other Rex sessions, then saved ones; outside Rex it searches only saved sessions unless you ask for more. It always confirms which session you mean, even when only one fits. Nothing is needed from the old session, so it works when that one ran out of quota. It can then tell the old session it was taken over and offer to close its tab, without sending or discarding text typed there. Messaging and closing were tested live with Claude Code and Codex only (#168).
+- `session-spinoff` can skip monitoring with `--no-monitor`, watch for a set time with `--monitor-for`, or watch until the work is done with `--monitor-until-done` (#168).
+
+### Fixed
+
+- `repo-finder` 0.4.1 no longer reports an incomplete search when several agents refresh the repo index at the same time. An unusable lock file is reported instead of stopping the lookup (#169).
+
+## v0.42.0 — 2026-12-31
+
+### Added
+
+- `repo-finder` 0.4.0 can find a repo by what it does, not only by name. Point the optional `[index]` setting at a GitHub repo that holds your index, and the agent searches its summaries and topics. It asks before downloading the index, then keeps the copy current. Without that setting, repos are still found by name as before (#162).
+- `repo-finder` also adds `repo-index-update`, an optional skill that adds, corrects, checks and reviews index entries. Reviewed wording is locked, and updates are pushed without force (#165).
+
+### Fixed
+
+- `repo-finder` recognizes local checkouts whose origin uses `www.github.com`, and warns that a personal account's private repos are not listed (#165).
+
+## v0.41.0 — 2026-12-30
+
+### Added
+
+- `session` 0.32.0 adds `session-park` to preserve unfinished code, research and decision materials. One recovery record explains why the work matters, what failed and which decision or manual step comes next. The skill verifies saved copies before optional cleanup and keeps its reporting tab open through the final check (#163).
+
+### Changed
+
+- `session-loose-ends` directs requests for a recoverable project snapshot to `session-park` (#163).
+
+## v0.40.0 — 2026-12-30
+
+### Added
+
+- `explain` 0.4.0 adds `video-explain` for planning and producing narrated
+  explainers. Follow a worked example from the viewer's question to visible
+  evidence. Reuse local Kokoro voices and check the exported narration,
+  captions and key frames (#160).
+- `feature-harness` 0.1.0 adds four skills to catalog, add, refine and audit
+  product features and user stories in `FEATURES.md` (#142).
+- `session` adds `session-sweep` to inventory agent sessions and verify
+  their cleanup status (#147).
+
+### Changed
+
+- `project-harness` 0.4.0 connects project planning and audits to feature
+  references when a repository uses `FEATURES.md` (#142).
+- `muse-github` 0.7.0 defaults to `muse-ember-1.1` and preserves the ability
+  to replay older audit runs when changing models (#148).
+- `repo-hygiene` 0.19.0 routes cleanup of tracked pull request branches and
+  worktrees through Brot, including previews of ignored files (#152).
+- `session` 0.31.0 improves menu recognition, limits repeated reviews and
+  adds recovery for stalled chains. It also adds optional per-link review
+  rules, cleanup of completed links, launch permissions, Brot handoffs and
+  setup commands before worker startup (#149, #151 through #159).
+
+## v0.39.0 — 2026-12-19
+
+### Added
+
+- `session` 0.22.0 -> 0.23.0: new skill `session-chain` for creating, running,
+  monitoring, pausing, resuming, and closing out multi-link serial chains of
+  coding-agent sessions in Rex, backed by `scripts/chain-ctl` with private
+  external state, startup-barrier launches, verifiable check/review/merge
+  receipts, deferred worktree pruning, and verified single-pane tab closeout
+  (#143).
+- `session` 0.23.0 -> 0.24.0: new skill `session-observe` for continuously
+  observing running coding-agent panes in Rex (current session sibling windows
+  by default, subset, `--all`, or `--discover-pending`), approving routine
+  permissions and obvious defaults via `scripts/session-observe` with `O1`–`O6`
+  accuracy guarantees and hybrid policy (Option 1 for shell commands, Option 2
+  conversation-scoped for narrow bookkeeping tools; opt-in live-verified
+  PR/merge approvals), printing exact approval receipts and objective completion
+  evidence in chat, and stopping once all watched work is verified merged and
+  cleaned up (#145).
+
+### Changed
+
+- Repository CI: added `just ci-local` for local macOS/Linux CI parity checks
+  (#144) and updated `astral-sh/setup-uv` to `v10.4.1` (#141).
+
+## v0.38.1 — 2026-11-29
+
+### Changed
+
+- `reader-steps` 0.3.2 -> 0.4.0: kept the blockquote (`>`) rail on prose,
+  headers, dividers, and `✓` lines while breaking every copy-pasteable shell
+  command, literal `https://` URL, and long/multi-line value out of the rail
+  with blank lines above and below so terminal TUIs never inject `│` gutters
+  or lazy-continue payloads back into the rail. Added explicit copy-paste
+  hygiene rules (one unquoted fenced `sh` block per paste-and-run unit,
+  ≤~76-char lines wrapped with `\` or trailing `|`/`&&`, no `$`/`%` prompts or
+  `#` comments, shell-safe path quoting, splitting before `<PLACEHOLDER>`
+  dependencies, binding repeated placeholders once as single-quoted values,
+  copyable `cd` when cwd matters and omitting fake directories otherwise,
+  active verify commands in their own fenced blocks, bare `https://` URLs
+  separated by blank lines, and one backticked UI field per bullet) and updated
+  worked renders across every scale level (#139).
+
+## v0.38.0 — 2026-11-29
+
+### Added
+
+- `session` 0.20.0 -> 0.21.0: added optional `--yolo` and `--trust` flags to
+  `session-spinoff` (`spinoff-plan` and skill docs) for full permission+sandbox
+  bypass (`claude`, `codex`, `muse`) or tool-permission auto-approval (`agy`),
+  with per-run CLI folder trust using TOML 1.0 inline-table escaping on Codex
+  and without mutating global user config files (#136).
+- `session` 0.21.0 -> 0.22.0: added `borg1` support across the `session` plugin
+  — `session-agent-list` (`session-inventory` 0.4.0), `session-recap`
+  (`transcript_digest.py`), `session-spinoff` (`--borg1`, `--yolo`, `--trust`),
+  `session-move`, `session-map`, `session-handoff`, docs, and tests (#137).
+
+### Fixed
+
+- `README.md`: corrected the header skill count to reflect all 38 skills across
+  16 plugins.
+
 ## v0.37.0 — 2026-11-25
 
 ### Added

@@ -32,16 +32,19 @@ Install and maintain organization-member Muse reviews through the official Claud
    Find every consumer of `MUSE_CI_ENABLED` before changing it; preserve its
    existing state until the replacement is ready.
 
-3. **Preserve the model and credentials.** Omitted `--model` preserves the model
-   recorded in an existing managed policy. A fresh install defaults to
-   `muse-spark-1.3-contributor`; Meta may use contributor content for training.
-   Preserve an established tier decision. A private repository without one
-   needs an owner decision: recommend `muse-spark-1.3` standard tier, explain
-   contributor data use, and include not installing as an option. Never silently
-   change a private repository's tier or credential scope. The other supported
-   model is `muse-wonder-1.0`. All Claude model aliases and subagent routing stay
-   on the selected Muse ID. Claude uses `https://api.meta.ai` without `/v1`.
-   Anthropic does not support non-Claude backends; Meta documents compatibility.
+3. **Preserve the model and credentials.** Omitted `--model` preserves an active
+   model recorded in an existing managed policy, and migrates the retired
+   `muse-spark-1.3-contributor` ID (removed from Meta Model API on December 16,
+   2026) to the `muse-ember-1.1` default. A fresh install defaults to
+   `muse-ember-1.1` (Standard mode; content is not used for training). The other
+   supported Standard-mode models are `muse-spark-1.3` and `muse-wonder-1.0`.
+   Explicit `--model` switches an unmodified managed installation cleanly to the
+   selected active model. Never silently change a private repository's model or
+   credential scope without an owner decision; include not installing as an
+   option for new private repositories. All Claude model aliases and subagent
+   routing stay on the selected Muse ID. Claude uses `https://api.meta.ai`
+   without `/v1`. Anthropic does not support non-Claude backends; Meta documents
+   compatibility.
 
 4. **Preview the installation.** Resolve `scripts/install.py` relative to this
    skill and invoke it with Python from the source worktree. Supply the target
