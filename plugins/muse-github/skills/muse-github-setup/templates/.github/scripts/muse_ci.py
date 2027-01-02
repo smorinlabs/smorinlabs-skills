@@ -831,6 +831,57 @@ def tool_evidence(messages: list) -> dict:
     return counts
 
 
+def parts_read(messages: list, parts: list[dict]) -> set[int]:
+    """Return the parts whose end token came back from a Read call that started at line one."""
+    numbers = {part["path"]: number for number, part in enumerate(parts)}
+    calls, uses, results = [], {}, {}
+    position = 0
+    for message in messages:
+        envelope = message.get("message") if isinstance(message, dict) else None
+        content = envelope.get("content") if isinstance(envelope, dict) else None
+        for block in content if isinstance(content, list) else []:
+            position += 1
+            if not isinstance(block, dict):
+                continue
+            if message.get("type") == "assistant" and block.get("type") == "tool_use":
+                identifier, arguments = str(block.get("id")), block.get("input")
+                uses[identifier] = uses.get(identifier, 0) + 1
+                if block.get("name") != "Read" or not isinstance(arguments, dict):
+                    continue
+                path, offset = arguments.get("file_path"), arguments.get("offset") or 0
+                if isinstance(path, str) and path in numbers and isinstance(offset, int) and offset <= 1:
+                    calls.append((identifier, position, numbers[path]))
+            elif message.get("type") == "user" and block.get("type") == "tool_result":
+                results.setdefault(str(block.get("tool_use_id")), []).append((position, block))
+    read = set()
+    for identifier, call_position, number in calls:
+        matches = results.get(identifier, [])
+        if uses[identifier] != 1 or len(matches) != 1:
+            continue
+        result_position, result = matches[0]
+        returned = result.get("content")
+        text = returned if isinstance(returned, str) else "\n".join(
+            str(item.get("text", "")) for item in returned if isinstance(item, dict)
+        ) if isinstance(returned, list) else ""
+        if (result_position > call_position and not result.get("is_error")
+                and f"{PART_END} {parts[number]['token']}" in text):
+            read.add(number)
+    return read
+
+
+def coverage(parts: list[dict], read: set[int]) -> tuple[str, bool]:
+    """Describe which changed files were fully read; a file counts only if all its parts were."""
+    names = dict.fromkeys(name for part in parts for name in part["files"])
+    unread = dict.fromkeys(name for number, part in enumerate(parts) if number not in read for name in part["files"])
+    if not unread:
+        return f"Coverage: all {len(names)} changed files read.", True
+    # File names come from the PR, so remove anything Markdown or GitHub could act on.
+    listed = ", ".join("`" + re.sub(r"[^A-Za-z0-9._/+ -]", "?", name) + "`" for name in list(unread)[:20])
+    more = f", and {len(unread) - 20} more" if len(unread) > 20 else ""
+    return (f"Coverage: incomplete. Muse read {len(names) - len(unread)} of {len(names)} files. "
+            f"Not fully read: {listed}{more}"), False
+
+
 def emit_tool_evidence(path: str) -> None:
     try:
         counts = tool_evidence(execution_messages(path))
@@ -1010,7 +1061,7 @@ def finish_followup(api, state: dict, comment: dict, inline: bool) -> None:
     api.request("DELETE", f"repos/{repo}/issues/comments/{comment['id']}")
 
 
-def consolidate(api, state: dict, completed: dict | None = None) -> None:
+def consolidate(api, state: dict, completed: dict | None = None, note: str = "") -> None:
     repo, number = state["repository"], state["number"]
     endpoint = f"repos/{repo}/issues/{number}/comments"
     comments = api.pages(endpoint)
@@ -1022,8 +1073,9 @@ def consolidate(api, state: dict, completed: dict | None = None) -> None:
     existing = [c for c in comments if bot_comment(c) and SUMMARY_MARKER in c.get("body", "")]
     if len(existing) > 1:
         raise Refusal("Multiple Muse summary comments exist; reconcile them manually")
+    line_end = "\n" if note else ""
     body = (f"{SUMMARY_MARKER}\nReviewed commit: `{state['head']}`\nCurrent commit: `{state['head']}`\n"
-            f"Action outcome: success\nRun: {state['run_url']}\n\n{fresh[0]['body']}")
+            f"Action outcome: success\nRun: {state['run_url']}\n{note}{line_end}\n{fresh[0]['body']}")
     if existing:
         api.request("PATCH", f"repos/{repo}/issues/comments/{existing[0]['id']}", {"body": body})
     else:
@@ -1087,14 +1139,28 @@ def finish(mode: str, environ=os.environ) -> None:
         if current["base"]["ref"] != state["default_branch"]:
             summary(environ, f"Review of `{state['head']}` is stale; PR base branch changed from `{state['default_branch']}` to `{current['base']['ref']}`. Previously posted findings may remain.")
             raise Refusal("PR base branch changed during review; configuration restoration could not be verified")
+        # Follow-ups answer one question, so they need not read every part.
+        parts = state.get("parts") if mode == "review" else None
         if not success:
+            if parts:
+                try:
+                    summary(environ, coverage(parts, parts_read(
+                        execution_messages(environ.get("MUSE_EXECUTION_FILE", "")), parts))[0])
+                except (Refusal, OSError, ValueError, RecursionError):
+                    pass  # Without a run record there is nothing to report; keep the original failure.
             raise Refusal("Action failed or mode mismatched; no publication attempted")
         state["restore_base"] = restore_revision(root, state)
         summary(environ, f"Action configuration restoration source: `{state['restore_base']}`; trusted checkout: `{state['checkout_sha']}`.")
         review_workspace(root, state)
         comment, inline = published_response(api, state, environ.get("MUSE_EXECUTION_FILE", ""))
         if mode == "review":
-            consolidate(api, state, comment)
+            note, complete = coverage(parts, parts_read(
+                execution_messages(environ["MUSE_EXECUTION_FILE"]), parts)) if parts else ("", True)
+            consolidate(api, state, comment, note)
+            if note:
+                summary(environ, note)
+            if not complete:
+                raise Refusal("Muse did not read the whole diff; see the coverage line in its review")
         else:
             finish_followup(api, state, comment, inline)
         summary(environ, f"Muse {mode} completed for `{state['head']}`; head matched at the final check.")

@@ -347,3 +347,125 @@ def test_invalid_policy_limit_is_refused(tmp_path, monkeypatch, limit):
 def test_template_policy_allows_the_full_size():
     policy = json.loads((SKILL / "templates/.github/muse-ci/policy.json").read_text())
     assert policy["max_diff_bytes"] == ci.MAX_DIFF_BYTES == 200_000
+
+
+PART = {"path": "/logs/part-01.diff", "files": ["a.py"], "token": "f" * 32}
+END = f"10\t{ci.PART_END} {PART['token']}"
+
+
+def call(identifier, path=PART["path"], name="Read", **extra):
+    return {"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": identifier, "name": name, "input": {"file_path": path, **extra}}]}}
+
+
+def result(identifier, content=END, **extra):
+    return {"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": identifier, "content": content, **extra}]}}
+
+
+@pytest.mark.parametrize("messages", [
+    [call("1"), result("1")],
+    [call("1"), result("1", [{"type": "text", "text": END}])],
+    [call("1", offset=1, limit=2_000), result("1")],
+    [call("1"), result("1", "1\tcut off"), call("2"), result("2")],
+], ids=["string", "blocks", "from_line_one", "retry_after_cut"])
+def test_full_read_counts(messages):
+    assert ci.parts_read(messages, [PART]) == {0}
+
+
+@pytest.mark.parametrize("messages", [
+    [call("1"), result("1", "1\tcut off")],
+    [call("1", offset=900), result("1")],
+    [call("1"), result("1", is_error=True)],
+    [call("1", name="Grep"), result("1")],
+    [call("1", path="/logs/part-02.diff"), result("1")],
+    [call("1"), call("1"), result("1")],
+    [result("1"), call("1")],
+    [call("1"), result("1"), result("1")],
+    [call("1")],
+    [{"type": "assistant", "message": {"content": [{"type": "text", "text": END}]}}],
+    [None, {"type": "user"}, {"type": "user", "message": {"content": [None, {"type": "tool_result"}]}}],
+], ids=["token_missing", "offset_used", "is_error", "other_tool", "other_path", "reused_call_id",
+        "result_before_call", "two_results", "no_result", "claimed_in_text", "malformed"])
+def test_unproven_read_does_not_count(messages):
+    assert ci.parts_read(messages, [PART]) == set()
+
+
+def test_file_spanning_parts_is_covered_only_when_all_are_read():
+    parts = [{"files": ["a.py"]}, {"files": ["a.py", "b.py"]}]
+    text, complete = ci.coverage(parts, {1})
+    assert not complete
+    assert text == "Coverage: incomplete. Muse read 1 of 2 files. Not fully read: `a.py`"
+    assert ci.coverage(parts, {0, 1}) == ("Coverage: all 2 changed files read.", True)
+
+
+def test_unread_names_are_harmless_and_limited():
+    text, complete = ci.coverage([{"files": ["`@someone`\n# x"] + [f"f{n}" for n in range(30)]}], set())
+    assert not complete and "`??someone??? x`" in text
+    assert "@" not in text and "\n" not in text
+    assert "`f18`" in text and "`f19`" not in text and text.endswith("and 11 more")
+
+
+def finish(run, skip=0, outcome="success", execution=True):
+    """Finish a prepared run in which the model read all but the last `skip` parts."""
+    url = "https://github.com/org/repo/pull/1#issuecomment-5"
+    run.api.comments = [{"id": 5, "user": {"login": "github-actions[bot]", "type": "Bot"}, "html_url": url,
+                         "body": "Finding text https://github.com/org/repo/actions/runs/10"}]
+    parts = run.state.get("parts", [])
+    messages = []
+    for number, part in enumerate(parts[:len(parts) - skip]):
+        messages += [call(f"r{number}", part["path"]), result(f"r{number}", Path(part["path"]).read_text())]
+    messages += [
+        {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "u", "input": {"body": "done"},
+                                                       "name": "mcp__github_comment__update_claude_comment"}]}},
+        result("u", json.dumps({"id": 5, "html_url": url})),
+        {"type": "result", "subtype": "success", "is_error": False}]
+    path = run.tmp_path / "execution.json"
+    if execution:
+        path.write_text(json.dumps(messages))
+    ci.finish(run.mode, {**run.env, "MUSE_CI_STATE": run.state_path, "MUSE_EXECUTION_FILE": str(path),
+                         "MUSE_ACTION_OUTCOME": outcome, "MUSE_ACTION_CONCLUSION": outcome})
+
+
+LARGE = {"src/a.py": text_of(50_000), "src/b.py": text_of(40_000), "docs/c.md": text_of(5_000)}
+
+
+def test_complete_review_publishes_coverage_and_passes(tmp_path, monkeypatch):
+    run = Prepared(tmp_path, monkeypatch, LARGE).run()
+    finish(run)
+    body = run.api.writes[0][2]["body"]
+    assert "actions/runs/10\nCoverage: all 3 changed files read.\n\nFinding text" in body
+    assert "Coverage: all 3 changed files read." in (tmp_path / "summary").read_text()
+
+
+def test_incomplete_review_publishes_then_fails(tmp_path, monkeypatch):
+    run = Prepared(tmp_path, monkeypatch, LARGE).run()
+    with pytest.raises(ci.Refusal, match="did not read the whole diff"):
+        finish(run, skip=1)
+    assert [write[0] for write in run.api.writes] == ["POST", "DELETE"]
+    body = run.api.writes[0][2]["body"]
+    assert "Coverage: incomplete. Muse read" in body and "`docs/c.md`" in body and "Finding text" in body
+    assert "Coverage: incomplete" in (tmp_path / "summary").read_text()
+    assert "completed for" not in (tmp_path / "summary").read_text()
+
+
+def test_failed_action_writes_coverage_to_the_summary_only(tmp_path, monkeypatch):
+    run = Prepared(tmp_path, monkeypatch, LARGE).run()
+    with pytest.raises(ci.Refusal, match="Action failed"):
+        finish(run, skip=2, outcome="failure")
+    assert "Coverage: incomplete" in (tmp_path / "summary").read_text()
+    assert run.api.writes == []
+
+
+def test_failed_action_without_a_run_record_keeps_its_refusal(tmp_path, monkeypatch):
+    run = Prepared(tmp_path, monkeypatch, LARGE).run()
+    with pytest.raises(ci.Refusal, match="Action failed"):
+        finish(run, outcome="failure", execution=False)
+    assert "Coverage" not in (tmp_path / "summary").read_text()
+
+
+@pytest.mark.parametrize("files,mode", [({"a.py": "x\n"}, "review"), (LARGE, "followup")])
+def test_small_reviews_and_followups_have_no_coverage_check(tmp_path, monkeypatch, files, mode):
+    run = Prepared(tmp_path, monkeypatch, files, mode).run()
+    finish(run, skip=len(run.state.get("parts", [])))
+    assert "Coverage" not in json.dumps(run.api.writes) + (tmp_path / "summary").read_text()
