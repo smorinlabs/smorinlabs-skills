@@ -574,3 +574,39 @@ def test_fix_refuses_non_regular_file_and_symlink_traversal(gitroot):
         ci.publish_fix(gitroot, state, api)
     assert git(gitroot, "rev-parse", "HEAD") == base
     assert api.calls == []
+
+
+@pytest.mark.parametrize("replacement", ["directory", "repository", "nested_repository"])
+def test_fix_allows_file_replaced_by_directory_but_not_repository(gitroot, tmp_path_factory, replacement):
+    config = gitroot / "config"
+    config.write_text("old\n")
+    git(gitroot, "add", "config")
+    git(gitroot, "commit", "-qm", "add config")
+    base = git(gitroot, "rev-parse", "HEAD")
+    remote = tmp_path_factory.mktemp("remote")
+    git(remote, "init", "-q", "--bare")
+    git(gitroot, "remote", "add", "origin", str(remote))
+    git(gitroot, "checkout", "-qb", "muse/fix-10-1")
+    config.unlink()
+    config.mkdir()
+    (config / "settings.json").write_text("{}\n")
+    if replacement != "directory":
+        nested = config if replacement == "repository" else config / "inner"
+        nested.mkdir(exist_ok=True)
+        git(nested, "init", "-q")
+        (nested / "x.txt").write_text("hi\n")
+        git(nested, "add", ".")
+        git(nested, "-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-qm", "sub")
+    state = {"base": base, "branch": "muse/fix-10-1", "repository": "org/repo", "default_branch": "main",
+             "request": "fix bug", "run_url": "https://github.com/org/repo/actions/runs/10"}
+    api = API()
+    if replacement == "directory":
+        ci.publish_fix(gitroot, state, api)
+        assert git(remote, "diff", "--no-renames", "--name-status", base, "muse/fix-10-1").split() == [
+            "D", "config", "A", "config/settings.json"]
+        assert len(api.calls) == 1
+    else:
+        with pytest.raises(ci.Refusal, match="non-regular"):
+            ci.publish_fix(gitroot, state, api)
+        assert git(gitroot, "rev-parse", "HEAD") == base
+        assert api.calls == []

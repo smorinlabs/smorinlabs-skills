@@ -924,7 +924,10 @@ def publish_fix(root: Path, state: dict, api) -> None:
         if (protected(name) or sensitive(name)
                 or any(root.joinpath(*parts[:i]).is_symlink() for i in range(1, len(parts) + 1))):
             raise Refusal("Fix changed protected, credential-like, or symlink paths")
-        if path.exists() and not path.is_file():
+        # A tracked file replaced by a directory is listed under its old name; its
+        # new files are listed separately. Git lists a nested repository the same way.
+        replaced = path.is_dir() and not os.path.lexists(path / ".git")
+        if path.exists() and not path.is_file() and not replaced:
             raise Refusal("Fix changed a non-regular file")
     if not changes:
         print("No fix changes; no PR created")
