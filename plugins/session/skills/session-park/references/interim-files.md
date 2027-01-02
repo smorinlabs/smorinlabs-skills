@@ -38,6 +38,8 @@ printf 'private-%s\n' "$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 
 ## Gists
 
+In the commands below, `${name:?}` stops the command when that variable is unset. Keep that form, because `gh` can otherwise act on a different gist or repository.
+
 Create one gist per topic, such as a decision or an experiment. A project can have several. A new topic gets a new gist. A changed topic updates its existing gist so the link stays valid.
 
 1. **Propose.** Review the contents for private data. Give each gist its own action ID and list its exact files, audience and topic. The list includes the [cleanup notice](#cleanup-when-finished), saved as `00-session-park.md`. Say that approval includes removing the temporary copies made for the upload.
@@ -51,7 +53,7 @@ Create one gist per topic, such as a decision or an experiment. A project can ha
    printf '%s\n' "$work"
    ```
 
-   Use a separate set of subfolders for each gist. Put only the approved files in `upload`. Gists have no folders, so give every file a unique name. For an update, `upload` holds every file the gist should contain afterwards, including unchanged ones, because verification reports any other file as extra.
+   Use a separate set of subfolders for each gist. Put only the approved files in `upload`. Gists have no folders, so give every file a unique name. Rename any file whose name would start with a dot, because the upload command skips those. For an update, `upload` holds every file the gist should contain afterwards, including unchanged ones, because verification reports any other file as extra.
 4. **Search before creating.** An interrupted run may have uploaded already. Run the [label search](#finding-saved-material) and read its result table. Create nothing until the search succeeds under the right account.
 
    If a result has this topic, do not create another. Ignore case when comparing topics, and identify a result with no topic by its file names. Verify it against `upload` and link it. If it has no recorded revision, show the user its live revision and files before editing it. If a result is public, it was made public after saving. Report that first.
@@ -59,7 +61,7 @@ Create one gist per topic, such as a decision or an experiment. A project can ha
 5. **Save.** The description is always `[session-park] <park ID> <topic>`, with the neutral label in place of the park ID where required. Gists are secret by default. Never make one public.
 
    ```sh
-   gh gist create --desc "[session-park] $label $topic" "$upload"/*
+   gh gist create --desc "[session-park] ${label:?} ${topic:?}" "${upload:?}"/*
    ```
 
    The command prints a URL. Set `gist` to its last path segment, because the API commands need the ID alone.
@@ -67,25 +69,25 @@ Create one gist per topic, such as a decision or an experiment. A project can ha
    **To update**, read the live revision first. Stop if the live revision differs from the recorded one, and reconcile the other change with the user.
 
    ```sh
-   gh api "gists/$gist" --jq '.history[0].version'
+   gh api "gists/${gist:?}" --jq '.history[0].version'
    ```
 
    Only when they are equal, run the one command that fits each approved change.
 
    | Change | Command |
    |---|---|
-   | Replace a file | `gh gist edit "$gist" --filename "$name" "$upload/$name"` |
-   | Add a file | `gh gist edit "$gist" --add "$upload/$name"` |
-   | Remove a file | `gh gist edit "$gist" --remove "$name"` |
+   | Replace a file | `gh gist edit "${gist:?}" --filename "${name:?}" "${upload:?}/$name"` |
+   | Add a file | `gh gist edit "${gist:?}" --add "${upload:?}/${name:?}"` |
+   | Remove a file | `gh gist edit "${gist:?}" --remove "${name:?}"` |
 
-6. **Verify.** Download into new directories and export without `.git`. The commit from `rev-parse` must equal the live revision, and `.public` must be `false`. Then compare `restored` with a manifest of `upload` using the [artifact check](preservation.md#verification).
+6. **Verify.** Download into new directories and export without `.git`. The commit from `rev-parse` must equal the live revision, `.public` must be `false`, and the description must be the one from step 5. Then compare `restored` with a manifest of `upload` using the [artifact check](preservation.md#verification).
 
    ```sh
-   gh gist clone "$gist" "$clone"
-   mkdir "$restored"
-   git -C "$clone" rev-parse HEAD
-   git -C "$clone" archive HEAD | tar -x -C "$restored"
-   gh api "gists/$gist" --jq '.history[0].version, .public'
+   gh gist clone "${gist:?}" "${clone:?}"
+   mkdir "${restored:?}"
+   git -C "${clone:?}" rev-parse HEAD
+   git -C "${clone:?}" archive HEAD | tar -x -C "${restored:?}"
+   gh api "gists/${gist:?}" --jq '.history[0].version, .public, .description'
    ```
 
    In `--verify` mode skip these commands, because that mode avoids downloads. Use the [check without downloading](#checking-a-gist-without-downloading-it) and report that contents were not compared.
@@ -139,10 +141,10 @@ Information the user already approved for the record stays there. Accepting the 
 
 This is optional. Offer it only when an item needs private storage and no approved place exists. Suggest the name `parked-work` under the user's account and confirm the owner and name. Create it only after approval, as private, with the description `[session-park] private parking`. Employer and client material follows that organization's storage rules and never goes here without authorization.
 
-Give each project one folder whose path is its park ID. Its `README.md` holds the cleanup notice and a link to the recovery record. Check visibility before every push. Anything other than `PRIVATE` blocks it.
+Give each project one folder whose path is its park ID. Its `README.md` holds the cleanup notice and a link to the recovery record. Check visibility before every push. The name printed must be the parking repository, and anything other than `PRIVATE` blocks the push.
 
 ```sh
-gh repo view "$parking" --json visibility --jq .visibility
+gh repo view "${parking:?}" --json nameWithOwner,visibility --jq '.nameWithOwner, .visibility'
 ```
 
 After pushing, verify the remote commit with the [branch check](preservation.md#verification). In a public recovery record say only that private context exists in the owner's private parking repository. Never name the repository or describe the contents.
@@ -165,7 +167,7 @@ When the user does not control the project's repository, or there is none, propo
 3. **Find a private folder by path.** Set `owner` to the account that holds the parking repository and locate the repository by its description.
 
    ```sh
-   gh repo list "$owner" --limit 1000 \
+   gh repo list "${owner:?}" --limit 1000 \
      --json nameWithOwner,description,visibility \
      --jq '.[] | select(.description == "[session-park] private parking") | [.nameWithOwner, .visibility] | @tsv'
    ```
@@ -184,6 +186,7 @@ Read every search the same way.
 | Result | Meaning |
 |---|---|
 | The command failed | Unknown. Ignore any partial output, and create nothing until it succeeds. |
+| The folder lookup failed with `HTTP 409`, “Git Repository is empty” | The parking repository has no commits, so no folder exists yet. Continue. |
 | It printed matches | Check that each one describes this project. |
 | It succeeded and printed nothing | Nothing with that label is visible to the signed-in account. Confirm the account with `gh api user --jq .login`, and that its login has the `gist` permission. Without it, secret gists are missing from the list. |
 
@@ -207,8 +210,8 @@ Add a matching unchecked task to the recovery record, because whoever finishes t
 When the work is finished, confirm it is merged or released, as the project defines published. Confirm lasting conclusions are in the repository. Compare each gist's live revision with the recorded revision, using the [check without downloading](#checking-a-gist-without-downloading-it). If they differ, show the user the change before anything is deleted. Ask the user to approve the exact gists or folders, and only then remove them. Treat abandoned work the same way once the user says it is abandoned.
 
 ```sh
-gh gist delete "$gist" --yes
-gh api "gists/$gist" --silent
+gh gist delete "${gist:?}" --yes &&
+gh api "gists/${gist:?}" --silent
 ```
 
-The second command must fail with `Not Found (HTTP 404)`, which confirms it is gone. Then replace its link with the removal date and complete the task. A deleted private folder remains in that repository's Git history, so tell the user.
+The second command must fail with `Not Found (HTTP 404)`. That confirms the gist is gone only if the delete printed no error. Then replace its link with the removal date and complete the task. A deleted private folder remains in that repository's Git history, so tell the user.

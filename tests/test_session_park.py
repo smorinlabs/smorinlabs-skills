@@ -169,7 +169,7 @@ def test_gist_uploads_are_approved_secret_and_verified(skill):
 
 def test_private_repository_is_optional_and_checked(skill):
     private = interim_section(skill, "Private parking repository")
-    assert "--json visibility" in private
+    assert "--json nameWithOwner,visibility" in private
     assert "before every push" in private
     assert "**not preserved**" in private
 
@@ -329,6 +329,38 @@ def test_private_folder_lookup_lists_paths_only(offline):
     assert find(listing("octo/app/P9"), park_id="").returncode != 0
 
 
+def test_commands_refuse_to_run_when_a_variable_was_lost(skill, tmp_path):
+    # gh treats an empty repository as the current one, and an empty gist ID as
+    # a request to pick one, so a lost variable must stop the command.
+    log = tmp_path / "calls"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "gh").write_text(f'#!/bin/sh\necho "$*" >> "{log}"\n')
+    (bin_dir / "gh").chmod(0o755)
+    text = (skill / "references/interim-files.md").read_text()
+    blocks = [b for b in re.findall(r"```sh\n(.*?)```", text, re.S) if "gh " in b]
+    rows = re.findall(r"^\s*\| .* \| `(gh gist edit .*)` \|$", text, re.M)
+    assert len(blocks) >= 8 and len(rows) == 3
+    for command in blocks + rows:
+        result = subprocess.run(
+            ["sh", "-c", command], text=True, capture_output=True, cwd=tmp_path,
+            env={"PATH": f"{bin_dir}:/usr/bin:/bin"},
+        )
+        assert result.returncode != 0, command
+        assert not log.exists(), (command, log.read_text())
+
+
+def test_privacy_check_names_the_repository_it_checked(skill):
+    private = interim_section(skill, "Private parking repository")
+    assert ".nameWithOwner, .visibility" in private
+    assert "must be the parking repository" in private
+
+
+def test_new_parking_repository_and_hidden_files_are_covered(skill):
+    assert "`HTTP 409`" in interim_section(skill, "Finding saved material")
+    assert "start with a dot" in interim_section(skill, "Gists")
+
+
 def test_an_empty_search_is_not_proof_that_nothing_was_saved(skill):
     finding = interim_section(skill, "Finding saved material")
     assert "| The command failed | Unknown." in finding
@@ -374,9 +406,10 @@ def test_gist_commands_work_for_retries_updates_and_agents(skill):
         assert not ("gh api" in block and "gh gist edit" in block)
         assert block.count("gh gist edit") == 0
     verify = next(b for b in blocks if "gh gist clone" in b)
-    assert ".history[0].version" in verify and ".public" in verify
+    assert ".history[0].version, .public, .description" in verify
     cleanup = interim_section(skill, "Cleanup when finished")
-    assert 'gh gist delete "$gist" --yes' in cleanup
+    assert 'gh gist delete "${gist:?}" --yes &&' in cleanup
+    assert "printed no error" in cleanup
     assert cleanup.index("recorded revision") < cleanup.index("gh gist delete")
 
 

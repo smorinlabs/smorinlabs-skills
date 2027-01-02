@@ -3137,3 +3137,10 @@ project's repository or losing track of either.
 - [x] [P92-T06] Make label search ignore case and a missing topic, and say what an empty or failed search means.
 - [x] [P92-T07] Add commands for generating a neutral label and finding a private folder.
 - [x] [P92-T08] Say in the user guide that credentials are never saved.
+- [x] [P92-TS06] Run every documented `gh` command with its variables missing and expect it to stop before calling `gh`.
+- [x] [P92-T09] Fix the pre-merge review findings: lost variables, unconfirmed deletion, unlabeled gists, an empty parking repository and hidden files.
+- [x] [P92-TS07] Check the follow-ups live with one temporary secret gist.
+      Passed on 2027-01-01 with a neutral label: finding an interrupted upload,
+      adding and removing one file, detecting an unexpected revision and showing
+      the change. The gist was deleted and returned 404. Private parking was not
+      run live.
